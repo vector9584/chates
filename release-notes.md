@@ -1,3 +1,27 @@
+# CHATES 1.20.10
+
+修 1.20.9 在 Windows 上三个「看着没有」的功能。不是两套 UI 打架，也不是跨平台兼容 —— 是发布仓漏同步，加一个默认值在两个文件里写得不一样。
+
+## 一、右键「提交问题」和反馈面板回来
+
+1.20.9 的 Windows 包里 `panel-issues-ui.js` 还是 11-27 的旧版。11-29 的三次前端重做 —— 反馈表单对标 GitHub issue 字段、右键提交问题、提交成功放烟花 —— 只提交进了全量开发仓，发布仓没跟上，打的自然是旧文件。
+
+解包 1.20.9 的 `resources/chates.tgz` 取证：`panel-issues-ui.js` 里 `contextmenu` 出现 **0 次**；同版本源码里 1 次。现在同步成 24.6 KB 新版，右键菜单（`pwCtxMenu`）、板块自动跟随点中的那一块、新版反馈卡片全在。
+
+## 二、没配 OAuth 也能提交问题
+
+发布包 `data-skeleton` 里没有 `GITHUB_OAUTH_*`（公开包不能带 secret），`/api/issue/github` 恒回 401 且 `login_url` 为空，前端只弹一句「GitHub 登录未配置」—— 点了等于没点，这也是「提交问题没有」的另一半原因。
+
+新增本地收件箱兜底：`login_url` 为空时自动转投 `POST /api/issue`，写面板自己的 `var/issues/issues.jsonl`。名字补默认值、板块落「其他 · 其他」，普通用户零配置就能把问题交上来。配了 OAuth 的环境走不到这条路。
+
+## 三、登录回调不再 404
+
+`custom_routes.js` 的 `BASE_PATH` 兜底写成 `${APP_NAME}` 拼前缀。Windows 独立包不传这个环境变量，而 `APP_DIR` 末节是 `app`（`resources/chates/app`），算出来是 `/app`；`monitor.js` 对同一个变量的默认值却是空串。两个文件不一致，登录回调 `Location: /app/?...` 直接落到不存在的路径。
+
+改成同样空串。fnOS 版显式传 `BASE_PATH=/app/chates`，行为完全不变。
+
+---
+
 # CHATES 1.20.9
 
 175 次提交收进一个版本。两条主线：**Windows 端从「能装但处处崩」变成真能用**，**GitHub 账号与档案同步跑通**。其余是移动端键盘、画板、工具卡、讨论区、服务端同源判定和发版链路的集中修复。
