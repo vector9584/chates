@@ -1517,6 +1517,48 @@ async function handleCustomRouteScoped(req) {
     );
   }
 
+  /* 4) POST /api/auth/github/token  用个人访问令牌登录
+     为什么需要这条路：OAuth 要 client_id + client_secret，secret 属于服务端机密，
+     分发版（exe/fpk）里不可能带 —— 于是「未配置」时用户永远登录不了，反馈也永远
+     落本地（主人 2026-11-29 实测：「GitHub 登录啥的都没有」）。
+     令牌登录不需要任何服务端机密：用户自己去 GitHub 生成一个带 public_repo + gist
+     的令牌粘进来，校验通过后按 OAuth 同样的 cookie 会话保存。 */
+  if (path === "/api/auth/github/token" && method === "POST") {
+    let body = {};
+    try { body = await req.json(); } catch { /* 空 body 走下面的报错 */ }
+    const token = String((body && body.token) || "").trim();
+    if (!token) {
+      return new Response(JSON.stringify({ ok: false, error: "没有填令牌" }),
+        { status: 400, headers: jsonHeaders() });
+    }
+    try {
+      const r = await fetch("https://api.github.com/user", {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/vnd.github+json",
+          "User-Agent": "chates-panel",
+        },
+      });
+      if (!r.ok) {
+        const msg = r.status === 401 ? "令牌无效或已过期" : `GitHub 返回 HTTP ${r.status}`;
+        return new Response(JSON.stringify({ ok: false, error: msg }),
+          { status: 400, headers: jsonHeaders() });
+      }
+      const u = await r.json();
+      const cookie = ghSession.issue(
+        { login: u.login, name: u.name || u.login, avatar: u.avatar_url || "", token, scope: "token" },
+        req
+      );
+      return new Response(
+        JSON.stringify({ ok: true, login: u.login, name: u.name || u.login, avatar: u.avatar_url || "" }),
+        { headers: jsonHeaders({ "Set-Cookie": cookie }) }
+      );
+    } catch (e) {
+      return new Response(JSON.stringify({ ok: false, error: "连不上 GitHub：" + (e && e.message || e) }),
+        { status: 502, headers: jsonHeaders() });
+    }
+  }
+
   if (path === "/api/auth/github/start" && method === "GET") {
     const rt = String(url.searchParams.get("return_to") || "");
     const a = startAuth(`${DATA_DIR}/.env`, { returnTo: rt });

@@ -11,7 +11,7 @@
 // 而 cookie 方案重启后仍有效，且不需要额外落盘一个会话表。
 // token 不进 localStorage、不出现在 URL、不写日志。
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createHash, createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 const GH_COOKIE = "chates_gh";
@@ -23,12 +23,27 @@ export function cookieValue(req, name) {
 }
 
 export function ghKey(dataDir) {
+  let secret = "";
   try {
     const t = readFileSync(`${dataDir}/.env`, "utf8");
     const m = t.match(/^GITHUB_OAUTH_CLIENT_SECRET\s*=\s*(.+)$/m);
-    const s = m ? m[1].trim().replace(/^["']|["']$/g, "") : "";
-    if (!s) return null;
-    return createHash("sha256").update("chates-gh-session-v1:" + s).digest();
+    secret = m ? m[1].trim().replace(/^["']|["']$/g, "") : "";
+  } catch { /* 没有 .env 就是公开包/裸装，走下面的本地密钥 */ }
+  if (secret) return createHash("sha256").update("chates-gh-session-v1:" + secret).digest();
+
+  /* 公开包（exe/fpk 分发版）不带 GITHUB_OAUTH_CLIENT_SECRET —— 那是服务端机密，
+     绝不能进安装包。但登录会话的加密密钥必须有，否则 ghSession.issue() 直接返回
+     空 cookie，用户填了 token 也登录不上（2026-11-29 主人实测「登录完全没有做」）。
+     所以：没有 secret 时用本机随机密钥文件，首次使用时生成、0600 权限、只在本机。 */
+  try {
+    const p = `${dataDir}/.gh-session-key`;
+    let k = "";
+    try { k = readFileSync(p, "utf8").trim(); } catch { /* 首次 */ }
+    if (!/^[0-9a-f]{64}$/i.test(k)) {
+      k = randomBytes(32).toString("hex");
+      writeFileSync(p, k + "\n", { mode: 0o600 });
+    }
+    return createHash("sha256").update("chates-gh-session-v1:" + k).digest();
   } catch {
     return null;
   }

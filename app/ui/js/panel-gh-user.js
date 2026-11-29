@@ -228,9 +228,74 @@
     setTimeout(() => document.addEventListener('click', onDocClick, true), 0);
   }
 
-  function doLogin() {
-    const back = location.pathname + location.search;
-    location.href = API + '/auth/github/start?return_to=' + encodeURIComponent(back);
+  /* 登录入口两条路：
+     - 本机配了 OAuth（服务端有自己的 client_id/secret）→ 跳 GitHub 授权页
+     - 没配（分发版 exe/fpk 必然没配，secret 不能进安装包）→ 令牌登录
+     以前这里无条件跳 /auth/github/start，未配置时用户只看到一屏 JSON 错误，
+     等于「登录功能不存在」（主人 2026-11-29 实测）。 */
+  async function doLogin() {
+    try {
+      const r = await fetch(API + '/auth/github/status', { cache: 'no-store' });
+      const j = await r.json();
+      if (j && j.configured) {
+        const back = location.pathname + location.search;
+        location.href = API + '/auth/github/start?return_to=' + encodeURIComponent(back);
+        return;
+      }
+    } catch { /* 状态拿不到就走令牌，别把入口堵死 */ }
+    openTokenLogin();
+  }
+
+  /* ── 令牌登录 ────────────────────────────────────────────────
+     令牌只 POST 给本机后端，后端校验后封进 HttpOnly cookie；前端不留副本。 */
+  let tokenEl = null;
+  function closeToken() {
+    if (tokenEl) { tokenEl.remove(); tokenEl = null; }
+  }
+  function openTokenLogin() {
+    closeToken();
+    const wrap = document.createElement('div');
+    wrap.className = 'gh-user-menu';
+    wrap.style.cssText = 'position:fixed;top:70px;right:16px;width:350px;padding:14px;z-index:9999';
+    wrap.innerHTML = `
+      <div class="gh-user-guest">
+        <div class="gh-user-guest-t">用 GitHub 令牌登录</div>
+        <div class="gh-user-guest-d">这台机器没配 OAuth 应用。去 GitHub「设置 → Developer settings → Personal access tokens」建一个，勾 <b>public_repo</b> 和 <b>gist</b>，把令牌粘到下面。</div>
+      </div>
+      <input id="ghTokenInput" type="password" placeholder="ghp_… 或 github_pat_…" autocomplete="off" spellcheck="false"
+             style="width:100%;box-sizing:border-box;margin:10px 0;padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.16);background:rgba(0,0,0,.25);color:inherit;font-size:13px;font-family:inherit">
+      <div id="ghTokenNote" style="margin:0 0 8px;font-size:12px;color:var(--danger,#e5534b);min-height:1em"></div>
+      <div style="display:flex;gap:8px">
+        <button class="gh-user-item primary" id="ghTokenSave" style="flex:1;justify-content:center">保存并登录</button>
+        <button class="gh-user-item" id="ghTokenCancel" style="flex:0 0 auto">取消</button>
+      </div>`;
+    document.body.appendChild(wrap);
+    tokenEl = wrap;
+    const input = wrap.querySelector('#ghTokenInput');
+    const note = wrap.querySelector('#ghTokenNote');
+    wrap.querySelector('#ghTokenCancel').onclick = closeToken;
+    wrap.querySelector('#ghTokenSave').onclick = async () => {
+      const t = String(input.value || '').trim();
+      if (!t) { note.textContent = '先粘一个令牌'; return; }
+      note.style.color = '';
+      note.textContent = '校验中…';
+      try {
+        const r = await fetch(API + '/auth/github/token', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: t }),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j.ok) { note.textContent = j.error || ('HTTP ' + r.status); return; }
+        closeToken();
+        await refresh();
+        if (window.ui && ui.toast) ui.toast('已登录 ' + (j.login || ''));
+      } catch (e) {
+        note.textContent = '登录失败：' + ((e && e.message) || e);
+      }
+    };
+    setTimeout(() => { try { input.focus(); } catch (e) {} }, 30);
   }
 
   async function doLogout() {
