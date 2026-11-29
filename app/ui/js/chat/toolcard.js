@@ -64,9 +64,14 @@ window.ToolCard = (function(){
   }
 
   function headHTML(tp, S){
-    var emoji = tp.emoji || (window.TOOL_EMOJI && TOOL_EMOJI[tp.tool]) || '🔧';
-    var name  = tp.toolZh || (window.TOOL_NAME_ZH && TOOL_NAME_ZH[tp.tool]) || tp.tool || '工具';
     var _isTodo = (tp.tool === 'todo' || tp.tool === 'todo_tool' || tp.tool === 'todos');
+    var emoji = tp.emoji || (window.TOOL_EMOJI && TOOL_EMOJI[tp.tool]) || '🔧';
+    /* 2026-11-29 主人：「执行的时候是扳手，完成的时候是书本，不要用扳手、书本了，用🎯」。
+       待办卡是长驻卡：图标随状态在 🔧/📖 之间跳，会让人以为换了一张卡。
+       todo 一律 🎯，压过 tp.emoji 与兜底 —— 这张卡只表达「正在办的事」。
+       其它工具仍各用各的图标（终端💻 / 代码🐍），不跟着全站统一。 */
+    if(_isTodo) emoji = '🎯';
+    var name  = tp.toolZh || (window.TOOL_NAME_ZH && TOOL_NAME_ZH[tp.tool]) || tp.tool || '工具';
     /* todo 的标题带上进度：光写「todos」看不出这次动了哪几条，任务清单本身才是要点。 */
     if(_isTodo){
       var prog = todoProgress(tp);
