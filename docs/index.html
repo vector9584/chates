@@ -1946,7 +1946,7 @@ document.getElementById('copy8').addEventListener('click',function(){
 (function(){
   /* 下载直连飞牛分享目录：Windows exe 与 fnOS fpk 同在一个目录，
      校验值就是该目录里的 SHA256SUMS.txt（每次发版跟着换）。 */
-  /* 页面里不再有任何版本字面量（2026-11-29）：唯一来源是 /api/latest，
+  /* 页面里不再有任何版本字面量：唯一来源是 /api/latest，
      门机 nginx 反代 GitHub Release 并缓存 30 分钟；取不到就显示「—」，
      宁可不显示，也不显示一个过期的版本号骗人。 */
   var FALLBACK_VERSION='';
@@ -1985,7 +1985,7 @@ document.getElementById('copy8').addEventListener('click',function(){
         .catch(fromGithub);
     }catch(e){ fromGithub(); }
   }
-  /* 版本号不再写死（2026-11-27）：以前这里硬编码 '1.20.1'，每发一版都要手改
+  /* 版本号不再写死：以前这里硬编码 '1.20.1'，每发一版都要手改
      docs/index.html + README + 徽章，漏一处就出现「页面上是旧版、下载下来是新版」。
      改成页面加载时读 GitHub 最新 Release 的 tag，拿到就覆盖 FALLBACK 并重渲染。
      断网、限流、API 改版都不能让下载区变白板，所以先按兜底版本正常渲染一遍。 */
