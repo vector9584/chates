@@ -35,6 +35,17 @@ on:
 permissions:
   contents: write
 
+# 同版本只允许一条流水线在跑，其余排队（2026-11-29 实测事故后加）。
+# 事故经过：一次发版同时触发 4 条 run（push main + push tag + 两次 force push 的残留），
+# 四条的 publish 都会 gh release upload --clobber 同一批资产，谁最后完成谁覆盖。
+# 结果旧 commit 的 run 最后完成（13:32:37），把正确产物换成了 11-26 的旧代码
+# （exe 212.8MB vs 正确 254.0MB，SHA256SUMS 也跟着变成旧的那套）。
+# 排队而非丢弃：cancel-in-progress 会让后到的 tag run 掐掉正在跑的 main run，
+# 万一被掐的是正式发布就白发了，所以选 false。
+concurrency:
+  group: release-pipeline
+  cancel-in-progress: false
+
 jobs:
   # 先跑门禁：版本一致性 + 凭据闸。任何一项红就停，不浪费 runner 时间
   gate:
