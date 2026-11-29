@@ -9783,38 +9783,57 @@ function startServer() {
       const requestedCwd = url.searchParams.get("cwd");
       if(requestedCwd){try{const ref=fileReference(requestedCwd+"/file-placeholder",{roots:panelFileRoots,data:DATA_DIR,varDir:VAR_DIR});cwd=dirname(ref.absolute);}catch{socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");socket.destroy();return;}}
       wss.handleUpgrade(req, socket, head, (ws) => {
-        log(`[TERMINAL] new session cwd=${cwd}`);
-        // 真实 PTY：由 pty_bridge.py（pty.openpty + setsid + TIOCSCTTY）提供控制终端，
-        // 修复 pipe spawn 下 bash -i 报 “cannot set terminal process group / no job control”，
-        // Ctrl+C、前后台任务、vim 等全屏程序均可正常工作。
-        const pty = spawn(join(VENV_BIN, PY_BIN), [
-          `${APP_DIR}/server/pty_bridge.py`,
-          "--shell", "/bin/bash",
-          "--cwd", existsSync(cwd) ? cwd : WORKSPACE_DIR,
-        ], {
-          env: { ...process.env, TERM: "xterm-256color", LANG: "C.UTF-8" },
-          stdio: ["pipe", "pipe", "inherit"], // stderr 为 pty_bridge 日志，直接进 monitor 日志
-        });
+        const termCwd = existsSync(cwd) ? cwd : WORKSPACE_DIR;
+        log(`[TERMINAL] new session cwd=${termCwd} mode=${IS_WIN ? "win-pipe" : "pty"}`);
+        // Unix：pty_bridge.py 用 pty.openpty + setsid + TIOCSCTTY 造真控制终端，
+        //        bash -i 的 job control / Ctrl+C / vim 全屏都正常。
+        // Windows：标准库既没有 pty/fcntl/termios 也没有 fork —— pty_bridge.py 一启动就
+        //        ModuleNotFoundError 秒退，前端只看到「已断开」，这就是终端连不上的根因。
+        //        这里退回管道 shell：命令能跑、输出能看、Ctrl+C 有效，只少了 job control
+        //        和全屏程序。真要 ConPTY 得挂 node-pty 原生模块，先不背这个包袱。
+        const term = IS_WIN
+          ? spawn(process.env.ComSpec || "cmd.exe", ["/Q", "/K", "chcp 65001>nul"], {
+              cwd: termCwd,
+              env: { ...process.env, TERM: "xterm-256color" },
+              stdio: ["pipe", "pipe", "pipe"],
+              windowsHide: true,
+            })
+          : spawn(join(VENV_BIN, PY_BIN), [
+              `${APP_DIR}/server/pty_bridge.py`,
+              "--shell", "/bin/bash",
+              "--cwd", termCwd,
+            ], {
+              env: { ...process.env, TERM: "xterm-256color", LANG: "C.UTF-8" },
+              stdio: ["pipe", "pipe", "inherit"], // stderr 为 pty_bridge 日志，直接进 monitor 日志
+            });
         // PTY 输出可能含二进制（颜色/全屏程序），以二进制帧下发，前端做流式 UTF-8 解码
-        pty.stdout.on("data", (d) => { try { ws.send(d); } catch {} });
-        pty.on("close", (code) => { try { ws.send(JSON.stringify({ type: "exit", code })); ws.close(); } catch {} });
-        pty.on("error", (err) => { try { ws.send(JSON.stringify({ type: "output", data: `\r\n[ERROR] ${err.message}\r\n` })); } catch {} });
+        term.stdout.on("data", (d) => { try { ws.send(d); } catch {} });
+        // Windows 管道模式下 stderr 是独立流，不接住 cmd 的报错就全丢了
+        if (IS_WIN) term.stderr.on("data", (d) => { try { ws.send(d); } catch {} });
+        term.on("close", (code) => { try { ws.send(JSON.stringify({ type: "exit", code })); ws.close(); } catch {} });
+        term.on("error", (err) => { try { ws.send(JSON.stringify({ type: "output", data: `\r\n[ERROR] ${err.message}\r\n` })); } catch {} });
         ws.on("message", (msg) => {
           try {
             const data = JSON.parse(msg.toString());
-            if (data.type === "input" && pty.stdin.writable) pty.stdin.write(data.data);
-            if (data.type === "resize" && pty.stdin.writable) {
+            if (data.type === "input" && term.stdin.writable) term.stdin.write(data.data);
+            // RESIZE 控制帧只有 pty_bridge 认；Windows 管道没有 TTY，塞进去会把这串
+            // 转义序列当命令打进 shell
+            if (data.type === "resize" && !IS_WIN && term.stdin.writable) {
               // 以控制帧透传窗口尺寸 → pty_bridge 调 TIOCSWINSZ + SIGWINCH
               const rows = Math.max(2, Math.min(parseInt(data.rows, 10) || 24, 32767));
               const cols = Math.max(2, Math.min(parseInt(data.cols, 10) || 80, 32767));
-              pty.stdin.write(`\x1b[HERMES1\x1bRESIZE\x1b${rows};${cols}\x1b[HERMES2`);
+              term.stdin.write(`\x1b[HERMES1\x1bRESIZE\x1b${rows};${cols}\x1b[HERMES2`);
             }
           } catch {
             // 纯文本输入（向后兼容旧前端）
-            if (pty.stdin.writable) pty.stdin.write(msg.toString());
+            if (term.stdin.writable) term.stdin.write(msg.toString());
           }
         });
-        ws.on("close", () => { try { pty.kill("SIGHUP"); } catch {} });
+        ws.on("close", () => {
+          if (!IS_WIN) { try { term.kill("SIGHUP"); } catch {} return; }
+          // cmd 会带出子进程，单 kill 父进程会留孤儿，必须整棵树收掉
+          try { execFile("taskkill", ["/PID", String(term.pid), "/T", "/F"], { windowsHide: true }, () => {}); } catch {}
+        });
       });
       return;
     }
