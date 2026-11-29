@@ -1,6 +1,11 @@
-/* panel-issues.css — 站内反馈弹层
+/* panel-issues.css — 问题反馈弹层
+ *
+ * 2026-11-29 重做：对标 GitHub issue 的提交面板，必填只有标题。
  * 与 panel-clarify 同一套视觉语言：卡片浮层、圆角、--bg2/--bg3/--accent 变量。
- * 桌面两列 chip，手机端一列满宽，避免长板块名换行错位。
+ *
+ * 移动端是第一优先：手机上改成底部整宽弹层、输入框 16px 字号
+ * （低于 16px iOS Safari 聚焦时会自动放大整页，非常讨厌）、
+ * 底部按钮加 safe-area 内边距躲开 iPhone 小白条。
  */
 
 .pw-issue-ov {
@@ -38,8 +43,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 18px 12px;
+  padding: 15px 18px 11px;
   border-bottom: 1px solid var(--border, rgba(0, 0, 0, .08));
+  flex-shrink: 0;
 }
 
 .pw-issue-head h3 {
@@ -54,10 +60,13 @@
   color: var(--text2, #666);
   font-size: 22px;
   line-height: 1;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border-radius: 8px;
   cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .pw-issue-x:hover {
@@ -66,114 +75,100 @@
 }
 
 .pw-issue-body {
-  padding: 14px 18px;
+  padding: 14px 18px 4px;
   overflow-y: auto;
   flex: 1;
   min-height: 0;
+  -webkit-overflow-scrolling: touch;
 }
 
-.pw-issue-lb {
-  display: block;
-  margin: 14px 0 7px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text, #1a1a1a);
-}
-
-.pw-issue-lb:first-child {
-  margin-top: 0;
-}
-
-.pw-issue-lb i {
-  font-style: normal;
-  font-weight: 400;
-  font-size: 11px;
-  color: var(--text2, #888);
-  margin-left: 6px;
-}
-
-.pw-issue-groups,
-.pw-issue-leaves {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-}
-
-.pw-issue-leaves {
-  margin-top: 8px;
-}
-
-.pw-issue-chip {
-  border: 1px solid var(--border, rgba(0, 0, 0, .12));
-  background: var(--bg3, rgba(0, 0, 0, .03));
-  color: var(--text, #1a1a1a);
-  padding: 7px 13px;
-  border-radius: 16px;
-  font-size: 13px;
-  cursor: pointer;
-  transition: all .13s;
-  white-space: nowrap;
-}
-
-.pw-issue-chip:hover {
-  border-color: var(--accent, #3b82f6);
-}
-
-.pw-issue-chip.on {
-  background: var(--accent-bg, rgba(59, 130, 246, .12));
-  border-color: var(--accent, #3b82f6);
-  color: var(--accent, #3b82f6);
-  font-weight: 600;
-}
-
-.pw-issue-chip.sm {
-  font-size: 12px;
-  padding: 6px 11px;
-  border-radius: 14px;
-}
-
-.pw-issue-picked {
-  margin-top: 10px;
+/* 身份行：登录了说清是谁，没登录先说清待会儿要授权 */
+.pw-issue-who {
   font-size: 12px;
   color: var(--text2, #888);
+  margin-bottom: 9px;
+  line-height: 1.5;
 }
 
-.pw-issue-picked.ok {
-  color: var(--accent, #3b82f6);
-  font-weight: 500;
+.pw-issue-who.need {
+  color: var(--text2, #8a6d3b);
 }
 
-.pw-issue-in,
-.pw-issue-ta {
+/* 标题：整块单行，字号比正文大，视觉上就是「这儿写字」 */
+.pw-issue-title {
   width: 100%;
   box-sizing: border-box;
   border: 1px solid var(--border, rgba(0, 0, 0, .14));
-  background: var(--bg, #fff);
+  background: var(--bg1, #fff);
   color: var(--text, #1a1a1a);
-  border-radius: 9px;
-  padding: 9px 11px;
-  font-size: 13px;
+  border-radius: 10px;
+  padding: 11px 12px;
+  font-size: 15px;
+  font-weight: 500;
   font-family: inherit;
   outline: none;
   transition: border-color .13s;
 }
 
-.pw-issue-in:focus,
-.pw-issue-ta:focus {
+.pw-issue-title:focus,
+.pw-issue-ta:focus,
+.pw-issue-sel:focus {
   border-color: var(--accent, #3b82f6);
 }
 
 .pw-issue-ta {
-  min-height: 108px;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 10px;
+  border: 1px solid var(--border, rgba(0, 0, 0, .14));
+  background: var(--bg1, #fff);
+  color: var(--text, #1a1a1a);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  font-family: inherit;
+  line-height: 1.6;
+  min-height: 116px;
   resize: vertical;
-  line-height: 1.55;
+  outline: none;
+  transition: border-color .13s;
+}
+
+/* 板块：一行「板块 [下拉]」，不占整行，不逼人选 */
+.pw-issue-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 11px;
+}
+
+.pw-issue-mini {
+  font-size: 12.5px;
+  color: var(--text2, #777);
+  flex-shrink: 0;
+}
+
+.pw-issue-sel {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--border, rgba(0, 0, 0, .14));
+  background: var(--bg1, #fff);
+  color: var(--text, #1a1a1a);
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 13px;
+  font-family: inherit;
+  outline: none;
+  cursor: pointer;
+  transition: border-color .13s;
 }
 
 .pw-issue-msg {
-  margin-top: 12px;
+  margin-top: 10px;
   font-size: 12.5px;
   min-height: 17px;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
 .pw-issue-msg.err {
@@ -181,7 +176,12 @@
 }
 
 .pw-issue-msg.ok {
-  color: var(--ok, #16a34a);
+  color: var(--success, #16a34a);
+}
+
+.pw-issue-msg a {
+  color: inherit;
+  text-decoration: underline;
 }
 
 .pw-issue-foot {
@@ -190,15 +190,17 @@
   gap: 9px;
   padding: 12px 18px 16px;
   border-top: 1px solid var(--border, rgba(0, 0, 0, .08));
+  flex-shrink: 0;
 }
 
 .pw-issue-btn {
   border-radius: 9px;
-  padding: 8px 18px;
-  font-size: 13px;
+  padding: 9px 20px;
+  font-size: 13.5px;
   cursor: pointer;
   border: 1px solid transparent;
   transition: all .13s;
+  font-family: inherit;
 }
 
 .pw-issue-btn.ghost {
@@ -221,94 +223,25 @@
   filter: brightness(1.07);
 }
 
+/* 深色下 accent 是亮青绿(#71dbc0)，白字对比仅 1.67:1 发虚刺眼。
+   跟 panel-durable.css:40 全站规则一致，改用深墨绿字（9.83:1）。 */
+body.theme-dark .pw-issue-btn.primary {
+  color: var(--on-dark-ok, #10231e);
+}
+
 .pw-issue-btn:disabled {
   opacity: .6;
   cursor: default;
 }
 
-/* ── 汇总视图 ───────────────────────────────────────────── */
-.pw-issue-loading,
-.pw-issue-empty {
-  padding: 26px 0;
-  text-align: center;
-  color: var(--text2, #888);
-  font-size: 13px;
+/* 占位符：不设就落浏览器默认 #757575，深色底上只有 3.6:1 看不清（2026-11-28） */
+.pw-issue-title::placeholder,
+.pw-issue-ta::placeholder {
+  color: var(--text3, #8b98a5);
+  opacity: 1;
 }
 
-.pw-issue-sumtop {
-  font-size: 13px;
-  font-weight: 600;
-  margin-bottom: 10px;
-}
-
-.pw-issue-sumgroups {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-  margin-bottom: 14px;
-}
-
-.pw-issue-sumg {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  border: 1px solid var(--border, rgba(0, 0, 0, .1));
-  background: var(--bg3, rgba(0, 0, 0, .03));
-  border-radius: 8px;
-  padding: 5px 10px;
-  font-size: 12px;
-}
-
-.pw-issue-sumg b {
-  color: var(--accent, #3b82f6);
-}
-
-.pw-issue-list {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.pw-issue-item {
-  border: 1px solid var(--border, rgba(0, 0, 0, .09));
-  border-radius: 9px;
-  padding: 10px 12px;
-  background: var(--bg, #fff);
-}
-
-.pw-issue-itop {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 10px;
-  margin-bottom: 5px;
-}
-
-.pw-issue-itop b {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.pw-issue-itop span {
-  font-size: 11px;
-  color: var(--text2, #888);
-  flex-shrink: 0;
-}
-
-.pw-issue-idetail {
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--text2, #555);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.pw-issue-imeta {
-  margin-top: 6px;
-  font-size: 11px;
-  color: var(--text2, #999);
-}
-
+/* ── 手机：底部整宽弹层 ────────────────────────────────────── */
 @media (max-width: 560px) {
   .pw-issue-ov {
     padding: 0;
@@ -317,13 +250,68 @@
 
   .pw-issue-card {
     max-width: none;
-    max-height: 92vh;
-    border-radius: 14px 14px 0 0;
+    max-height: 94vh;
+    border-radius: 16px 16px 0 0;
+    border-bottom: 0;
+    animation: pw-issue-sheet .2s cubic-bezier(.22, .61, .36, 1);
   }
 
-  .pw-issue-chip {
-    flex: 1 1 100%;
-    text-align: center;
-    white-space: normal;
+  @keyframes pw-issue-sheet {
+    from { transform: translateY(18px); opacity: .6; }
+    to   { transform: none; opacity: 1; }
   }
+
+  .pw-issue-body {
+    padding: 12px 15px 4px;
+  }
+
+  /* iOS 聚焦会缩放整页的分界线是 16px，标题和正文都必须够 */
+  .pw-issue-title,
+  .pw-issue-ta,
+  .pw-issue-sel {
+    font-size: 16px;
+  }
+
+  /* 手机上 textarea 别太高，键盘弹起来会盖住提交按钮 */
+  .pw-issue-ta {
+    min-height: 92px;
+  }
+
+  .pw-issue-foot {
+    padding: 11px 15px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* 主要动作给更大点击面积，单手好按 */
+  .pw-issue-btn.primary {
+    flex: 1;
+    padding: 12px 18px;
+    font-size: 15px;
+  }
+
+  .pw-issue-btn.ghost {
+    padding: 12px 16px;
+    font-size: 14px;
+  }
+}
+
+/* ─── 全站右键菜单 ───────────────────────────────────────────
+   fixed 定位 + 高 z-index：面板里弹层不少，菜单必须在最上面。
+   阴影别太重，它是个小动作，不该像弹窗一样抢注意力。 */
+.pw-ctxmenu{position:fixed;z-index:2147483000;min-width:158px;padding:5px;
+  /* 全站没有 --bg / --line 这两个变量（暗色只定义了 --bg0~--bg3 / --border），
+     原来 var(--bg,#fff) 在深色主题下退回纯白底，配上浅色文字等于白字白底 —— 
+     2026-11-29 主人「深色模式下提交问题那个按钮颜色看不清」。
+     改用两套主题都有的语义变量：--bg2 弹层底、--border 描边、--bg3 悬停。 */
+  background:var(--bg2,#fff);border:1px solid var(--border,rgba(0,0,0,.1));border-radius:10px;
+  box-shadow:0 8px 28px rgba(0,0,0,.16),0 2px 8px rgba(0,0,0,.08);
+  animation:pwCtxIn .12s ease-out}
+@keyframes pwCtxIn{from{opacity:0;transform:scale(.96)}to{opacity:1;transform:scale(1)}}
+.pw-ctxitem{display:flex;align-items:center;gap:9px;width:100%;padding:9px 11px;
+  border:0;border-radius:7px;background:transparent;font:inherit;font-size:13.5px;
+  color:var(--text,#1c1c1e);cursor:pointer;text-align:left;white-space:nowrap}
+.pw-ctxitem:hover,.pw-ctxitem:focus-visible{background:var(--bg3,#f2f2f7);outline:none}
+.pw-ctxitem .ico{font-size:14px;line-height:1;opacity:.75}
+@media(max-width:520px){
+  .pw-ctxmenu{min-width:172px}
+  .pw-ctxitem{padding:12px 13px;font-size:15px}
 }

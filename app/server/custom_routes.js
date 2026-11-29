@@ -136,7 +136,10 @@ const GITHUB_REPO     = process.env.GITHUB_REPO  || "vector9584/chates";
 const GITHUB_PAT_FILE = `${VAR_DIR}/github_pat`;
 
 // ─── 面板挂载前缀（fnOS 反代不剥 /app/<name>，跳转要带上）───────────────
-const BASE_PATH = (process.env.BASE_PATH || `/${APP_NAME}`).replace(/\/+$/, "");
+// Windows 独立包不设 BASE_PATH，而 APP_DIR 末节是 app（resources/chates/app），
+// 按 ${APP_NAME} 兜底会算出 "/app"，登录回调与页面跳转全落到不存在的 /app/ 上。
+// monitor.js 对同一 env 的默认值是空串，这里必须一致：不传 = 根路径。
+const BASE_PATH = (process.env.BASE_PATH || "").replace(/\/+$/, "");
 
 // ─── GitHub 登录会话（加密 cookie）──────────────────────────────────────
 // 设计：cookie 里放 AES-256-GCM 加密后的 {login,name,avatar,token}，
