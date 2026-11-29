@@ -568,6 +568,60 @@ function _inputEditingNow(){
   try{ if(t.selectionStart != null && t.selectionStart !== t.selectionEnd) return true; }catch(_){}
   return false;
 }
+/* 【2026-11-29】输入法组字状态跟踪。
+   移动端「打完英文切中文，第一个汉字被吞 / 英文末字母跑到中文后面」的根子有两层：
+   ①组字期间程序去动 selection/value，把 IME 还没提交的组合串顶掉；
+   ②compositionend 之后 IME 还会**晚到一次 value 同步**（iOS 微信输入法尤其明显）——
+     英文的最后一个字母这时才被补进 value，而中文首字此时还没落地。
+   原实现只给 compositionend 后 40ms 的尾巴，40ms 远不够：真机上迟到同步在 60~180ms。
+   于是点发送那一刻 `_imeStillComposing()` 已经返回 false，sendChat 读到的是
+   「英文丢尾字母 + 缺中文首字」的中间态，正是用户看到的那两个现象。
+   这里改成不猜时长：compositionend 后把 value 记下来，每 40ms 比对一次，
+   只要还在变就把窗口往后顺延；连续两次没变（约 120ms 静默）才认定落地。 */
+var _imeComposingNow = false;
+var _imeComposeUntil = 0;
+var _imeSettleTimer = null;
+var _imeSettleVal = null;
+var _imeSettleQuiet = 0;
+function _imeSettleStart(el){
+  clearInterval(_imeSettleTimer);
+  _imeSettleVal = el ? el.value : null;
+  _imeSettleQuiet = 0;
+  /* 底线窗口：即便 value 一动不动也给 200ms，覆盖 IME 内部还在拼的情况 */
+  _imeComposeUntil = Date.now() + 200;
+  _imeSettleTimer = setInterval(function(){
+    var ta = document.getElementById('chatInput');
+    var v = ta ? ta.value : null;
+    if(v !== _imeSettleVal){
+      /* 还在变：IME 尚未落地，重置计时并继续等 */
+      _imeSettleVal = v; _imeSettleQuiet = 0;
+      _imeComposeUntil = Date.now() + 200;
+      return;
+    }
+    _imeSettleQuiet++;
+    if(_imeSettleQuiet >= 3){   /* 3 × 40ms ≈ 120ms 静默 → 认定落地 */
+      clearInterval(_imeSettleTimer); _imeSettleTimer = null;
+      _imeComposeUntil = 0;
+      try{ if(ta) ta.__imeComposing = false; }catch(_){}
+    }
+  }, 40);
+}
+document.addEventListener('compositionstart', function(e){
+  if(e.target && e.target.id === 'chatInput'){
+    clearInterval(_imeSettleTimer); _imeSettleTimer = null;
+    _imeComposingNow = true; _imeComposeUntil = 0;
+    e.target.__imeComposing = true;
+  }
+}, true);
+document.addEventListener('compositionend', function(e){
+  if(e.target && e.target.id === 'chatInput'){
+    var _el = e.target;
+    _imeComposingNow = false;
+    /* compositionend 不代表 value 已经稳：交给静默检测，别再写死 40ms */
+    try{ _el.__imeComposing = true; }catch(_){}
+    _imeSettleStart(_el);
+  }
+}, true);
 function inputHoldStart(e){
   var t = e.target;
   if(!t || t.id !== 'chatInput') return;
@@ -627,6 +681,13 @@ var _touchPress = null;      // 输入框上一次触摸的落点
 var _holdRecorded = false;   // 这次触摸真录了音（长按生效），松手不再补焦点
 var _cmirror = null;
 function _caretOffsetAt(x,y){
+  /* 【2026-11-29】组字期间 value 不含 IME 内部组合串，镜像量出来的偏移一定是错的；
+     直接返回 null，让调用方退回「放到末尾」或干脆不动光标。 */
+  try{
+    var _ti = document.getElementById('chatInput');
+    if(_ti && (_ti.__imeComposing || _imeComposingNow)) return null;
+    if(_imeComposeUntil && Date.now() < _imeComposeUntil) return null;
+  }catch(_){}
   /* textarea 里的字不在 DOM 里，caretRangeFromPoint 只会返回外面那个 DIV，
      所以用一个同字体同内边距的隐藏镜像逐字量光标位置，取离触点最近的那个字缝。
      这样「按住转文字」和「点一下打字」才都能点哪落哪。 */
@@ -694,9 +755,25 @@ document.addEventListener('touchend', function(e){
   var p=_touchPress; _touchPress=null;
   if(_holdRecorded) return;                      // 长按录过音了，别再弹键盘
   var t=document.getElementById('chatInput'); if(!t) return;
-  var off=_caretOffsetAt(p.x,p.y);
+  /* 【2026-11-29 修「英文后第一个中文字被吞」】
+     以前这里无条件算一次 caret 偏移再 setSelectionRange 落光标。问题在移动端
+     输入法：组字期间（composition）textarea 的 value 还是旧值，而 IME 内部已经
+     攒了新的组合串。此时一旦被程序 setSelectionRange 打断，WebKit/Blink 会把
+     正在组的那一段丢掉 —— 表现就是「打了个英文单词、切中文，第一个汉字没了」。
+     修法：只在真正需要「点空白处唤起键盘」时才落光标，而且严格避开组字中；
+     框里已经有内容或已聚焦时，光标位置完全交给系统，不再二次设定。 */
+  var _composing = false;
+  try{ _composing = !!(t.__imeComposing || _imeComposingNow); }catch(_){}
+  if(_composing) return;
+  var _hasVal = String(t.value||'').trim() !== '';
+  var _already = (document.activeElement === t);
+  if(_hasVal || _already) return;                // 有字/已聚焦：不抢光标
   try{ t.focus({preventScroll:true}); }catch(_){ try{ t.focus(); }catch(__){} }
-  try{ if(off==null) off=String(t.value||'').length; t.setSelectionRange(off,off); }catch(_){}
+  try{
+    var off=_caretOffsetAt(p.x,p.y);
+    if(off==null) off=String(t.value||'').length;
+    t.setSelectionRange(off,off);
+  }catch(_){}
 }, {capture:true, passive:true});
 
 document.addEventListener('touchcancel', function(){

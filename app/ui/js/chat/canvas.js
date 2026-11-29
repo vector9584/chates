@@ -1228,6 +1228,16 @@ var CanvasMode = (function () {
      那份【画板生图】注入文）。回填时把它写进节点 injected —— 不回填的话，
      画布上重建出来的图一个提示词都没有，点图弹出来的引用只能是光秃秃的
      「[图片]」，用户 2026-11-17 问的「提示词怎么是老节点」就是这条路径。 */
+  /* 模型产物的文件名长相（2026-11-29）。
+     生成器一律带 _<YYYYMMDD>_<HHMMSS>_<hash>，或 custom_/image_/img_/gen_ 前缀。
+     随手贴进会话的截图（canvas-link-verified.png 这种）没有，靠它把「贴图」和「产物」分开。
+     换图片后端时命名规则若变了，这条要复查，否则画板一张图都收不进来。 */
+  function genProductName(name) {
+    if (!name) return false;
+    return /_\d{8}_\d{6}_[0-9a-f]{4,}\.(?:png|jpe?g|webp)$/i.test(name) ||
+           /^(?:custom|image|img|gen)_[^/]*\.(?:png|jpe?g|webp)$/i.test(name);
+  }
+
   /* 图片去重键（2026-11-17 实测根因）──────────────────────────────
      同一张图在不同消息里会渲染成两种路径：
        /app/hermes-agent/data/assets/generated/custom_x.png   （磁盘上真有）
@@ -1246,6 +1256,15 @@ var CanvasMode = (function () {
     var scopes = root.querySelectorAll('.msg');
     if (!scopes.length) scopes = [root];
     var lastUserCtx = '';
+    var lastPaintCtx = '';
+    /* 最近一条带【画板生图】的用户请求（2026-11-29 根因）：
+       生成图挂在哪条消息下，跟「谁真的让它生成」不是一回事。
+       实测这条会话：用户 mi=0 发 3.1 的【画板生图】请求 → 卡在余额上没出图 →
+       用户 mi=6 骂「瞎扯淡」→ agent mi=7 才把那张图吐出来。
+       按「紧邻上一条用户消息」绑，这张图的提示词就成了「瞎扯淡」；
+       后来用户引用它重画（引用块里写着 3.1 的原文），子图拿 3.1 去比
+       「瞎扯淡」，一个字符都对不上 —— 画板永久 0 条线。
+       所以记一份最近的生图请求，带图的 assistant 优先绑它。 */
     for (var mi = 0; mi < scopes.length; mi++) {
       var msg = scopes[mi];
       var ctx = '';
@@ -1268,7 +1287,10 @@ var CanvasMode = (function () {
          一段描述，259 字体感全无）。所以 user 消息先把源文记下来，
          后面 assistant 里的图标就用这份。 */
       var isUser = !!(msg.classList && msg.classList.contains('user'));
-      if (isUser && ctx) lastUserCtx = ctx;
+      if (isUser && ctx) {
+        lastUserCtx = ctx;
+        if (ctx.indexOf('【画板生图】') >= 0) lastPaintCtx = ctx;
+      }
       if (!isUser && lastUserCtx) ctx = lastUserCtx;
     var imgs = msg.querySelectorAll('img');
     for (var i = 0; i < imgs.length; i++) {
@@ -1293,8 +1315,25 @@ var CanvasMode = (function () {
       var isInline = /^data:image\//.test(src);
       if (!(isUpload || isGen || isInline)) continue;
       if (/avatar|emoji|icon/i.test(src)) continue;
+      /* 只收「模型产物」，不收会话里被贴出来的任何图片（2026-11-29 实测踩到）。
+         回填扫的是 .msg 里的 <img>，而我在回复里用 ![]() 贴的验证截图也在这，
+         它同样落在 /artifacts/，isGen 判成真，于是被当成第三张生成图挂进画板——
+         用户画板上就多了一张 canvas-link-verified.png，看着莫名其妙。
+         生成器产物文件名必带 _<YYYYMMDD>_<HHMMSS>_<hash>，或 custom_/image_ 前缀；
+         随手贴的图没有。换图片后端时若命名规则变了，这条要复查。 */
+      if (isGen) {
+        var _nm = '';
+        try { _nm = decodeURIComponent(src.split('?')[0].split('/').pop() || ''); } catch (e) { _nm = ''; }
+        if (!genProductName(_nm)) continue;
+      }
       S.seenImgs[_k] = true;
-      out.push({ src: src, ctx: (ctx || '').slice(0, 800) });
+      /* 生成图绑「最近那条生图请求」，不是紧邻上一条用户消息（2026-11-29）。
+         只对真产物生效：上传件/内联图仍用紧邻上文，免得把别人的提示词安到它头上。 */
+      var useCtx = ctx;
+      if (isGen && lastPaintCtx && !(lastUserCtx && lastUserCtx.indexOf('【画板生图】') >= 0)) {
+        useCtx = lastPaintCtx;
+      }
+      out.push({ src: src, ctx: (useCtx || '').slice(0, 800) });
     }
     }
     return out;
@@ -1347,6 +1386,12 @@ var CanvasMode = (function () {
     var want = promptOf(m[1]);
     if (!want) return '';
     var hit = '';
+    /* 2026-11-29：比对前抹掉全部空白。引用块是用户点「引用」时插进去的副本，
+       换行/制表符跟原文常常差一个字符——实测这两个节点的提示词几乎逐字相同，
+       只有 3.4.2 行末多了一个 \t，字面 indexOf 就判不中，画板少一根线。
+       空白不承载语义，抹掉再比。 */
+    var norm = function (x) { return String(x || '').replace(/\s+/g, ''); };
+    var wn = norm(want);
     (nodes || []).forEach(function (n) {
       /* 取「最近一张」而不是「第一张」（2026-11-17）：同一 prompt 迭代出来的
          七八张图提示词一字不差，取第一个匹配会把后续全挂到最早那张上，
@@ -1354,7 +1399,8 @@ var CanvasMode = (function () {
          用户真实动作是「在最新那张上继续改」，所以后出现的覆盖前者。 */
       if (!n || !n.injected) return;
       var have = promptOf(n.injected);
-      if (have && (have === want || want.indexOf(have) >= 0 || have.indexOf(want) >= 0)) hit = n.id;
+      var hn = norm(have);
+      if (hn && (hn === wn || wn.indexOf(hn) >= 0 || hn.indexOf(wn) >= 0)) hit = n.id;
     });
     return hit;
   }
@@ -1415,12 +1461,25 @@ var CanvasMode = (function () {
        直接遍历就建两个节点：一个能显示、一个裂，两个还挂在同一父下平级 ——
        用户原话「最后多了一个节点和配了插图的铅笔画平级，但是图是裂的」。
        按 imgKey 分组，优先留带 /generated/ 的那条。 */
+    /* 2026-11-29：ctx 强弱判据（本函数内共用）。
+       带【画板生图】提示词 = 2，只带【引用上下文】= 1，其它 = 0。 */
+    var _ctxRank = function (c) {
+      if (/【画板生图】[\s\S]*?提示词：/.test(c || '')) return 2;
+      if (/【引用上下文】/.test(c || '')) return 1;
+      return 0;
+    };
     var byKey = {};
     srcs.forEach(function (item) {
       var k = imgKey(item.src);
       var cur = byKey[k];
       if (!cur) { byKey[k] = item; return; }
-      if (/\/generated\//.test(item.src) && !/\/generated\//.test(cur.src)) byKey[k] = item;
+      if (/\/generated\//.test(item.src) && !/\/generated\//.test(cur.src)) { byKey[k] = item; return; }
+      /* 2026-11-29 真根因：同一 src 出现两次时，原来只留第一条，于是后面那条更准的
+         ctx 被丢掉。实测：agent 画板生图复用上一张图（src 相同），第一次跟在普通聊天后
+         （ctx =「瞎扯淡…」），第二次才带着【画板生图】3.1 提示词 —— 被这里合并掉之后，
+         这张图的 injected 永远是「瞎扯淡」，后续引用它生成的新图认不到父，线全断。
+         改成：ctx 更强者胜出，同级保持第一条。 */
+      if (_ctxRank(item.ctx) > _ctxRank(cur.ctx)) byKey[k] = item;
     });
     srcs = Object.keys(byKey).map(function (k) { return byKey[k]; });
 
@@ -1437,7 +1496,15 @@ var CanvasMode = (function () {
         var av = S.nodes[alive[key]];
         if (av) {
           var changed = false;
-          if (!av.injected && ctx) { av.injected = ctx; changed = true; }
+          /* 2026-11-29 修：injected 从「只补空」改成「强盖弱」。实测复现（会话 48c9d9e9）：
+             agent 画板生图偶尔把上一张图原样贴回（src 完全相同，连「图出来了」都一样），
+             画板第一次见它是在前一条普通聊天后面，ctx 归成「瞎扯淡…」；第二次带着真正的
+             【画板生图】3.1 提示词来，却因为 injected 非空被跳过 —— 这张图的认父凭据永远是
+             错的那条，后面引用它生成的新图 refFromCtx 匹配不到它，线一条都没有（节点 2、连线 0）。
+             判据：带【画板生图】提示词(2) > 只带【引用上下文】(1) > 其它(0)。强盖弱、弱不盖强、同级不动。 */
+          if (ctx && (!av.injected || _ctxRank(ctx) > _ctxRank(av.injected))) {
+            av.injected = ctx; changed = true;
+          }
           /* 老节点补父（2026-11-17 第 5 次修 —— 用户说「不对啊，我引用了的啊」）。
              前一轮只改了判据没用，因为判据上线前画板已经按旧逻辑回填过一轮，
              节点落在 localStorage 里、parentId 全是空。这次回填撞上 alive[key]
@@ -1448,7 +1515,10 @@ var CanvasMode = (function () {
           if (chain && !av.parentId && ctx) {
             var sib = S.order.map(function (id) { return S.nodes[id]; })
                              .filter(function (x) { return x && x.url && x.id !== av.id; });
-            var rid = refFromCtx(ctx, sib) || samePromptParent(ctx, sib);
+            /* 2026-11-29：alive（同一张图 src 重复出现）只认【引用上下文】这条强证据，
+               不再拿 samePromptParent 兜底 —— 同一张图被复用两次时两次 ctx 的提示词相同，
+               samePromptParent 会把先出现的老图反向连到后出现的新图上，方向整个反了。 */
+            var rid = refFromCtx(ctx, sib);
             if (rid && rid !== av.id) {
               /* 防环：顺着 rid 往上追，碰到自己就是接成闭环，放弃 */
               var g = rid, guard = 0, cyc = false;
@@ -1687,6 +1757,30 @@ var CanvasMode = (function () {
     var idx = S.order.indexOf(id);
     if (idx >= 0) S.order.splice(idx, 1);
     save();
+  }
+
+  /* 清掉历史上被误收进画板的非产物图（2026-11-29）。
+     起因：我在会话里用 ![]() 贴了一张验证截图，它落在 /artifacts/ 下，
+     回填把 isGen 判成真，于是画板上凭空多出一个节点挂到根图下面。
+     加判据只能拦住「以后不再收」，已经收进去的那张得清掉——画板没有删除按钮，
+     用户自己也删不了。
+     三条同时满足才删，避免误伤用户手拖进来的图：
+       ① url 在 /artifacts/ 下（回填只可能从这儿收图）
+       ② 有 injected —— 手拖进来的图没有这字段，只有回填写的才有
+       ③ 文件名不像模型产物 */
+  function pruneNonGenNodes() {
+    var dropped = 0;
+    S.order.slice().forEach(function (id) {
+      var n = S.nodes[id];
+      if (!n || !n.url || n.url.indexOf('/artifacts/') < 0) return;
+      if (!n.injected) return;
+      var nm = '';
+      try { nm = decodeURIComponent(n.url.split('?')[0].split('/').pop() || ''); } catch (e) { nm = ''; }
+      if (genProductName(nm)) return;
+      removeNode(id);
+      dropped++;
+    });
+    return dropped;
   }
 
   /* 右侧「生成图目录」抽屉 2026-11-20 按用户要求删除：画板上的图本身就按节点摆着，
@@ -2161,16 +2255,26 @@ var CanvasMode = (function () {
       relinkAll();
     }
 
+    /* 清一次误收的非产物图（2026-11-29）：restore 出来的旧节点先过一遍，
+       免得用户一进画板就看见那张凭空多出来的截图。回填后再清两遍。 */
+    pruneNonGenNodes();
+
     watchChatBody();
     watchBusy();
 
     /* 历史图回填（2026-11-16）：消息是异步渲染的，进画板这一刻 chatBody 里往往还是空的，
        只扫一次会扑空。先扫一次，再补两次兜底 —— observer 已挂上，后续渲染也会触发。 */
     backfillFromHistory();
-    setTimeout(function () { if (S.on && S.sid === sid) backfillFromHistory(); }, 800);
+    pruneNonGenNodes();
     setTimeout(function () {
       if (!(S.on && S.sid === sid)) return;
       backfillFromHistory();
+      pruneNonGenNodes();
+    }, 800);
+    setTimeout(function () {
+      if (!(S.on && S.sid === sid)) return;
+      backfillFromHistory();
+      pruneNonGenNodes();
       /* 回填完自动适配一次视野（2026-11-16）：只在这个会话第一次进来时做，
          之后用户自己拖到哪就停在哪，不硬拽。 */
       if (!S._autoFitted) { S._autoFitted = true; try { fitToNodes(); } catch (e) {} }

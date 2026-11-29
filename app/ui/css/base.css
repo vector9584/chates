@@ -366,7 +366,7 @@
     .tool-call.collapsed .tool-prev{opacity:1}
     .tool-status.running{color:var(--warning-dark)}
     .tool-status.done{color:var(--success)}
-    .tool-cmd{padding:8px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;color:var(--text2);border-bottom:1px dashed var(--border);background:var(--bg2);white-space:pre-wrap;word-break:break-word}
+    .tool-cmd{padding:8px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;color:var(--text2);border-bottom:1px dashed var(--border);background:var(--bg2);white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto}
     .tool-out{padding:8px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;color:var(--text);line-height:1.5;white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto}
     .tool-cmd-label{display:block;font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:.5px;margin-bottom:3px}
     .tool-call.collapsed .tool-cmd,.tool-call.collapsed .tool-out{display:none}
@@ -1005,6 +1005,10 @@
       .glob-btn svg{width:20px;height:20px;flex-shrink:0}
       .global-sidebar.collapsed{width:0;padding:0;border-right:none}
       .workspace{position:relative}
+      /* 工作区面板：桌面 340px 在 390 宽手机上几乎吃满屏（87%），显得过宽。
+         手机端收窄到 min(78vw, 300px)：390 屏→300px(77%)，360 屏→281px，
+         仍留出左侧聊天区可见。桌面不受影响。 */
+      #workspacePanel.workspace-panel{width:min(78vw,300px);max-width:none}
       .chat-rail{position:fixed;left:0;top:0;height:100vh;height:100dvh;width:280px;z-index:200;transform:translateX(-100%);box-shadow:none}
       .chat-rail.hidden{width:280px;border-right:none}
       .chat-rail.open{transform:translateX(0);box-shadow:4px 0 24px rgba(0,0,0,.15)}
@@ -1012,7 +1016,10 @@
       .chat-rail-overlay.open{display:block}
       /* v0.21.146：移动端会话抽屉滚动优化 + 操作按钮常显（触摸设备无 hover） */
       .rail-scroll{-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
-      .session-item .del,.session-item .ren{opacity:1}
+      /* 2026-11-29：原来这里无条件 opacity:1，窄屏鼠标设备也常显、
+         跟"hover 才出"打架；已删除，窄屏常显统一由
+         panel-workspace.css 的 @media(max-width:820px) 负责 ——
+         跟 panel-tree.css 里 .pw-tree-acts 同一个断点。 */
       .agent-row .agent-del{opacity:1}
       /* v0.21.147：移动端群聊默认隐藏房间列表（CSS 兜底，刷新/直达/导航任何进入方式都生效），
          点「☰ 房间」以浮层展开；不再依赖 JS 折叠时序 */
@@ -1052,6 +1059,10 @@
       .chat-composer input,.chat-composer textarea,.chat-composer select,
       input[type=text],input[type=search],input[type=url],input[type=email],input[type=number],input[type=password],input:not([type]),textarea,select{font-size:16px}
       #railSearchInput,#pwSessionTitle,#pwSessionFolder,.vs-row input,.pw-form input{font-size:16px}
+      /* 文件面板是精细操作区：外壳 fixed 30px 高，16px 字塞进去上下顶满，
+         下拉与筛选框都发胀。select 不弹键盘、系统原生绘制，不触发 iOS 聚焦
+         放大，可以安全回落 --fs-sm；筛选框是真输入框，必须留在 16px。 */
+      #ws-files .pf-select select,.pf-select select{font-size:var(--fs-sm)!important}
       /* 底部不再有任何执行提示条：状态只落在标题行 + 消息气泡描边（队列条仅在 failed/interrupted 时由 JS 放出） */
       #genBar,.gen-bar{display:none!important}
       .input-tools .mic-btn{width:32px;height:32px}
@@ -1061,8 +1072,10 @@
       .tool-btn svg{width:18px;height:18px}
       /* 手机端精简：隐藏低频/桌面功能按钮，减少顶栏与头部拥挤（工作区/多会话按钮保留：工作区面板手机端可用） */
       .global-topbar .right .glob-btn[onclick*="openNewWindow"],
-      .global-topbar .right .glob-btn[onclick*="openGitHub"],
       #btnThemeAuto{display:none}
+      /* 账号/同步入口在手机上保留——它同时是反馈入口，藏了就没地方提交 bug */
+      .gh-user-btn{width:32px;height:32px;padding:2px}
+      .gh-user-btn img{width:24px;height:24px}
       /* 原来是 inset:8px 全屏铺满——里面一行字的菜单也占满整屏，且整屏都被弹层吃掉，
          用户点哪儿都落在弹层里，自然「点其他地方面板关不掉」。改成底部卡片 + 背板。 */
       .mini-popup{position:fixed;left:8px!important;right:8px!important;top:auto!important;bottom:8px!important;width:auto!important;max-width:none!important;height:auto!important;max-height:72vh!important;border-radius:16px;z-index:2000}
@@ -1896,7 +1909,6 @@ body.theme-dark .boot-panel{box-shadow:0 2px 8px rgba(0,0,0,.2)}
      视觉尺寸不动，可点范围上下各多 6px。 */
   .toggle::before{content:"";position:absolute;inset:-6px 0;border-radius:inherit}
   .modal-head button,.modal-foot .btn{min-height:36px}
-  .discussion-item{min-height:44px}
   /* 手机软合成下 backdrop-filter 逐帧重算整块 24px 模糊+饱和，是「开页就烫」的头号元凶；
      移动端消息流是纯色，blur 本就无物可透 → 关掉，靠抬高蒙版不透明度兜住文字清晰度 */
   .input-outer{-webkit-backdrop-filter:none;backdrop-filter:none}
@@ -1938,12 +1950,31 @@ details[open]>summary .tc-chev{transform:rotate(0deg)}
    完成态不再多一列彩字，改成整条标题变绿；耗时降级成右侧一枚 11px 灰字，信息不丢。
    中断/失败的文字标签在 47 条也删了，改成橙/红两档标题色，绿色只给 done。 */
 .tool-call[data-state="done"]>.tool-head .tool-name{color:var(--success)}
+/* 2026-11-29：运行中也靠标题色表达（橙），因为「执行中…」那枚文字标签已按用户要求删掉。 */
+.tool-call[data-state="running"]>.tool-head .tool-name{color:var(--warning-dark)}
+body.theme-dark .tool-call[data-state="running"]>.tool-head .tool-name{color:var(--warning)}
 /* 第 47 条（2026-11-13）：中断/失败的文字标签删了，改用标题颜色分三档。
    橙=被用户停止或本轮中断，红=真失败；浅色主题用深一档的橙，深色主题提亮，跟 done 绿同一套口径。 */
 .tool-call[data-state="interrupted"]>.tool-head .tool-name{color:var(--warning-dark)}
 .tool-call[data-state="failed"]>.tool-head .tool-name{color:var(--danger)}
 body.theme-dark .tool-call[data-state="interrupted"]>.tool-head .tool-name{color:var(--warning)}
 body.theme-dark .tool-call[data-state="failed"]>.tool-head .tool-name{color:#f87171}
+/* todo 清单（2026-11-29）：原本只有一坨 JSON，现在按行渲染，状态用符号+颜色区分。
+   符号比颜色可靠——色弱和暗色主题下都还认得出勾和叉。 */
+.tool-todo{display:flex;flex-direction:column;gap:2px;padding:2px 0}
+.tool-todo .tool-cmd-label{margin-bottom:4px}
+/* 状态文字删掉，只留图标 —— 但图标太小等于没有，所以字号压过正文一档。 */
+.tool-todo .todo-row{display:flex;align-items:flex-start;gap:8px;padding:4px 0;font-size:12px;line-height:1.5}
+.tool-todo .todo-mark{flex:0 0 16px;width:16px;text-align:center;font-size:16px;line-height:1.25;font-weight:700}
+.tool-todo .todo-text{flex:1 1 auto;min-width:0;word-break:break-word;color:var(--text)}
+.tool-todo .todo-row[data-status="pending"] .todo-mark{color:var(--text3)}
+.tool-todo .todo-row[data-status="completed"] .todo-mark{color:var(--success)}
+.tool-todo .todo-row[data-status="completed"] .todo-text{color:var(--text3);text-decoration:line-through}
+.tool-todo .todo-row[data-status="in_progress"] .todo-mark{color:var(--warning-dark)}
+.tool-todo .todo-row[data-status="in_progress"] .todo-text{color:var(--text);font-weight:600}
+.tool-todo .todo-row[data-status="cancelled"] .todo-mark{color:var(--text3)}
+.tool-todo .todo-row[data-status="cancelled"] .todo-text{color:var(--text3);text-decoration:line-through;opacity:.7}
+body.theme-dark .tool-todo .todo-row[data-status="in_progress"] .todo-mark{color:var(--warning)}
 .tool-head .tool-time{font-size:11px;line-height:1;color:var(--text3);margin-left:auto;flex:0 0 auto;font-variant-numeric:tabular-nums}
 .tool-head .tool-time+.tc-chev{margin-left:6px}
 /* 子项与分组头同宽（2026-11-13 第 42 条，覆盖第 41 条）

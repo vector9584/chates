@@ -56,8 +56,12 @@
   function event(state, packet) {
     if (state.finished || packet.keepalive) return;
     if (packet.storage_error) { state.cb.onInfo?.(packet.storage_error); return; }
-    if (packet.seq && packet.seq <= state.seq && !packet.snapshot) return;
-    if (packet.seq) state.seq = packet.seq;
+    /* snapshot 是服务端权威全量态，不是增量，必须绕过 seq 判重。
+       重连后服务端可能从 seq 1 重新发，而 state.seq 还停在断线前的高位，
+       原来这条会把它整包丢掉 —— 于是永远收不到终态，finish() 不执行，
+       _tabStreaming 一直为 true，会话列表那个绿点永不熄灭（2026-11-29 修）。 */
+    if (!packet.snapshot && packet.seq && packet.seq <= state.seq) return;
+    if (packet.seq) state.seq = Math.max(state.seq, packet.seq);
     if (packet.snapshot) {
       const j=packet.snapshot,r=j.result||{};state.status=j.status;
       state.cb.onSnapshot?.(j);
@@ -124,6 +128,9 @@
     }catch(e){
       if(state.finished)return;
       clearInterval(state.stall);
+      /* 404 = 服务端已经没有这个任务（被清理/重启丢失）。再重连也是白等，
+         直接当终结处理，否则 _tabStreaming 永远为 true、列表绿点不灭。 */
+      if(e && e.status===404){ finish(state,'interrupted'); return; }
       const stalled=state.stalled;state.stalled=false;
       if(!stalled)state.cb.onInfo?.('连接中断，正在恢复进度。消息已保存在服务端。');
       if(e.status===401)await fetchToken().catch(()=>{});
@@ -564,6 +571,31 @@
       for(const j of jobs) if(j.status==='pending'||j.status==='running') _aliveIds.add(j.id);
       for(const v of views.values()) if(!terminal.has(v.status)) _aliveIds.add(v.id);
       if(!live.has(currentSession) || !_aliveIds.size) { try{window._markRunningMsg&&window._markRunningMsg(false);}catch{} }
+      /* 2026-11-29 主人报：对话已经停了，气泡底下还挂着「正在回复」。
+         顶栏（genBarReconcile）和左侧列表都在上面清干净了，唯独气泡里的
+         .msg-statusbar 没人管 —— 它只在 renderTurn 里按 view.live 写，
+         而 view.live 被清掉时不一定有重绘，于是这一行就永远留在 DOM 上。
+         会话已经不在活跃集合里、气泡也没在跑题时，直接把状态条收掉。 */
+      try{
+        for(const view of views.values()){
+          if(_aliveIds.has(view.id)) continue;
+          view.live=null;
+          const node=document.querySelector('.msg.assistant[data-request-id="'+view.id+'"]');
+          if(node&&typeof clearBubbleStatus==='function') clearBubbleStatus(node,0);
+        }
+        /* 兜底：服务端已经没有任何活任务，页面上残留的状态条一律收掉
+           （覆盖刷新后 views 里没有记录、节点却还在的情况）。 */
+        if(!_aliveIds.size){
+          /* 只收实时状态条（正在回复/跑工具），sb-done 是历史定格卡，不许动。 */
+          document.querySelectorAll('#chatBody .msg.assistant .msg-statusbar:not([hidden]):not(.sb-done):not(.sb-alert)')
+            .forEach(function(bar){
+              const root=bar.closest('.msg.assistant');
+              if(root&&typeof clearBubbleStatus==='function') clearBubbleStatus(root,0);
+              else bar.hidden=true;
+            });
+        }
+      }catch(e){}
+
     }
     catch{ /* The connection banner owns the offline state. Keep the last durable view. */ }
     finally{refreshing=false;}
@@ -702,7 +734,20 @@
     if(!area)return;
     const tpl=document.createElement('div');tpl.innerHTML=toolCallsHTML(tools);
     const fresh=tpl.firstElementChild;
-    if(!fresh){area.replaceChildren();return;}
+    /* 【2026-11-29】只有「设置成隐藏」或「这一轮确实一个工具都没调」才清空。
+       以前无脑 replaceChildren()，一轮回复的重绘只要赶上 tools 还没下发，
+       整块工具区就被抹掉、且 toolSignature 已记成新值，之后不再补 —— 表现就是
+       「刚才还在的运行状态，刷一下就没了」。 */
+    const _hiddenMode=(window.panelToolsMode && panelToolsMode()==='hidden');
+    if(!fresh){
+      /* 隐藏模式：设置说不要，那就清干净。
+         空 tools：分不清「这轮真没调工具」还是「数据还没下发」，所以只在盒子里
+         本来就没东西时清；有内容就留着，等下一次带数据来更新——宁可多显示一会儿，
+         不能把已经在看的运行状态抹掉（这就是「有时有有时没有」的那一半）。 */
+      if(_hiddenMode) area.replaceChildren();
+      else if(!area.firstElementChild) area.replaceChildren();
+      return;
+    }
     let box=area.firstElementChild;
     if(!box||!box.classList.contains('tool-calls')){
       /* 重建盒体：把原来的 data-box 键带过去，否则 ToolCard 认不出「这个盒子用户开过」 */
@@ -711,14 +756,66 @@
       area.replaceChildren(fresh);box=fresh;
     }
     else{
+      /* 【2026-11-29 修「工具运行状态有的时候有有的时候没有」】
+         这段以前只做两件事：改 .tc-text 的数字、按索引把新卡塞进去。
+         两个坑：
+         ① 盒子是「只有 summary 没有 .tool-list」的半截结构时（上一次渲染只成了标题、
+            或 .tool-list 被外层清掉），list 是 null，新卡被静默丢弃 —— 标题写着
+            「已调用 N 个工具」，点开里头空的。
+         ② summary 本身丢了（.tc-text 找不到）时，这段什么都不补，标题永久消失，
+            只剩一列卡挂在那儿，看起来就是「运行状态有时候有、有时候没有」。
+         这里改成「缺什么补什么」：summary 缺就重建、.tool-list 缺就补、卡按 data-tk 对齐，
+         对不上的直接重建整个盒体，绝不静默丢卡。 */
       const freshCount=fresh.querySelector('.tc-text'),countEl=box.querySelector('.tc-text');
-      if(freshCount&&countEl&&countEl.textContent!==freshCount.textContent)countEl.textContent=freshCount.textContent;
-      const list=box.querySelector('.tool-list');
-      [...fresh.querySelectorAll('.tool-call')].forEach((el,i)=>{
-        const cur=[...box.querySelectorAll('.tool-call')][i];
-        if(!cur){list&&list.appendChild(el);return;}
-        if(cur.className===el.className&&cur.innerHTML===el.innerHTML)return;
+      if(!countEl){
+        /* 标题整块丢了：直接换新盒体，折叠意愿按 data-box 带过去 */
+        const oldBox=box.getAttribute&&box.getAttribute('data-box');
+        if(oldBox)fresh.setAttribute('data-box',oldBox);
+        area.replaceChildren(fresh);
+        if(window.ToolUI)window.ToolUI.paint(fresh);
+        return;
+      }
+      if(freshCount&&countEl.textContent!==freshCount.textContent)countEl.textContent=freshCount.textContent;
+      let list=box.querySelector('.tool-list');
+      if(!list){
+        /* 有标题没列表：把列表建出来，否则后面的卡全丢 */
+        list=document.createElement('div');
+        list.className='tool-list';
+        box.appendChild(list);
+      }
+      /* 按 data-tk 对齐，不再靠下标 —— 下标在卡片增删后必错位（同一张卡被当成
+         另一张 replaceWith，折叠态和内容一起错乱）。 */
+      const curCards=[...box.querySelectorAll('.tool-call')];
+      const freshCards=[...fresh.querySelectorAll('.tool-call')];
+      const byTk={};
+      curCards.forEach(c=>{ const k=c.getAttribute&&c.getAttribute('data-tk'); if(k) byTk[k]=c; });
+      const keep=new Set();
+      freshCards.forEach((el,i)=>{
+        const tk=el.getAttribute&&el.getAttribute('data-tk');
+        const cur=tk&&byTk[tk] ? byTk[tk] : null;
+        if(!cur){
+          /* 新的这张老列表里没有：插到「下一张已存在的卡」前面，保持顺序；
+             都没有就追加到末尾。以前按 curCards[i] 硬对位，中间插一张就把
+             相邻的老卡 replaceWith 掉，尾巴那张永久丢失（2026-11-29 实测）。 */
+          let next=null;
+          for(let k=i+1;k<freshCards.length;k++){
+            const nk=freshCards[k].getAttribute&&freshCards[k].getAttribute('data-tk');
+            if(nk&&byTk[nk]){ next=byTk[nk]; break; }
+          }
+          if(next) list.insertBefore(el,next); else list.appendChild(el);
+          if(tk) byTk[tk]=el;
+          keep.add(tk||('#'+i));
+          return;
+        }
+        keep.add(tk);
+        if(cur.className===el.className&&cur.innerHTML===el.innerHTML) return;
         cur.replaceWith(el);   /* 开合状态由 ToolCard.paint 按 data-tk 还原 */
+        if(tk) byTk[tk]=el;
+      });
+      /* 老盒子里多出来的卡（这一轮已不存在的工具）要摘掉，否则越积越多 */
+      curCards.forEach(c=>{
+        const k=c.getAttribute&&c.getAttribute('data-tk');
+        if(c.parentNode&&!keep.has(k)) c.remove();
       });
     }
     if(window.ToolUI)window.ToolUI.paint(box);   // 折叠态唯一出口
@@ -871,7 +968,9 @@
     onError:e=>{view.error=e;view.status='failed';view.info='';view.live=null;finishBar('error','出错');paint();},
     onDone:stopped=>{view.status=stopped?'interrupted':'done';view.info='';view.live=null;_tabStreaming[view.sid]=false;finishBar(stopped?'stopped':'done',stopped?'已停止':'完成');_flushStreamRender('queue:'+view.id);renderTurn(view);loadSessions();
       // Reload committed message identities/result after the runner finished, without touching other tabs.
-      if(view.sid===currentSession)setTimeout(()=>loadSessionMessages(view.sid,false,true),100);
+      /* 2026-11-29 修：这是回复结束后的后台补拉，不是用户切换动作。
+         传 false 会在用户马上接着打字时弹「正在读取会话」蒙版，把输入区顶掉。 */
+      if(view.sid===currentSession)setTimeout(()=>loadSessionMessages(view.sid,true,true),100);
       if(!stopped&&view.text&&localStorage.getItem('fnos-voice-autoplay')==='1'&&view.sid===currentSession)setTimeout(()=>{const button=document.querySelector('.msg.assistant[data-request-id="'+view.id+'"] [onclick="speakMsg(this)"]');if(button)speakMsg(button);},250);
     },
   };}

@@ -2,12 +2,12 @@
 .maintenance-releases{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-bottom:16px}
 .maintenance-releases[hidden]{display:none!important}
 .maintenance-release{display:flex;flex-direction:column;gap:12px;padding:18px;border:1px solid var(--border);border-radius:12px;background:var(--bg1);min-width:0}
-.maintenance-release.is-gitea{border-left:3px solid var(--accent)}
-.maintenance-release.is-github{border-left:3px solid #6e40c9}
+/* 左侧色条与徽标配色在文件末尾「版本卡视觉升级」统一接管，这里不再重复定义 */
 .maintenance-release-head{display:flex;align-items:center;gap:10px}
-.maintenance-release-kind{font-size:12px;color:var(--text3);letter-spacing:.04em;flex:1;min-width:0}
-.maintenance-release-link{font-size:12px;color:var(--accent);text-decoration:none;min-height:32px;display:flex;align-items:center;flex-shrink:0}
-.maintenance-release-body{display:flex;flex-direction:column;gap:8px;min-width:0}
+/* body 是横排：版本号 + meta 同行。原来 flex-direction:column 把两行摞起来，
+   白占一行高度——meta 只有「2026-11-28 发布」这种小字，跟着版本号后面更紧凑。
+   allow wrap 是为了窄卡（280px 起）时不把版本号挤断字。 */
+.maintenance-release-body{display:flex;flex-direction:row;align-items:baseline;flex-wrap:wrap;gap:6px 10px;min-width:0}
 .maintenance-release-version{font-size:18px;font-weight:600;overflow-wrap:anywhere;line-height:1.3}
 .maintenance-release-meta{display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--text3);align-items:center}
 .maintenance-release-meta code{font-size:12px;color:var(--text2)}
@@ -28,7 +28,7 @@
 .maintenance-meta{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--text3)}.maintenance-commit details{margin-top:12px;font-size:13px}.maintenance-commit summary{cursor:pointer;min-height:32px;display:flex;align-items:center;color:var(--accent)}
 .maintenance-commit pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;font:13px var(--font);color:var(--text2)}
 #maintenanceMore[hidden]{display:none!important}#maintenanceMore{min-height:44px}
-#page-settings .setting-row{gap:20px;flex-wrap:wrap}#page-settings .setting-row>div{flex:1;min-width:180px}#page-settings .setting-row button:not(.toggle),#settingsToolsMode{min-height:44px;flex-shrink:0}#settingsToolsMode{background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 12px;font:inherit;font-size:13px}#settingsRetry[hidden]{display:none!important}
+#page-settings .setting-row{gap:20px;flex-wrap:wrap}#page-settings .setting-row>div{flex:1;min-width:180px}#page-settings .setting-row button:not(.toggle),#settingsToolsMode{min-height:44px;flex-shrink:0}#settingsToolsMode{background:var(--bg1);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 12px;font:inherit;font-size:13px;max-width:100%}#settingsRetry[hidden]{display:none!important}
 /* chip（输入框上方的「本轮连接器」标签）跟弹框无关，2026-11-17 改弹框时别顺手删掉 */
 .connector-chip .cc-name{min-width:0;overflow-wrap:anywhere}.connector-chip{flex-wrap:wrap}
 .panel-connector-dialog{width:min(680px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:0;border:1px solid var(--border);border-radius:16px;background:var(--bg1);color:var(--text)}
@@ -40,10 +40,28 @@
 @media(max-width:600px){.model-check-form label{flex-basis:100%}.model-check-form button{width:100%}.model-check-record time{flex-basis:100%}}
 .expert-library-filters{display:flex;gap:10px;flex-wrap:wrap;margin:18px 0}.expert-library-filters input,.expert-library-filters select{min-height:44px;min-width:0;padding:10px;border:1px solid var(--border);border-radius:9px;background:var(--bg2);color:var(--text);font:inherit;font-size:13px}.expert-library-filters input{flex:1;min-width:190px}.expert-library-filters button{min-height:44px}.expert-library-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}.expert-library-card{display:flex;flex-direction:column;padding:20px;border:1px solid var(--border);border-radius:var(--radius-xl);background:var(--bg1)}.expert-library-head{display:flex;gap:12px;align-items:center}.expert-library-head h3{margin:0;font-size:16px;flex:1;min-width:0;overflow-wrap:anywhere}.expert-library-card small{margin:12px 0 0;color:var(--accent);margin-top:8px}.expert-library-card p{color:var(--text2);font-size:13px;line-height:1.7;flex:1;margin:10px 0 16px}.expert-library-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;grid-template-columns:1fr 1fr}.expert-library-actions button{min-height:44px}.expert-editor form{display:flex;flex-direction:column;min-height:0}.expert-editor-field{display:grid;gap:8px;margin:14px 0;font-size:13px}.expert-editor-field input,.expert-editor-field textarea{width:100%;min-height:44px;box-sizing:border-box;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg2);color:var(--text);font:inherit;line-height:1.6;resize:vertical}.expert-avatar-field{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.expert-avatar-field input{min-height:44px;width:100%}.expert-editor-feedback{font-size:13px;line-height:1.7;overflow-wrap:anywhere}.expert-mention-option{display:block;width:100%;min-height:44px;border:0;background:transparent;color:var(--text);text-align:left;padding:8px;cursor:pointer}.expert-mention-option:hover{background:var(--accent-bg)}
 @media(max-width:600px){.expert-library-filters input{flex-basis:100%;grid-column:1/-1;width:100%;box-sizing:border-box;min-width:0}.expert-library-filters select{flex:1 1 calc(50% - 10px);max-width:100%;width:100%}.expert-library-filters button{flex:1 1 calc(50% - 10px);grid-column:1/-1}.expert-library-grid{grid-template-columns:1fr}.expert-library-card{padding:16px}}
-.discussion-layout{display:flex;width:100%;min-width:0;min-height:0;gap:16px}.discussion-side{width:220px;flex-shrink:0;display:flex;flex-direction:column;gap:12px;min-height:0}.discussion-list{overflow:auto;min-height:0}.discussion-item{display:grid;gap:8px;width:100%;text-align:left;padding:14px;margin-bottom:8px;border:1px solid var(--border);border-radius:var(--radius-xl);color:var(--text);background:var(--bg1);cursor:pointer}.discussion-item.active{border-color:var(--accent)}.discussion-item small{color:var(--text3)}.discussion-main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}.discussion-head h2{margin:0 0 10px;font-size:18px}.discussion-members{color:var(--text2);font-size:13px;line-height:1.6;overflow-wrap:anywhere}.discussion-actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.discussion-actions button{min-height:44px}.discussion-status{font-size:13px;line-height:1.6;color:var(--text2);overflow-wrap:anywhere}.discussion-history{overflow:auto;flex:1;min-height:60px;padding:12px 0}.discussion-message{border-top:1px solid var(--border);padding:18px 4px}.discussion-message-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px;margin-bottom:12px}.discussion-message-head time{font-size:11px;color:var(--text3);margin-left:auto}.discussion-message .md-text{font-size:14px;line-height:1.8;overflow-wrap:anywhere}.discussion-message pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:400px;overflow:auto}.discussion-message details{font-size:12px;padding:10px;border:1px solid var(--border);border-radius:9px}.discussion-message summary{min-height:36px;cursor:pointer}.discussion-message-state,.discussion-error{font-size:12px;color:var(--text2)}.discussion-runs{max-height:130px;overflow:auto}.discussion-run{padding:12px;background:var(--accent-bg);border:1px solid var(--border);border-radius:9px;font-size:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}.discussion-run p{flex-basis:100%;margin:0;overflow-wrap:anywhere}.discussion-run button{min-height:44px}.discussion-compose{flex-shrink:0;border-top:1px solid var(--border);padding-top:12px}.discussion-compose textarea{resize:vertical;width:100%;min-height:66px;max-height:180px;box-sizing:border-box;padding:12px;border:1px solid var(--border);border-radius:10px;color:var(--text);background:var(--bg1);font:inherit;font-size:14px}.discussion-choices{display:flex;gap:8px;flex-wrap:wrap;max-height:84px;overflow:auto;margin-bottom:8px}.discussion-choices label{display:flex;align-items:center;gap:5px;min-height:36px;font-size:12px}.discussion-compose-actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:8px}.discussion-compose-actions label{margin-right:auto;font-size:12px;display:flex;align-items:center;gap:8px}.discussion-compose-actions button{min-height:44px}.discussion-side select,.discussion-compose select,.discussion-editor input:not([type=checkbox]){min-height:44px;max-width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;color:var(--text);background:var(--bg2)}.discussion-editor select{min-height:44px;max-width:100%;width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;color:var(--text);background:var(--bg2)}.discussion-editor input:not([type=checkbox]){box-sizing:border-box;width:100%;margin:8px 0}.discussion-expert-options{display:grid;grid-template-columns:1fr 1fr;gap:8px}.discussion-expert-options label{font-size:13px;min-height:44px;display:flex;align-items:center;gap:8px}.discussion-editor .modal-body{max-height:65dvh}.discussion-editor button{min-height:44px}.discussion-main [hidden]{display:none!important}
-@media(max-width:768px){.discussion-layout{flex-direction:column;gap:12px}.discussion-side{width:100%;flex-direction:row;max-height:64px;align-items:stretch}.discussion-side select{width:110px}.discussion-list{display:flex;gap:8px;overflow:auto;flex:1}.discussion-item{width:180px;min-width:160px;margin:0;padding:8px 12px;gap:4px}.discussion-item strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.discussion-head h2{font-size:16px}.discussion-actions{gap:6px;margin:8px 0}.discussion-actions button{font-size:12px;padding:8px}.discussion-expert-options{grid-template-columns:1fr}.discussion-message-head time{flex-basis:100%;margin:0}.discussion-compose-actions label{font-size:11px;gap:4px}.discussion-compose-actions button{padding:8px;font-size:12px;min-width:64px}}
+/* 2026-11-29：讨论区要在容器内部分区滚动（头和输入固定、只有消息滚）。
+   .page-body 默认 flex:1 + overflow-y:auto，会把 discussion-history 的 flex:1 架空，
+   结果是整页一起滚、手机上输入框跑到屏幕外。这里按 #page-overview 的既有做法改。 */
+/* 用 class 而不是 :has()——旧版 iOS Safari 不支持 :has，手机上会直接失效。
+   这个 class 由 panel-rooms-ui.js 在挂载时打上，群聊页不经过这里。 */
+#page-rooms .page-body.is-discussion{display:flex;flex-direction:column;overflow:hidden;min-height:0}
+.discussion-layout{flex:1;min-height:0;display:flex;width:100%;min-width:0;gap:16px}.discussion-main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}.discussion-head h2{margin:0 0 10px;font-size:18px}.discussion-members{color:var(--text2);font-size:13px;line-height:1.6;overflow-wrap:anywhere}.discussion-actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.discussion-actions button{min-height:44px}.discussion-status{font-size:13px;line-height:1.6;color:var(--text2);overflow-wrap:anywhere}.discussion-history{overflow:auto;flex:1;min-height:60px;padding:12px 0}/* 2026-11-29：删掉 border-top + padding:18px 4px。
+   这是旧版讨论页的分隔线样式，panel-discussion.css 重做后与它并存 ——
+   每条消息上下各 18px 内边距 + 1px 顶边线，实测气泡到气泡 62px，
+   主人说的「间隙太大」和「不需要分割线」都是这一条。 */
+.discussion-message{border-top:0;padding:0}.discussion-message-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px;margin-bottom:12px}.discussion-message-head time{font-size:11px;color:var(--text3);margin-left:auto}.discussion-message .md-text{font-size:14px;line-height:1.6;overflow-wrap:anywhere}
+/* 2026-11-29 字体统一：讨论区原来行高 1.8 + 无气泡，读起来像文档；
+   聊天区 .msg-bubble 是 1.6 + 圆角气泡。这里对齐同一套语义。 */
+.discussion-bubble{padding:10px 14px;border-radius:14px;border-top-left-radius:4px;background:var(--bg1);border:1px solid var(--border);max-width:100%;min-width:0}
+.discussion-message.user .discussion-bubble{background:var(--accent-bg);border-color:transparent}
+.discussion-message .md-text>:first-child{margin-top:0}.discussion-message .md-text>:last-child{margin-bottom:0}
+.discussion-message .md-text p{margin:0 0 8px}
+.discussion-message .md-text pre,.discussion-message .md-text code{font-size:12.5px}.discussion-message pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:400px;overflow:auto}.discussion-message details{font-size:12px;padding:10px;border:1px solid var(--border);border-radius:9px}.discussion-message summary{min-height:36px;cursor:pointer}.discussion-message-state,.discussion-error{font-size:12px;color:var(--text2)}.discussion-runs{max-height:130px;overflow:auto}.discussion-run{padding:12px;background:var(--accent-bg);border:1px solid var(--border);border-radius:9px;font-size:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}.discussion-run p{flex-basis:100%;margin:0;overflow-wrap:anywhere}.discussion-run button{min-height:44px}
+.discussion-run-who{font-size:12px;color:var(--text2)}.discussion-progress{flex-basis:100%;height:3px;border-radius:99px;background:var(--bg3);overflow:hidden}.discussion-progress-fill{height:100%;background:var(--accent);transition:width .4s ease}.discussion-compose{flex-shrink:0;border-top:1px solid var(--border);padding-top:12px}.discussion-compose textarea{resize:vertical;width:100%;min-height:66px;max-height:180px;box-sizing:border-box;padding:12px;border:1px solid var(--border);border-radius:10px;color:var(--text);background:var(--bg1);font:inherit;font-size:14px}.discussion-choices{display:flex;gap:8px;flex-wrap:wrap;max-height:84px;overflow:auto;margin-bottom:8px}.discussion-choices label{display:flex;align-items:center;gap:5px;min-height:36px;font-size:12px}.discussion-compose-actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:8px}.discussion-compose-actions label{margin-right:auto;font-size:12px;display:flex;align-items:center;gap:8px}.discussion-compose-actions button{min-height:44px}.discussion-compose select,.discussion-editor input:not([type=checkbox]){min-height:44px;max-width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;color:var(--text);background:var(--bg2)}.discussion-editor select{min-height:44px;max-width:100%;width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;color:var(--text);background:var(--bg2)}.discussion-editor input:not([type=checkbox]){box-sizing:border-box;width:100%;margin:8px 0}.discussion-expert-options{display:grid;grid-template-columns:1fr 1fr;gap:8px}.discussion-expert-options label{font-size:13px;min-height:44px;display:flex;align-items:center;gap:8px}.discussion-editor .modal-body{max-height:65dvh}.discussion-editor button{min-height:44px}.discussion-main [hidden]{display:none!important}
+@media(max-width:768px){.discussion-layout{flex-direction:column;gap:12px}.discussion-head h2{font-size:16px}.discussion-actions{gap:6px;margin:8px 0}.discussion-actions button{font-size:12px;padding:8px}.discussion-expert-options{grid-template-columns:1fr}.discussion-compose-actions label{font-size:11px;gap:4px}.discussion-compose-actions button{padding:8px;font-size:12px;min-width:64px}}
 .discussion-compact{display:none}.discussion-note{border-bottom:1px solid var(--border);padding:10px 0}.discussion-note p{white-space:pre-wrap;overflow-wrap:anywhere}.discussion-note button{min-height:44px}.discussion-head{position:relative}.discussion-history{scrollbar-width:thin;scrollbar-color:var(--border) transparent}.discussion-status:empty{display:none}
-@media(max-height:500px){.discussion-compact{display:block;position:absolute;right:0;top:0;min-height:44px}.discussion-head{min-height:44px;flex-shrink:0}.discussion-head h2{font-size:14px;line-height:44px;margin:0;padding-right:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.discussion-head .discussion-members,.discussion-head .discussion-actions{display:none}.discussion-head.expanded .discussion-actions{display:flex;position:absolute;z-index:10;right:0;top:42px;width:min(370px,100%);padding:12px;background:var(--bg1);border:1px solid var(--border);border-radius:10px;box-shadow:0 12px 30px var(--shade-strong)}.discussion-side{max-height:100%}.discussion-compose textarea{min-height:44px;max-height:64px;height:44px}.discussion-choices{max-height:36px;margin:0}.discussion-runs{max-height:70px}.discussion-compose{padding-top:4px}.discussion-compose-actions{margin-top:4px}.discussion-status{max-height:40px;overflow:auto;position:absolute;z-index:8;bottom:58px;right:0;max-width:100%;background:var(--bg1);border-radius:8px;padding:0 8px}.discussion-history{min-height:40px;padding:4px 0}}
+@media(max-height:500px){.discussion-compact{display:block;position:absolute;right:0;top:0;min-height:44px}.discussion-head{min-height:44px;flex-shrink:0}.discussion-head h2{font-size:14px;line-height:44px;margin:0;padding-right:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.discussion-head .discussion-members,.discussion-head .discussion-actions{display:none}.discussion-head.expanded .discussion-actions{display:flex;position:absolute;z-index:10;right:0;top:42px;width:min(370px,100%);padding:12px;background:var(--bg1);border:1px solid var(--border);border-radius:10px;box-shadow:0 12px 30px var(--shade-strong)}.discussion-compose textarea{min-height:44px;max-height:64px;height:44px}.discussion-choices{max-height:36px;margin:0}.discussion-runs{max-height:70px}.discussion-compose{padding-top:4px}.discussion-compose-actions{margin-top:4px}.discussion-status{max-height:40px;overflow:auto;position:absolute;z-index:8;bottom:58px;right:0;max-width:100%;background:var(--bg1);border-radius:8px;padding:0 8px}.discussion-history{min-height:40px;padding:4px 0}}
 
 
 .discussion-compose{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:end}.discussion-compose-options{grid-column:1/-1;display:flex;align-items:center;gap:12px;min-width:0}.discussion-compose-options>.discussion-choices{flex:1;margin:0}.discussion-compose-options>label{display:flex;align-items:center;gap:8px;font-size:12px}.discussion-compose-options>button{min-height:44px}.discussion-compose-actions{margin:0}.discussion-compose .discussion-options-button{display:none}.discussion-compose textarea{height:66px}.discussion-history{overscroll-behavior:contain}
@@ -83,8 +101,6 @@
 .panel-model-modal [hidden]{display:none!important}.panel-model-routes .section-head h3{margin-right:auto}#providerGrid .provider-card{gap:10px;padding:18px;min-height:0}#providerGrid .provider-card p{margin:0}#providerGrid .provider-card h3{margin:0;font-size:16px}#providerGrid .provider-model{font-size:16px}#providerGrid .provider-card .mcp-actions{margin-top:8px}.panel-model-modal .btn{min-height:42px}
 
 .config-recovery{margin:0 0 22px;padding:20px;border:1px solid var(--border);border-radius:16px;background:var(--bg1)}
-.config-recovery.is-idle{padding:14px 18px;margin:0 0 16px}
-.config-recovery.is-idle h2{margin:0 0 6px;font-size:15px}
 .config-recovery h2{margin:0 0 12px;font-size:17px}.config-recovery p{line-height:1.6}.config-recovery-files{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px;margin:16px 0}.config-recovery-files article{padding:14px;border:1px solid var(--border);border-radius:10px;min-width:0}.config-recovery-files strong,.config-recovery-files span{display:block;margin-bottom:7px}.config-recovery-files code{font-size:11px;overflow-wrap:anywhere;white-space:normal}.config-recovery-files summary{cursor:pointer;padding:8px 0}.config-recovery-actions{display:flex;gap:10px;flex-wrap:wrap}.config-recovery-actions button{min-height:44px}.config-recovery-feedback{overflow-wrap:anywhere;min-height:1.6em}.config-recovery-feedback:empty{display:none}
 @media(max-width:520px){.config-recovery{padding:16px}.config-recovery-actions{display:grid;grid-template-columns:1fr 1fr}.config-recovery-actions button{white-space:normal}}
 
@@ -404,10 +420,295 @@ body.theme-dark .expert-library-card .expert-library-actions .btn.primary:active
 }
 
 /* 版本卡现在就是内容区的切换入口：点哪张，下面的热力图和提交记录就跟哪边。
-   选中态要一眼看出来，否则用户不知道自己在看哪一边。 */
+   选中态要一眼看出来，否则用户不知道自己在看哪一边。
+   边框色跟着各自卡片的强调色走：Gitea 用 --accent，GitHub 用 --gh-accent；
+   不再写死 #6e40c9，暗色主题下才不会偏暗。（--gh-accent 定义见文件末尾「版本卡视觉升级」） */
 .maintenance-release.is-selectable{cursor:pointer;transition:border-color .15s,box-shadow .15s,transform .15s}
-.maintenance-release.is-selectable:hover{border-color:var(--accent)}
+.maintenance-release.is-selectable:hover{border-color:var(--text3)}
 .maintenance-release.is-selectable:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.maintenance-release.is-active{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
-.maintenance-release.is-github.is-active{border-color:#6e40c9;box-shadow:0 0 0 1px #6e40c9 inset}
-.maintenance-release.is-active .maintenance-release-kind{color:var(--text1)}
+.maintenance-release.is-gitea.is-active{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+.maintenance-release.is-github.is-active{border-color:var(--gh-accent);box-shadow:0 0 0 1px var(--gh-accent) inset}
+.maintenance-release.is-active .maintenance-release-kind{color:var(--text)}
+
+/* ===== 专家讨论：移动端优化（2026-11-29） =====
+   手机上的三件事：聊天区要占满屏、顶部别堆六个按钮、输入框不能被 iOS 放大。 */
+@media(max-width:768px){
+  /* 讨论页在手机上占满视口，别再被 page 的 padding 挤掉高度 */
+  #page-rooms .page-body.is-discussion{padding:10px 12px}
+  #page-rooms .page-header h1{font-size:18px}
+  #page-rooms .page-actions{gap:6px}
+  .discussion-layout{flex:1;min-height:0;gap:10px}
+
+
+
+
+
+
+
+  /* 操作按钮收进一行横向滚动，别换行堆三排 */
+  .discussion-head{position:sticky;top:0;z-index:6;background:var(--bg0);padding-bottom:6px}
+  .discussion-head h2{font-size:15px;margin:0 0 4px}
+  .discussion-members{font-size:11.5px;line-height:1.45}
+  .discussion-actions{display:flex;gap:6px;margin:6px 0 0;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  .discussion-actions::-webkit-scrollbar{display:none}
+  .discussion-actions button{flex:0 0 auto;font-size:12px;padding:7px 11px;min-height:36px;border-radius:9px}
+
+  /* 消息区是唯一滚动体 */
+  .discussion-main{flex:1;min-height:0}
+  .discussion-history{flex:1;min-height:0;padding:8px 0}
+  .discussion-message{padding:12px 0 2px}
+  .discussion-message-head{gap:8px;margin-bottom:8px;font-size:12px}
+  .discussion-message-head strong{font-size:13px}
+  .discussion-message-head button{padding:4px 9px;font-size:11px;min-height:30px}
+  .discussion-bubble{padding:9px 12px;border-radius:12px}
+  .discussion-message .md-text{font-size:14.5px;line-height:1.65}
+  .discussion-message details{font-size:11.5px}
+
+  /* 状态条：progress 打横占满，发言人是主信息 */
+  .discussion-runs{max-height:none}
+  .discussion-run{padding:10px 12px;font-size:12px;gap:6px;border-radius:10px}
+  .discussion-run-who{font-weight:600;color:var(--text)}
+  .discussion-progress{flex-basis:100%;height:4px;border-radius:99px;background:var(--bg3);overflow:hidden}
+  .discussion-progress-fill{height:100%;background:var(--accent);transition:width .4s ease}
+
+  /* 输入区：iOS 上 <16px 会触发自动放大，这行不能省 */
+  .discussion-compose{padding-top:8px}
+  .discussion-compose textarea{font-size:16px;min-height:56px;max-height:120px;padding:10px 12px;border-radius:12px}
+  .discussion-compose-actions button{min-height:40px;padding:9px 14px;font-size:13px}
+  .discussion-choices{max-height:64px}
+  .discussion-choices label{font-size:11.5px;min-height:32px}
+
+  /* 窄屏把成员选择做成两行可滚 */
+  .discussion-compose-options{gap:8px}
+}
+
+@media(max-width:420px){
+  #page-rooms .page-body.is-discussion{padding:8px 10px}
+
+  .discussion-message .md-text{font-size:14px}
+  .discussion-actions button{font-size:11.5px;padding:6px 9px}
+}
+
+/* 讨论中的呼吸点 */
+.discussion-dot{display:inline-block;width:6px;height:6px;margin-right:6px;border-radius:50%;background:var(--accent);vertical-align:middle;animation:discussionPulse 1.2s ease-in-out infinite}
+@keyframes discussionPulse{0%,100%{opacity:.25;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
+@media(prefers-reduced-motion:reduce){.discussion-dot{animation:none;opacity:.8}}
+
+/* 矮屏（如 iPhone SE 568h）历史区会被输入区挤成条状：压输入区、收选项行 */
+@media(max-width:768px) and (max-height:640px){
+
+
+
+  .discussion-head h2{font-size:14px;margin:0}
+  .discussion-members{font-size:11px;max-height:2.9em;overflow:hidden}
+  .discussion-actions{margin:4px 0 0}
+  .discussion-actions button{min-height:30px;padding:5px 9px;font-size:11.5px}
+  .discussion-history{min-height:80px}
+  .discussion-compose{padding-top:6px}
+  .discussion-compose textarea{min-height:44px;max-height:52px;height:44px;font-size:16px;padding:8px 10px}
+  .discussion-compose-options{display:none}
+  .discussion-compose-actions button{min-height:36px;padding:6px 12px;font-size:12.5px}
+  .discussion-choices{max-height:44px}
+}
+
+/* ── 记忆字符上限滑块（settings）────────────────────────────────
+   原生 input[type=range] 在亮/暗两套主题下都是浏览器默认样式，和全站控件格格不入。
+   这里整条走主题变量：轨道底色 --bg3、已填充段 --accent，滑块 --card 底 + --accent 描边，
+   浅色自动是紫、暗色自动是薄荷绿，不需要任何 body.theme-dark 分支。
+   已填充比例由 JS 写进 --mem-fill（extensions.js: syncMemLimitFill）。 */
+.mem-limit-ctl{display:flex;align-items:center;gap:12px;flex:0 1 300px;min-width:200px}
+.mem-limit-ctl input[type=range]{
+  flex:1;min-width:120px;height:20px;margin:0;padding:0;
+  background:transparent;-webkit-appearance:none;appearance:none;cursor:pointer;
+}
+/* 轨道：已填充段用渐变画出来，--mem-fill 缺省 0% 时退化成纯底色，不会崩 */
+.mem-limit-ctl input[type=range]::-webkit-slider-runnable-track{
+  height:6px;border-radius:999px;
+  background:linear-gradient(to right,
+    var(--accent) 0%, var(--accent) var(--mem-fill, 0%),
+    var(--bg3) var(--mem-fill, 0%), var(--bg3) 100%);
+}
+.mem-limit-ctl input[type=range]::-moz-range-track{
+  height:6px;border-radius:999px;
+  background:linear-gradient(to right,
+    var(--accent) 0%, var(--accent) var(--mem-fill, 0%),
+    var(--bg3) var(--mem-fill, 0%), var(--bg3) 100%);
+}
+/* 滑块本体：-webkit 必须用 margin-top 手动居中（轨道 6px、滑块 16px → -(16-6)/2） */
+.mem-limit-ctl input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;appearance:none;
+  width:16px;height:16px;margin-top:-5px;border-radius:50%;
+  background:var(--card);border:2px solid var(--accent);
+  box-shadow:0 1px 4px rgba(0,0,0,.18);
+  transition:box-shadow .15s ease;
+}
+.mem-limit-ctl input[type=range]::-moz-range-thumb{
+  width:16px;height:16px;border-radius:50%;
+  background:var(--card);border:2px solid var(--accent);
+  box-shadow:0 1px 4px rgba(0,0,0,.18);
+  transition:box-shadow .15s ease;
+}
+.mem-limit-ctl input[type=range]:hover::-webkit-slider-thumb{box-shadow:0 0 0 6px var(--accent-bg)}
+.mem-limit-ctl input[type=range]:hover::-moz-range-thumb{box-shadow:0 0 0 6px var(--accent-bg)}
+.mem-limit-ctl input[type=range]:focus{outline:none}
+.mem-limit-ctl input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 6px var(--accent-bg),0 0 0 8px var(--accent)}
+.mem-limit-ctl input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 6px var(--accent-bg),0 0 0 8px var(--accent)}
+.mem-limit-ctl input[type=range]:disabled{opacity:.45;cursor:not-allowed}
+.mem-limit-ctl input[type=range]:disabled::-webkit-slider-thumb{border-color:var(--border2)}
+.mem-limit-ctl input[type=range]:disabled::-moz-range-thumb{border-color:var(--border2)}
+/* 数值徽标：等宽数字，宽度固定不随位数抖动 */
+.mem-limit-ctl #memLimitVal{
+  min-width:56px;flex-shrink:0;text-align:center;
+  font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;
+  color:var(--accent);background:var(--accent-bg);
+  border-radius:8px;padding:3px 8px;line-height:1.5;
+}
+@media (max-width:560px){
+  .mem-limit-ctl{flex:1 1 100%;min-width:0}
+}
+
+/* ── 版本卡「N 个下载」按钮（updates）──────────────────────────
+   原来是 meta 行里一段灰字，看不出能点。现在是按钮：点开才列出下载文件。
+   颜色全走主题变量，浅色紫 / 暗色薄荷绿自动切。 */
+.maintenance-release-meta .maintenance-assets-toggle{
+  display:inline-flex;align-items:center;gap:5px;
+  font:inherit;font-size:12px;line-height:1.5;
+  padding:3px 9px;border-radius:8px;
+  color:var(--accent);background:var(--accent-bg);
+  border:1px solid transparent;cursor:pointer;
+  transition:border-color .15s ease,background .15s ease;
+}
+/* 小三角指示展开方向，纯 CSS 画，不引图标字体 */
+.maintenance-release-meta .maintenance-assets-toggle::after{
+  content:'';display:block;width:0;height:0;
+  border-left:4px solid transparent;border-right:4px solid transparent;
+  border-top:5px solid currentColor;
+  transition:transform .15s ease;
+}
+.maintenance-release-meta .maintenance-assets-toggle[aria-expanded="true"]::after{
+  transform:rotate(180deg);
+}
+.maintenance-release-meta .maintenance-assets-toggle:hover{
+  border-color:var(--accent);background:var(--accent-bg2);
+}
+.maintenance-release-meta .maintenance-assets-toggle:focus-visible{
+  outline:none;border-color:var(--accent);
+  box-shadow:0 0 0 3px var(--accent-bg2);
+}
+.maintenance-release-assets[hidden]{display:none!important}
+
+/* ── 版本卡（Gitea / GitHub）视觉升级 ──────────────────────────
+   原来两张卡的区分全靠左侧 3px 色条 + 一行灰色小字「GitHub 发布版」，
+   辨识度弱，而且 GitHub 那个紫是写死的 #6e40c9，暗色主题下偏暗。
+
+   现在：kind 变成带圆点的徽标，卡片左侧色条与徽标同色，每张卡再带一层
+   同色极淡渐变，一眼分得清哪张是内网全量仓、哪张是外网发布版。
+   颜色全走主题变量；GitHub 品牌紫单独用 --gh-accent 承载，亮/暗各自给值。
+   注意：这条是新增能力，不覆盖上面已有的 .maintenance-release 基础规则，
+   只补 --gh-accent 变量与新的伪元素/渐变。 */
+.maintenance-releases{
+  --gh-accent:#8250df;
+  --gh-soft:rgba(130,80,223,.10);
+  --gh-edge:rgba(130,80,223,.32);
+}
+body.theme-dark .maintenance-releases{
+  --gh-accent:#a371f7;
+  --gh-soft:rgba(163,113,247,.14);
+  --gh-edge:rgba(163,113,247,.34);
+}
+
+/* 两张卡各自的左侧色条 + 极淡渐变。色条宽度由上面的 border-left-width 给 */
+.maintenance-release.is-gitea{
+  border-left-color:var(--accent);
+  background:linear-gradient(135deg,var(--accent-bg),transparent 46%),var(--bg1);
+}
+.maintenance-release.is-github{
+  border-left-color:var(--gh-accent);
+  background:linear-gradient(135deg,var(--gh-soft),transparent 46%),var(--bg1);
+}
+
+/* 徽标：圆点 + 名字，底色和描边用各自强调色 */
+.maintenance-release-kind{
+  display:inline-flex;align-items:center;gap:7px;
+  flex:1;min-width:0;
+  font-size:12px;font-weight:600;letter-spacing:.02em;
+  padding:5px 11px 5px 9px;border-radius:999px;
+  background:var(--bg2);color:var(--text2);
+  border:1px solid var(--border);
+}
+.maintenance-release-kind::before{
+  content:'';display:block;flex-shrink:0;
+  width:7px;height:7px;border-radius:50%;
+  background:currentColor;
+  box-shadow:0 0 0 3px color-mix(in srgb,currentColor 18%,transparent);
+}
+.is-gitea .maintenance-release-kind{
+  color:var(--accent);border-color:color-mix(in srgb,var(--accent) 32%,transparent);
+}
+.is-github .maintenance-release-kind{
+  color:var(--gh-accent);border-color:var(--gh-edge);
+}
+
+/* 「打开」从裸文字链接改成描边小按钮 */
+.maintenance-release-link{
+  flex-shrink:0;
+  font-size:12px;line-height:1;
+  padding:7px 12px;border-radius:8px;
+  color:var(--text2);background:transparent;
+  border:1px solid var(--border);
+  text-decoration:none;
+  transition:color .15s ease,border-color .15s ease,background .15s ease;
+}
+.maintenance-release-link:hover{
+  color:var(--text);border-color:var(--text3);background:var(--bg2);
+}
+.maintenance-release-link:focus-visible{
+  outline:none;border-color:var(--accent);
+  box-shadow:0 0 0 3px var(--accent-bg2);
+}
+
+/* 徽标行底部加一条分隔线，头部和正文分开 */
+.maintenance-release-head{
+  padding-bottom:12px;border-bottom:1px solid var(--border);
+}
+/* ── 配置恢复：空闲态收成一个小标记 ────────────────────────────
+   这块平时只有一句「没有未完成的配置保存」，却占着一个带边框背景的卡片 +
+   一个 17px 标题，看着像永远没做完的功能。现在空闲态只留「配置一致」小标记：
+   去掉卡片壳子（边框/背景/内边距），标题不渲染，字号压到 12px、灰度降到底。
+   真出现待恢复记录时 .is-idle 会被摘掉，自动恢复成完整方块，一个字都不少。 */
+.config-recovery.is-idle{
+  margin:0 0 18px;padding:0;
+  border:0;background:none;
+  display:flex;align-items:center;
+  min-height:0;
+}
+.config-recovery-idle{
+  display:inline-flex;align-items:center;gap:6px;
+  font-size:12px;line-height:1.5;
+  color:var(--text3);opacity:.72;
+  user-select:none;cursor:default;
+}
+/* 小圆点：正常态用成功色，但同样压得很淡，扫一眼知道在，不抢视线 */
+.config-recovery-idle::before{
+  content:'';width:6px;height:6px;border-radius:50%;flex-shrink:0;
+  background:var(--success);
+  opacity:.65;
+}
+@media(prefers-reduced-motion:no-preference){
+  .config-recovery.is-idle{transition:opacity .2s ease}
+  .config-recovery.is-idle:hover .config-recovery-idle{opacity:1}
+}
+/* ── 版本号与 meta 并成一行（updates 发布卡）────────────────────
+   原来 body 是 flex-direction:column，版本号 18px 独自占一行，
+   下面 meta 只有「2026-11-28 发布」12px 小字又占一行，白白高两行。
+   现在 body 横排：版本号在前、meta 紧跟其后，基线对齐。
+
+   必须处理的副作用：展开后的下载清单 ul 也是 body 的直接子节点，
+   横排会把它挤到版本号右边。给它 flex-basis:100% 强制独占整行，
+   等价于自己换行，展开时依然是从上往下的文件列表。 */
+.maintenance-release-assets{flex:0 0 100%}
+
+/* 窄卡时版本号与 meta 允许折回上下两行，不硬挤成断字 */
+@media (max-width:420px){
+  .maintenance-release-body{flex-direction:column;align-items:flex-start;gap:6px}
+}

@@ -10,7 +10,7 @@ import { spawn, spawnSync } from "child_process";
 import {
   writeFileSync, readFileSync, unlinkSync, existsSync, mkdirSync, statSync, readdirSync, copyFileSync, appendFileSync,
 } from "fs";
-import { randomBytes } from "crypto";
+import { randomBytes, createHash, createCipheriv, createDecipheriv } from "crypto";
 import { resolve as resolvePath, dirname as pathDirname, basename as pathBasename } from "path";
 import { fileURLToPath } from "url";
 import { Readable } from "stream";
@@ -21,6 +21,97 @@ import {parseEnv,envValue,setEnvValue} from "./panel-env-format.js";
 import { getExpert } from "./panel-experts.js";
 import { skillInstallName } from "./panel-skill-path.js";
 import { createIssueStore, ISSUE_TAXONOMY } from "./panel-issues.js";
+import {
+  oauthConfig,
+  startAuth,
+  handleCallback,
+  createIssueAsUser,
+  buildIssueBody,
+  areaToLabel,
+} from "./github-oauth.js";
+import {
+  pushAll,
+  pullAll,
+  findSyncGist,
+  readManifest,
+  materializeProfile,
+  SYNC_SPEC,
+} from "./github-sync.js";
+import { createGhSession } from "./gh-session.js";
+// 读取「上次自动同步身份」的结果，挂在 /api/sync/status 上给前端显示。
+import { lastProfileSync } from "./panel-workspace.js";
+import * as nodeFs from "node:fs";
+import * as nodePath from "node:path";
+
+/* ── 拉回来的内容怎么落地 ───────────────────────────────────────
+ *
+ * 这里有个刻意的设计：AGENTS.md / MEMORY.md / USER.md 这几份文件里的路径、
+ * 端口、仓库名是「这台机器」的，从别的机器同步回来直接覆盖，会把本机的规矩
+ * 换成另一台机器的事实，AI 之后照着错的路径干活。
+ *
+ * 所以：
+ *   - 知识库 → 直接写进 knowledge/（纯笔记，覆盖了最多丢笔记，有 gist 历史可查）
+ *   - 其余几份 → 写到 knowledge/_同步/<key>.<时间>.md，留给用户自己比对
+ *   - config.yaml → 绝不自动写（里面有 provider 配置，写错 AI 直接不工作）
+ *   - taskqueue → 不自动写（会和本机队列打架）
+ */
+const PULL_TO_LOCAL = {
+  knowledge: { mode: 'tree', dir: 'knowledge' },
+  soul:   { mode: 'staged' },
+  agents: { mode: 'staged' },
+  memory: { mode: 'staged' },
+  user:   { mode: 'staged' },
+  config: { mode: 'staged' },
+  tasks:  { mode: 'staged' },
+};
+
+function applyPulled(files, { dataDir, fs, path }) {
+  const written = [];
+  const errors = [];
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const stagedDir = path.join(dataDir, 'knowledge', '_同步');
+
+  for (const [key, val] of Object.entries(files)) {
+    const rule = PULL_TO_LOCAL[key];
+    if (!rule) continue;
+    try {
+      if (rule.mode === 'tree') {
+        let n = 0;
+        for (const [rel, content] of Object.entries(val || {})) {
+          if (!rel || rel.includes('..')) continue;   // 防目录穿越
+          const abs = path.join(dataDir, rule.dir, rel);
+          fs.mkdirSync(path.dirname(abs), { recursive: true });
+          fs.writeFileSync(abs, content, 'utf8');
+          n++;
+        }
+        written.push({ key, files: n, target: rule.dir + '/' });
+      } else {
+        fs.mkdirSync(stagedDir, { recursive: true });
+        const abs = path.join(stagedDir, `${stamp}-${key}.md`);
+        fs.writeFileSync(abs, String(val), 'utf8');
+        written.push({ key, target: `knowledge/_同步/${stamp}-${key}.md` });
+      }
+    } catch (e) {
+      errors.push({ key, error: e?.message || String(e) });
+    }
+  }
+  return { written, errors };
+}
+
+/** 预览：单文件给全文（截断到 4 KB），知识库只给路径清单 */
+function buildPreview(files) {
+  const out = {};
+  for (const [key, val] of Object.entries(files)) {
+    if (val && typeof val === 'object') {
+      const paths = Object.keys(val);
+      out[key] = { type: 'tree', count: paths.length, paths: paths.slice(0, 200) };
+    } else {
+      const s = String(val);
+      out[key] = { type: 'text', bytes: Buffer.byteLength(s, 'utf8'), text: s.slice(0, 4000) };
+    }
+  }
+  return out;
+}
 
 // ─── 路径常量（与上游 monitor.js 保持一致） ───────────────────────────────
 // 默认值不能写死成兄弟应用：并行安装时会读到别人的 manifest（2026-11-26 实测）。
@@ -33,14 +124,30 @@ const VAR_DIR        = process.env.VAR_DIR       || `${APP_DIR}/var`;
 const PYTHON_TXN     = pythonPath();
 const HERMES_CONFIG  = `${DATA_DIR}/config.yaml`;
 const HERMES_ENV     = `${DATA_DIR}/.env`;
+/* 站内问题反馈收件箱：发布版保留（普通用户没 GitHub 账号也能提，落本地 JSONL，
+   由打包时的 REPORT_URL 额外推一份到星图）。登录了 GitHub 的用户另走 /api/issue/github。 */
+const ISSUE_STORE    = createIssueStore({ home: DATA_DIR });
 const CONFIG_VERSION = "1.0";
 
 // 站内问题反馈收件箱。落 DATA_DIR 而不是 VAR_DIR——VAR_DIR 在运行目录下，
 // fpk 升级会整目录覆盖，用户提交的问题会跟着消失。
-const ISSUE_STORE = createIssueStore({ home: DATA_DIR });
 
-const GITHUB_REPO     = process.env.GITHUB_REPO  || "veenyi/fnos-hermes-agent";
+const GITHUB_REPO     = process.env.GITHUB_REPO  || "vector9584/chates";
 const GITHUB_PAT_FILE = `${VAR_DIR}/github_pat`;
+
+// ─── 面板挂载前缀（fnOS 反代不剥 /app/<name>，跳转要带上）───────────────
+const BASE_PATH = (process.env.BASE_PATH || `/${APP_NAME}`).replace(/\/+$/, "");
+
+// ─── GitHub 登录会话（加密 cookie）──────────────────────────────────────
+// 设计：cookie 里放 AES-256-GCM 加密后的 {login,name,avatar,token}，
+// 密钥由 .env 的 GITHUB_OAUTH_CLIENT_SECRET 派生 —— 换 secret 会使所有会话失效，
+// 这正好符合「secret 泄露就该重新授权」的直觉。
+// 为什么不用服务器内存 Map：monitor 会重启（升级/守护），内存一清用户就掉登录；
+// 而 cookie 方案重启后仍有效，且不需要额外落盘一个会话表。
+// token 不进 localStorage、不出现在 URL、不写日志。
+// GitHub 登录会话已抽成 gh-session.js：面板保存头像后要触发同步（在
+// panel-workspace.js 里），两边都得读这个 cookie，复制一份迟早会漂。
+const ghSession = createGhSession(DATA_DIR);
 
 const TELEGRAM_ONBOARDING_URL = (process.env.TELEGRAM_ONBOARDING_URL || "https://setup.hermes-agent.nousresearch.com").replace(/\/+$/, "");
 const WHATSAPP_SESSION_DIR    = `${DATA_DIR}/whatsapp/session`;
@@ -1362,7 +1469,12 @@ async function handleCustomRouteScoped(req) {
   if((path === '/api/flows' || path.startsWith('/api/flows/')) && req.method!=='GET')return new Response(JSON.stringify({ok:false,error:'请刷新面板后使用任务方案'}),{status:410,headers:jsonHeaders()});
   if(path === '/api/rooms' || path.startsWith('/api/rooms/'))return new Response(JSON.stringify({ok:false,error:'请刷新面板后使用专家讨论'}),{status:410,headers:jsonHeaders()});
 
-  // ── 站内问题反馈（免 GitHub 登录，落本地 JSONL 收件箱） ──
+  // ── 问题反馈：板块分类（纯静态定义，前端选板块要用） ──
+  // 发布版两套并存，各管一类用户：
+  //   ① 本地收件箱（POST /api/issue、/summary、/list）：没有 GitHub 账号也能提，
+  //      落 DATA_DIR/var/issues/issues.jsonl，前端再静默推一份到星图（REPORT_URL）。
+  //   ② GitHub OAuth（下面的 /api/issue/github）：登录后以本人名义直接建 issue。
+  // 全量开发仓（本机自用）只留 ②；发布版必须留 ①，否则新用户一件都提不了。
   if (path === "/api/issue/taxonomy" && method === "GET") {
     return new Response(JSON.stringify({ ok: true, taxonomy: ISSUE_TAXONOMY }), { headers: jsonHeaders() });
   }
@@ -1383,6 +1495,362 @@ async function handleCustomRouteScoped(req) {
     const { items, skipped } = ISSUE_STORE.list();
     const n = Number(url.searchParams.get("limit") || 100);
     return new Response(JSON.stringify({ ok: true, skipped, items: items.slice(0, n) }), { headers: jsonHeaders() });
+  }
+
+  // ── 问题反馈：GitHub OAuth 登录后以用户本人身份建 issue ──
+  // 1) GET /api/auth/github/status  前端问「当前有没有登录 / OAuth 配好了没」
+  // 2) GET /api/auth/github/start   302 跳 GitHub 授权页（state 存内存 10 分钟）
+  // 3) GET /api/auth/github/callback  GitHub 回调，换 code → 存 cookie → 跳回面板
+  if (path === "/api/auth/github/status" && method === "GET") {
+    const cfg = oauthConfig(`${DATA_DIR}/.env`);
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        configured: cfg.ready,
+        repo: GITHUB_REPO,
+        login: ghSession.read(req)?.login || "",
+      }),
+      { headers: jsonHeaders({ "Cache-Control": "no-store" }) }
+    );
+  }
+
+  if (path === "/api/auth/github/start" && method === "GET") {
+    const rt = String(url.searchParams.get("return_to") || "");
+    const a = startAuth(`${DATA_DIR}/.env`, { returnTo: rt });
+    if (!a.ok) {
+      return new Response(JSON.stringify({ ok: false, error: a.error }), {
+        status: 503,
+        headers: jsonHeaders(),
+      });
+    }
+    return new Response(null, { status: 302, headers: { Location: a.url, "Cache-Control": "no-store" } });
+  }
+
+  if (path === "/api/auth/github/callback" && method === "GET") {
+    const code = url.searchParams.get("code") || "";
+    const state = url.searchParams.get("state") || "";
+    const ghErr = url.searchParams.get("error") || "";
+    // 用户在 GitHub 上点了取消
+    if (ghErr) {
+      return new Response(null, {
+        status: 302,
+        headers: { Location: `${BASE_PATH}/?gh_error=${encodeURIComponent(url.searchParams.get("error_description") || ghErr)}` },
+      });
+    }
+    const r = await handleCallback(`${DATA_DIR}/.env`, { code, state });
+    if (!r.ok) {
+      return new Response(null, {
+        status: 302,
+        headers: { Location: `${BASE_PATH}/?gh_error=${encodeURIComponent(r.error)}` },
+      });
+    }
+    const cookie = ghSession.issue({ login: r.login, name: r.name, avatar: r.avatar, token: r.token, scope: r.scope }, req);
+    let back = r.returnTo && r.returnTo.startsWith("/") ? r.returnTo : `${BASE_PATH}/`;
+    // 带上 gh_ok，前端据此知道「刚登录回来」，头像和同步状态会立刻刷新一次
+    try {
+      const bu = new URL(back, "http://x");
+      bu.searchParams.set("gh_ok", "1");
+      back = bu.pathname + (bu.search || "");
+    } catch { /* 拼不出就原样回，前端仍会在启动时 refresh 一次 */ }
+    return new Response(null, {
+      status: 302,
+      headers: { Location: back, "Set-Cookie": cookie, "Cache-Control": "no-store" },
+    });
+  }
+
+  // 4) POST /api/issue/github  以登录用户身份建 issue
+  if (path === "/api/issue/github" && method === "POST") {
+    // 先判登录再解析 body：未登录直接回 401，不浪费一次 JSON 解析，
+    // 也不会让「body 坏了」掩盖「没登录」这个真实原因。
+    const sess = ghSession.read(req);
+    if (!sess || !sess.token) {
+      const a = startAuth(`${DATA_DIR}/.env`, { returnTo: BASE_PATH + "/" });
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          need_login: true,
+          login_url: a.ok ? a.url : "",
+          error: a.ok ? "请先登录 GitHub 后提交" : a.error,
+        }),
+        { status: 401, headers: jsonHeaders({ "Cache-Control": "no-store" }) }
+      );
+    }
+
+    let body;
+    try {
+      body = await req.json();
+    } catch {
+      return new Response(JSON.stringify({ ok: false, error: "请求体不是合法 JSON" }), {
+        status: 400,
+        headers: jsonHeaders(),
+      });
+    }
+
+    // 标题必填，其余全可空 —— 对标 GitHub issue 的「一句话就能提」，
+    // 正文没写就由模板兜一段「（未填写）」，不逼用户查错。
+    const rawTitle = String(body?.title || "").trim();
+    if (!rawTitle) {
+      return new Response(JSON.stringify({ ok: false, error: "请先写一句话说明问题" }), {
+        status: 400,
+        headers: jsonHeaders(),
+      });
+    }
+    const title = rawTitle.slice(0, 240);
+    // 板块不再要求必选：选了就转成 label，没选就只留 user-report。
+    // 名字也不问 —— 提交人就是 sess.login，issue 作者本身就是身份。
+    const areaLabel = areaToLabel(body?.area || body?.category);
+    const labels = ["user-report"];
+    if (areaLabel) labels.push(areaLabel);
+
+    const issueBody = buildIssueBody({
+      name: body?.name || sess.login,
+      categoryLabel: areaLabel,
+      detail: body?.detail,
+      context: body?.context || { version: body?.version, platform: body?.platform, ua: body?.ua },
+      login: sess.login,
+    });
+
+    const created = await createIssueAsUser(sess.token, GITHUB_REPO, {
+      title,
+      body: issueBody,
+      labels,
+    });
+
+    if (!created.ok) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          error: created.error,
+          login: sess.login,
+        }),
+        { status: 502, headers: jsonHeaders() }
+      );
+    }
+
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        number: created.number,
+        url: created.url,
+        author: created.author,
+        login: sess.login,
+      }),
+      { headers: jsonHeaders({ "Cache-Control": "no-store" }) }
+    );
+  }
+
+  if (path === "/api/auth/github/logout" && method === "POST") {
+    return new Response(JSON.stringify({ ok: true }), {
+      headers: jsonHeaders({ "Set-Cookie": ghSession.clear(req) }),
+    });
+  }
+
+  // ── 档案同步（GitHub 秘密 Gist，每人存自己账号下） ──
+  // 1) GET  /api/sync/status  问「同步过没 / 什么时候 / 多大 / 有没有登录」
+  // 2) POST /api/sync/push    把本机内容打包推到用户自己的 Gist
+  // 3) POST /api/sync/pull    从 Gist 拉回来（默认只预览，不写盘）
+  if (path === "/api/sync/status" && method === "GET") {
+    const sess = ghSession.read(req);
+    const out = {
+      ok: true,
+      logged_in: Boolean(sess && sess.token),
+      login: sess?.login || "",
+      avatar: sess?.avatar || "",
+      scope: sess?.scope || "",
+      items: SYNC_SPEC.map((s) => ({ key: s.key, label: s.label })),
+      gist: null,
+      auto_sync: lastProfileSync(),   // 上次「保存身份后自动同步」的结果
+    };
+    if (sess && sess.token) {
+      try {
+        const found = await findSyncGist(sess.token);
+        if (found.ok && found.id) {
+          const m = await readManifest(sess.token, found.id);
+          if (m.ok) {
+            out.gist = {
+              id: found.id,
+              updated_at: m.manifest.updated_at,
+              chunks: (m.manifest.chunks || []).length,
+              keys: (m.manifest.chunks || []).flatMap((c) => c.keys || []).length,
+              duplicates: found.duplicates || 0,
+            };
+          } else {
+            // 索引坏了但分片还在：告诉前端「有东西可修」，别只丢一句无法解析
+            const names = Object.keys((m.gist && m.gist.files) || {})
+              .filter((n) => /^chunk-\d+\.json$/.test(n));
+            out.gist = {
+              id: found.id,
+              error: m.error,
+              chunks: names.length,
+              needs_repair: names.length > 0,
+              duplicates: found.duplicates || 0,
+            };
+          }
+        }
+      } catch (e) {
+        out.gist = { error: e?.message || "查询失败" };
+      }
+    }
+    return new Response(JSON.stringify(out), {
+      headers: jsonHeaders({ "Cache-Control": "no-store" }),
+    });
+  }
+
+  if (path === "/api/sync/push" && method === "POST") {
+    const sess = ghSession.read(req);
+    if (!sess || !sess.token) {
+      const a = startAuth(`${DATA_DIR}/.env`, { returnTo: BASE_PATH + "/" });
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          need_login: true,
+          login_url: a.ok ? a.url : "",
+          error: a.ok ? "请先登录 GitHub 再同步" : a.error,
+        }),
+        { status: 401, headers: jsonHeaders({ "Cache-Control": "no-store" }) }
+      );
+    }
+    // gist 权限是后加的：老 cookie 里的 token 只有 public_repo，推上去会 404。
+    // 这里先判 scope，缺了就明确告诉用户"重新授权"，不要让他看到一个莫名其妙的错误。
+    if (!String(sess.scope || "").split(/[,\s]+/).includes("gist")) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          need_reauth: true,
+          error: "当前登录没有 gist 权限，请退出后重新登录授权",
+        }),
+        { status: 403, headers: jsonHeaders({ "Cache-Control": "no-store" }) }
+      );
+    }
+    const r = await pushAll(sess.token, {
+      dataDir: DATA_DIR,
+      fs: nodeFs,
+      path: nodePath,
+      gistId: "",
+      login: sess.login,
+      stateDir: `${VAR_DIR}/panel-state`,   // 身份档案在 panel-state，不在 data/
+    });
+    const status = r.ok ? 200 : 500;
+    return new Response(
+      JSON.stringify({
+        ok: r.ok,
+        error: r.ok ? undefined : r.error,
+        gist: r.ok ? { id: r.id, url: r.url } : null,
+        updated_at: r.ok ? r.manifest.updated_at : "",
+        chunks: r.ok ? r.manifest.chunks.length : 0,
+        errors: r.errors || [],
+        infos: r.infos || [],
+        stat: r.stat || {},
+      }),
+      { status, headers: jsonHeaders({ "Cache-Control": "no-store" }) }
+    );
+  }
+
+  if (path === "/api/sync/pull" && method === "POST") {
+    const sess = ghSession.read(req);
+    if (!sess || !sess.token) {
+      const a = startAuth(req, { returnTo: `${BASE_PATH}/` });
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          need_login: true,
+          login_url: a.ok ? a.url : "",
+          error: a.ok ? "请先登录 GitHub 再同步" : a.error,
+        }),
+        { status: 401, headers: jsonHeaders({ "Cache-Control": "no-store" }) }
+      );
+    }
+    let body = {};
+    try { body = await req.json(); } catch { body = {}; }
+    const apply = body?.apply === true;   // 默认只预览，写盘必须显式传 true
+
+    const r = await pullAll(sess.token, { gistId: "" });
+    if (!r.ok) {
+      return new Response(JSON.stringify({ ok: false, error: r.error }), {
+        status: 404, headers: jsonHeaders({ "Cache-Control": "no-store" }),
+      });
+    }
+
+    // 概要：每一项多大、知识库多少个文件。前端拿这个做展示。
+    const summary = {};
+    for (const s of SYNC_SPEC) {
+      const v = r.files[s.key];
+      if (v == null) continue;
+      // external 项（身份档案）不是字符串也不是树，按自己的一行摘要
+      if (s.kind === "external") {
+        try {
+          const p = JSON.parse(v);
+          summary[s.key] = {
+            user_name: p.user_name || "",
+            assistant_name: p.assistant_name || "",
+            has_user_avatar: !!(p.user_avatar && p.user_avatar.b64),
+            has_assistant_avatar: !!(p.assistant_avatar && p.assistant_avatar.b64),
+            bytes: Buffer.byteLength(String(v)),
+          };
+        } catch { summary[s.key] = { bytes: Buffer.byteLength(String(v)) }; }
+        continue;
+      }
+      if (s.kind === "tree") {
+        summary[s.key] = { files: Object.keys(v).length, bytes: Buffer.byteLength(JSON.stringify(v)) };
+      } else {
+        summary[s.key] = { bytes: Buffer.byteLength(String(v), "utf8") };
+      }
+    }
+
+    let written = [];
+    let profileNotes = [];
+    if (apply) {
+      const w = applyPulled(r.files, { dataDir: DATA_DIR, fs: nodeFs, path: nodePath });
+      written = w.written;
+      if (w.errors.length) {
+        return new Response(
+          JSON.stringify({ ok: false, error: "部分写入失败", errors: w.errors, written }),
+          { status: 500, headers: jsonHeaders({ "Cache-Control": "no-store" }) }
+        );
+      }
+      // 身份档案不在 data/ 白名单里，要单独落地：头像写成文件，再把
+      // workspace.json 的 identity 换成新的 URL（URL 里的 sha256 必须与文件内容一致）。
+      if (r.files.profile) {
+        try {
+          const prof = JSON.parse(r.files.profile);
+          const stateDir = `${VAR_DIR}/panel-state`;
+          const m = materializeProfile(prof, { stateDir, fs: nodeFs, path: nodePath });
+          profileNotes = m.notes;
+          const wsFile = `${stateDir}/workspace.json`;
+          let ws = { version: 2 };
+          if (nodeFs.existsSync(wsFile)) {
+            try { ws = JSON.parse(nodeFs.readFileSync(wsFile, "utf8")); } catch { ws = { version: 2 }; }
+          }
+          ws.identity = {
+            ...(ws.identity || {}),
+            user_name: prof.user_name || ws.identity?.user_name || "Vector",
+            assistant_name: prof.assistant_name || ws.identity?.assistant_name || "Hermes",
+            avatar_shape: prof.avatar_shape || ws.identity?.avatar_shape || "rounded",
+            ...m.identity,
+          };
+          nodeFs.writeFileSync(wsFile, JSON.stringify(ws, null, 2));
+          written.push("identity");
+        } catch (e) {
+          profileNotes.push("身份写入失败: " + (e?.message || e));
+        }
+      }
+    }
+
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        applied: apply,
+        written,
+        corrupt_chunks: r.corruptChunks || [],
+        profile_notes: profileNotes,
+        updated_at: r.manifest.updated_at,
+        owner: r.manifest.owner || "",
+        summary,
+        // 预览模式下把内容也带上（知识库只带路径清单，不带全文——8 MB 塞不进响应）
+        preview: apply ? undefined : buildPreview(r.files),
+      }),
+      { headers: jsonHeaders({ "Cache-Control": "no-store" }) }
+    );
   }
 
   // ── 本地已安装技能枚举 ──

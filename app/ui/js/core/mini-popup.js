@@ -274,6 +274,61 @@ function refreshReasoningTitle(){
   var t=document.getElementById('popupTitle'); if(!t) return;
   t.textContent='思考强度 · '+_reasoningLabel(_getSessionReasoning());
 }
+/* 2026-11-29：来源可读名解析，全局唯一实现。
+   两处调用：模型气泡（prov-tip）、输入栏模型按钮的 hover 气泡。
+   以前 tabs.js 直接拿 _cfg.active_provider 当名字用，而那个字段存的是
+   显示名、_cfg.primary.provider 存的是内部 id（custom_xxx）——两个口径，
+   一旦有一边变了，两处文案就不一致。现在统一从 primary 取 id 再反查。
+   两轮顺序：provider id 精确匹配优先，模型名兜底。
+   （实测 deepseek-v4.1-flash-1017 同时挂在两个来源下，只按模型名扫会错组） */
+function _cfgProvName(provId, modelId) {
+  provId = provId || ''; modelId = modelId || '';
+  var provs = (_cfg && _cfg.providers) || [];
+  if (provId) {
+    for (var i = 0; i < provs.length; i++) {
+      var pg = provs[i];
+      if (pg.enabled === false) continue;
+      if ((pg.id || '') === provId) return pg.name || pg.id;
+      // active_provider 那种「直接存显示名」的老数据，名字命中也要认
+      if ((pg.name || '') === provId) return pg.name || provId;
+      var ms = pg.models || [];
+      for (var j = 0; j < ms.length; j++) {
+        if ((ms[j].provider || '') === provId) return pg.name || pg.id;
+      }
+    }
+  }
+  if (modelId) {
+    for (var a = 0; a < provs.length; a++) {
+      var p2 = provs[a];
+      if (p2.enabled === false) continue;
+      var m2 = p2.models || [];
+      for (var b = 0; b < m2.length; b++) {
+        if ((m2[b].id || m2[b].name || '') === modelId) return p2.name || p2.id;
+      }
+    }
+  }
+  /* 兜底：模型卡片的 _groups 是另一份数据（buildMiniData 里构造的），
+     providers 里查不到时也认它，避免同一来源在两处显示成不同名字。 */
+  var gs = (typeof _groups !== 'undefined' && _groups) || [];
+  if (provId) {
+    for (var g1 = 0; g1 < gs.length; g1++) {
+      var its1 = gs[g1].items || [];
+      for (var h1 = 0; h1 < its1.length; h1++) {
+        if ((its1[h1].provider || '') === provId) return gs[g1].name || provId;
+      }
+    }
+  }
+  if (modelId) {
+    for (var g2 = 0; g2 < gs.length; g2++) {
+      var its2 = gs[g2].items || [];
+      for (var h2 = 0; h2 < its2.length; h2++) {
+        if ((its2[h2].model || its2[h2].t || '') === modelId) return gs[g2].name || provId;
+      }
+    }
+  }
+  return provId || '';
+}
+
 function buildMiniData(){
   // 模型选择器：按 Provider 分组展示模型列表（Issue #5），避免全部挤在一起
   var modelGroups = [];
@@ -288,8 +343,13 @@ function buildMiniData(){
       var modelName = m.name || m.id || 'auto';
       var isActive = false;
       var _curModel = _getSessionModel();
-      if(_curModel && typeof _curModel === 'object' && _curModel.model){
-        isActive = (_curModel.provider === provId && _curModel.model === modelId);
+      /* 2026-11-29：原来只认 {provider,model} 对象形状，而 _setSessionModel 在
+         没有 data-provider 的路径下存的是字符串 —— 那样 isActive 恒为 false，
+         模型列表里永远没有选中项。三种形状都认，命中就置 true。 */
+      if(_curModel && typeof _curModel === 'object' && (_curModel.model || _curModel.name)){
+        isActive = (_curModel.provider === provId && (_curModel.model || _curModel.name) === modelId);
+      } else if(typeof _curModel === 'string' && _curModel){
+        isActive = (_curModel === modelId || _curModel === modelName);
       }
       enabledModels.push({ t: modelName, d: modelId, ico:'⚙️', active: isActive, provider: provId, model: modelId });
     });
@@ -499,6 +559,38 @@ function buildMiniPopupBody(key,d){
     body+='</div>';
   } else if(key==='model'){
     var _groups = d.groups || [];
+    /* 2026-11-29：算一份「当前选中」的权威状态，一级卡片和二级列表都用它。
+       原病根：active 只在 it.active 上，prov-card 从来没加过 .on 类 ——
+       .prov-card.on 的样式早写好了却没人用，所以「当前来源」看不出高亮。
+       _sel 三种形状都要认：{provider,model} / 'modelId' 字符串 / 空。
+       旧数据里可能只有字符串没有 provider，那就按 modelId 反查归属来源。 */
+    var _sel = _getSessionModel();
+    var _selProv = '', _selModel = '';
+    if (_sel && typeof _sel === 'object') {
+      _selProv = _sel.provider || ''; _selModel = _sel.model || _sel.name || '';
+    } else if (typeof _sel === 'string') {
+      _selModel = _sel;
+    }
+    /* 来源名解析统一走全局 _cfgProvName（见文件上方），这里只做调用。 */
+    function _provNameOf(provId, modelId) { return _cfgProvName(provId, modelId); }
+    if (_selProv) { _selProv = _provNameOf(_selProv, _selModel); }
+    if (_selModel && !_selProv) {
+      for (var _gi2 = 0; _gi2 < _groups.length; _gi2++) {
+        var _its = _groups[_gi2].items || [];
+        for (var _ii2 = 0; _ii2 < _its.length; _ii2++) {
+          if ((_its[_ii2].model || '') === _selModel) { _selProv = _groups[_gi2].name; break; }
+        }
+        if (_selProv) break;
+      }
+    }
+    /* 二级列表高亮的判据：来源+模型都对得上；只有模型对得上也算（老数据没有 provider） */
+    function _itemSelected(it) {
+      if (!_selModel) return false;
+      var _m = it.model || it.t || '';
+      if (_m !== _selModel) return false;
+      if (_selProv && it.provider && it.provider !== _selProv) return false;
+      return true;
+    }
     if(_modelLevel === 2 && _modelProvider){
       var g = null;
       for(var gi=0; gi<_groups.length; gi++){ if(_groups[gi].name===_modelProvider){ g=_groups[gi]; break; } }
@@ -509,36 +601,57 @@ function buildMiniPopupBody(key,d){
             + '<span class="pb-n">'+gitems.length+' \u4e2a\u6a21\u578b</span></button>';
       gitems.forEach(function(it){
         var _attrs = ' data-provider="'+DOM.escAttr(it.provider||_modelProvider)+'" data-model="'+DOM.escAttr(it.model||it.t)+'"';
-        body += '<button type="button" class="pop-item '+(it.active?'active':'')+'" aria-pressed="'+!!it.active+'"'+_attrs
+        /* 选中态自己算，不信 it.active（buildMiniData 里算 active 时若 _cur 是字符串会恒 false） */
+        var _on = _itemSelected(it);
+        body += '<button type="button" class="pop-item '+(_on?'active':'')+'" aria-pressed="'+_on+'"'+_attrs
               + ' onclick="pickItem(\'model\',this)">'
               + '<div class="ico">'+it.ico+'</div><div class="txt"><div class="t">'+esc(it.t)+'</div>'
               + '<div class="d">'+esc(it.d)+'</div></div><div class="check"></div></button>';
       });
       body += '</div>';
     } else {
-      var _cur = _getSessionModel();
-      if(_cur && typeof _cur === 'object') _cur = _cur.model || _cur.name || '';
       /* 「跟随默认配置」只在第一级出现一次，放在最上面。
          以前它被塞进每个 provider 的二级列表里，点开任何一个来源都冒出一条，
          用户以为是重复选项——其实是同一个清除动作被复制了五份。 */
       body = '<div class="pick-list" style="margin-bottom:10px">'
-           + '<button type="button" class="pop-item'+(_cur?'':' active')+'" aria-pressed="'+(!_cur)+'" data-clear="1" onclick="clearSessionModel()">'
+           + '<button type="button" class="pop-item'+(_selModel?'':' active')+'" aria-pressed="'+(!_selModel)+'" data-clear="1" onclick="clearSessionModel()">'
            + '<div class="ico">\u21bb</div><div class="txt"><div class="t">\u8ddf\u968f\u9ed8\u8ba4\u914d\u7f6e</div>'
-           + '<div class="d">'+( _cur ? '\u5f53\u524d\u5df2\u9009 '+esc(_cur)+'\uff0c\u70b9\u6b64\u6539\u56de\u9ed8\u8ba4' : '\u5f53\u524d\u5c31\u662f\u9ed8\u8ba4\u6a21\u578b' )+'</div></div><div class="check"></div></button></div>';
+           + '<div class="d">'+( _selModel ? '\u5f53\u524d\u5df2\u9009 '+esc(_selModel)+'\uff0c\u70b9\u6b64\u6539\u56de\u9ed8\u8ba4' : '\u5f53\u524d\u5c31\u662f\u9ed8\u8ba4\u6a21\u578b' )+'</div></div><div class="check"></div></button></div>';
       body += '<div class="prov-cards">';
       _groups.forEach(function(g){
         var items = g.items || [];
+        /* 这个来源里被选中的那个模型名（用于 pc-sub 的「当前：xxx」和一级高亮） */
         var act = null;
-        items.forEach(function(it){ if(it.active) act = it.t; });
+        items.forEach(function(it){ if(_itemSelected(it)) act = it.t; });
         var _srch = g.name + ' ' + items.map(function(it){ return it.t || ''; }).join(' ');
-        body += '<button type="button" class="prov-card" data-prov="'+DOM.escAttr(g.name)+'" data-search="'+DOM.escAttr(_srch)+'" onclick="modelPickProvider(this)">'
+        /* 一级卡片高亮：这个来源下有选中的模型就加 .on */
+        body += '<button type="button" class="prov-card'+(act?' on':'')+'" data-prov="'+DOM.escAttr(g.name)+'" data-search="'+DOM.escAttr(_srch)+'" aria-pressed="'+!!act+'" onclick="modelPickProvider(this)">'
               + '<div class="pc-top"><span class="pc-name">'+esc(g.name)+'</span>'
               + '<span class="pc-n">'+items.length+'</span></div>'
               + '<div class="pc-sub">'+(act ? '\u5f53\u524d\uff1a'+esc(act) : (items.length ? '\u9009\u4e00\u4e2a\u6a21\u578b' : '\u6682\u65e0\u53ef\u7528\u6a21\u578b'))+'</div>'
               + '</button>';
       });
       body += '</div>';
-      body += '<div class="prov-tip">\u5148\u9009\u6765\u6e90\uff0c\u518d\u9009\u6a21\u578b\u00b7\u4ec5\u5f53\u524d\u4f1a\u8bdd\u751f\u6548</div>';
+      /* 2026-11-29：这个位置只写「来源 · 模型」，不前缀、不尾巴。
+         默认值来源是 /api/config 顶层 primary（后端 catalog() 下发），
+         不另开接口；provider 是内部 id，要 _provNameOf 反查成可读名。
+         二级列表里的 it.provider 是 p.id||p.name，两种都认。 */
+      var _curLine = '', _curNote = '';
+      /* 2026-11-29 主人要求：只写「来源 · 模型」，不要前缀和尾巴。
+         与输入栏 #btnModel 的气泡同源同构，两边都算 _cfgProvName()。 */
+      if (_selModel) {
+        _curLine = (_selProv ? esc(_selProv) + ' \u00b7 ' : '') + '<strong class="prov-tip-cur">' + esc(_selModel) + '</strong>';
+      } else {
+        var _prim = (_cfg && _cfg.primary) || {};
+        var _dProvRaw = _prim.provider || (_cfg && _cfg.active_provider) || '';
+        var _dModel = _prim.model || '';
+        var _dProv = _dModel ? _provNameOf(_dProvRaw, _dModel) : '';
+        _curLine = _dModel
+          ? ((_dProv ? esc(_dProv) + ' \u00b7 ' : '') + '<strong class="prov-tip-cur">' + esc(_dModel) + '</strong>')
+          : '\u672a\u914d\u7f6e';
+      }
+      
+body += '<div class="prov-tip">' + _curLine + (_curNote ? '<span class="prov-tip-note">' + _curNote + '</span>' : '') + '</div>';
     }
   } else if(key==='reasoning'){
     /* 思考强度（2026-11-21 换成 think-intensity Web Component）：

@@ -260,10 +260,52 @@ async function jump(hit){
   switchPage('rooms');await loadRoomsList();await selectRoom(hit.session_id);if(seq!==jumpSeq||currentRoom!==hit.session_id)return;
   var target=document.querySelectorAll('#roomMsgs > .msg, #roomMsgs > .rm')[Math.max(0,hit.message_index)];if(target){target.scrollIntoView({block:'center'});target.classList.add('pw-hit');setTimeout(()=>target.classList.remove('pw-hit'),4500);}return;
  }
- switchPage('chat');_channelViewActive=true;document.getElementById('chatComposer').hidden=true;pauseChatFollow();var data=await request('/channel-context?id='+encodeURIComponent(hit.session_id)+'&message='+hit.message_index);if(seq!==jumpSeq)return;
- var body=document.getElementById('chatBody');body.innerHTML='<div class="system-tip">'+E(hit.title)+' · 渠道会话搜索定位（只读，显示命中附近消息）</div>'+data.messages.map(function(m){var d=document.createElement('div');d.innerHTML=msgHTML({role:m.role,content:m.content,ts:m.timestamp*1000});if(d.firstElementChild)d.firstElementChild.dataset.channelMessage=m.id;return d.innerHTML;}).join('');
- var rb=document.getElementById('chReturnBtn');if(rb)rb.style.display='inline-flex';document.getElementById('chatTitle').textContent=hit.title;document.getElementById('chatSubtitle').textContent='渠道会话 · 搜索定位';
- var target=body.querySelector('[data-channel-message="'+hit.message_index+'"]');if(target){target.scrollIntoView({block:'center'});target.classList.add('pw-hit');}
+ /* 2026-11-29 重写渠道会话打开（用户报四条：要点两次才开、标题不变、不进多会话标签栏、
+    把打开前的会话覆盖掉只能从多会话里删掉才能找回）。
+
+    病根：原来这里直接 switchPage + 覆写 chatBody.innerHTML，不碰 currentSession、
+    不进 _openTabs、不调 renderSessionTabs。于是：
+      · 标签栏里从来没有它 → 「没进多会话标签栏」；
+      · currentSession 仍是旧会话、它的 DOM 被覆写 → 「把原会话覆盖了」；
+      · 再点一次时 switchTabCore 里 sid===currentSession 成立直接 return → 「要点两次」；
+      · 标题只在下面手写 textContent，任何 updateHeader 都会冲回旧标题。
+
+    现在把它当成一个独立会话：id = chan:<session_id>，正经进 _openTabs、正经当 currentSession。
+    它不在 _sessions 里，所以 updateHeader / renderSessionTabs 都特判 chan: 前缀取 _channelSessionTitle。 */
+ var _chanSid = 'chan:' + hit.session_id;
+ switchPage('chat');
+ /* 先把「打开渠道会话前的那个面板会话」救回来：它的 DOM 还在 chatBody 里，
+    存进缓存后切回来不用重拉，也就不会再被覆盖。 */
+ var _prevBody = document.getElementById('chatBody');
+ if(_prevBody && currentSession && !_isChannelSid(currentSession) && _cacheSane(currentSession, _prevBody)){
+   try{
+     _chatHTML[currentSession] = _prevBody.innerHTML;
+     var _keep = document.createDocumentFragment();
+     while(_prevBody.firstChild) _keep.appendChild(_prevBody.firstChild);
+     _domCachePut(currentSession, _keep);
+   }catch(e){}
+ }
+ _channelViewActive = true;
+ _channelSessionTitle = hit.title || '渠道会话';
+ _channelSessionId = _chanSid;
+ _channelTabTitles[_chanSid] = _channelSessionTitle; _saveChannelTabTitles();
+ /* 输入区整个收掉：渠道会话只读，发不了消息就别留着输入栏诱导（用户明确要求） */
+ var _cmp = document.getElementById('chatComposer'); if(_cmp) _cmp.hidden = true;
+ pauseChatFollow();
+ /* 正经开标签 + 正经切会话：renderSessionTabs / updateHeader / 标签高亮都由它负责 */
+ try{ openTab(_chanSid); }catch(e){ currentSession = _chanSid; renderSessionTabs(); updateHeader(); }
+ var rb = document.getElementById('chReturnBtn');
+ if(rb) rb.style.display = 'inline-flex';
+ var data = await request('/channel-context?id=' + encodeURIComponent(hit.session_id) + '&message=' + hit.message_index);
+ if(seq !== jumpSeq || currentSession !== _chanSid) return;
+ var body = document.getElementById('chatBody');
+ body.innerHTML = '<div class="system-tip">' + E(hit.title) + ' · 渠道会话搜索定位（只读，显示命中附近消息）</div>' + data.messages.map(function(m){ var d = document.createElement('div'); d.innerHTML = msgHTML({role:m.role, content:m.content, ts:m.timestamp*1000}); if(d.firstElementChild) d.firstElementChild.dataset.channelMessage = m.id; return d.innerHTML; }).join('');
+ /* 缓存里也存一份，切走再切回来不会闪空 */
+ _chatHTML[_chanSid] = body.innerHTML;
+ /* 标题/副标题交给 updateHeader 统一管，不在这里手写 textContent（手写会被下一次 updateHeader 冲掉） */
+ updateHeader(); renderSessionTabs();
+ var target = body.querySelector('[data-channel-message="' + hit.message_index + '"]');
+ if(target){ target.scrollIntoView({block:'center'}); target.classList.add('pw-hit'); }
 }
 window.pwRoom=async function(preselect){try{var list=await experts();var roomData=await api('/api/rooms','GET');var d=modal('组建专家群聊','<div class="field"><label>目标房间</label><select id="pwRoomTarget"><option value="">创建新房间</option>'+(roomData.rooms||[]).map(r=>'<option value="'+E(r.id)+'">加入：'+E(r.title)+'</option>').join('')+'</select></div>'+field('房间名称','pwRoomTitle','专家讨论')+'<div class="field"><label>房间默认模型</label><select id="pwRoomModel"><option value="">沿用当前默认模型</option>'+(_cfg.providers||[]).flatMap(p=>(p.models&&p.models.length?p.models:[p.model]).filter(Boolean).map(m=>{var id=typeof m==='string'?m:m.id||m.name;return '<option value="'+E(id)+'">'+E(id+' · '+(p.name||p.id||''))+'</option>';})).join('')+'</select></div>'+'<p class="pw-hint">每位成员使用独立会话，带自己的专家设定，共享同一环境的工具与技能。可以 @ 指定成员，也可以让主持人按任务组织接力。</p><input id="pwRoomQuery" placeholder="搜索所有专家"><div class="pw-check-list" id="pwRoomList" style="margin-top:10px"></div>','<button class="btn primary" id="pwRoomCreate">确认专家成员</button>');var selected=new Set(preselect?[preselect]:[]);function render(){var q=d.querySelector('#pwRoomQuery').value.toLowerCase();var box=d.querySelector('#pwRoomList');box.innerHTML=list.filter(e=>((e.name||'')+' '+(e.desc||'')).toLowerCase().includes(q)).map(e=>{var id=e.slug||e.id;return '<label><input type="checkbox" value="'+E(id)+'"'+(selected.has(id)?' checked':'')+'><span>'+E(_wfEmoji(e.emoji))+' '+E(e.name)+'</span></label>';}).join('');box.querySelectorAll('input').forEach(c=>c.onchange=()=>c.checked?selected.add(c.value):selected.delete(c.value));}d.querySelector('#pwRoomQuery').oninput=render;render();enterSubmits(d,'pwRoomTitle','pwRoomCreate');d.querySelector('#pwRoomCreate').onclick=async function(){try{if(!selected.size)throw Error('至少选择一位专家');if(selected.size>12)throw Error('一个房间最多选择12位专家');var chosen=await Promise.all(list.filter(e=>selected.has(e.slug||e.id)).map(e=>request('/experts/'+encodeURIComponent(e.slug||e.id)).then(r=>r.expert)));var members=chosen.map(e=>({key:'exp_'+(e.slug||e.id),label:e.name,emoji:_wfEmoji(e.emoji),persona_id:e.slug||e.id,system:e.prompt}));var rid=d.querySelector('#pwRoomTarget').value;var r=await api(rid?'/api/rooms/'+encodeURIComponent(rid)+'/members':'/api/rooms','POST',{title:d.querySelector('#pwRoomTitle').value,model:d.querySelector('#pwRoomModel').value,members:members});if(!r.ok)throw Error(r.error);close();switchPage('rooms');await loadRoomsList();selectRoom(rid||r.room.id);}catch(e){fail(e);}};}catch(e){fail(e);}};
 window.roomCreateDialog=function(){pwRoom();};

@@ -537,6 +537,15 @@ function renderMemory(){
   setToggle('memToggle', !!(_cfg.extensions.memory && _cfg.extensions.memory.enabled));
   var r=document.getElementById('memLimit'); if(r && _cfg.extensions.memory) r.value=_cfg.extensions.memory.char_limit;
   var v=document.getElementById('memLimitVal'); if(v && _cfg.extensions.memory) v.textContent=_cfg.extensions.memory.char_limit;
+  syncMemLimitFill();
+}
+/* 滑块已填充部分靠 CSS 变量 --mem-fill 传给轨道渐变；不写它滑块全是一色，看不出当前值 */
+function syncMemLimitFill(){
+  var r=document.getElementById('memLimit'); if(!r) return;
+  var min=parseFloat(r.min)||0, max=parseFloat(r.max)||100, cur=parseFloat(r.value)||0;
+  var pct = max>min ? ((cur-min)/(max-min))*100 : 0;
+  r.style.setProperty('--mem-fill', pct.toFixed(2)+'%');
+  r.setAttribute('aria-valuetext', cur+' 字符');
 }
 function toggleMemory(){
   if(!_cfg.extensions.memory) _cfg.extensions.memory={enabled:true,char_limit:2200};
@@ -547,6 +556,7 @@ function updateMemLimit(val){
   if(!_cfg.extensions.memory) _cfg.extensions.memory={enabled:true,char_limit:2200};
   _cfg.extensions.memory.char_limit = parseInt(val)||2200;
   var v=document.getElementById('memLimitVal'); if(v) v.textContent=val;
+  syncMemLimitFill();
   saveConfig();
 }
 /* Legacy workflow editing is retired; task plans own this behavior. */

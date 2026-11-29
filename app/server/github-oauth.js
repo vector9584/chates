@@ -1,0 +1,266 @@
+/**
+ * GitHub OAuth 登录与代用户建 issue
+ *
+ * 设计要点：
+ *  - client_id / secret 只从 data/.env 现读（monitor 进程的 process.env 里没有 .env 的内容，
+ *    只有子进程通过 mergeEnvFile 才拿得到）。secret 绝不写进代码、绝不返回前端、绝不进日志。
+ *  - 用户 token 只存内存，不落盘。键是随机 state，值带到期时间（10 分钟）。
+ *    state 用一次即焚（不管成功失败），防重放。
+ *  - 建 issue 时用「用户的 token」，所以 issue 作者是用户本人，他能收到后续回复通知。
+ *    GitHub 侧权限不够（403/404）时如实回报，不退化成用管理员 PAT 顶替 —— 那会让 issue
+ *    显示成管理员提的，等于骗人。
+ */
+
+import { readFileSync, existsSync } from 'node:fs';
+
+const AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
+const TOKEN_URL = 'https://github.com/login/oauth/access_token';
+const API_BASE = 'https://api.github.com';
+
+/** 申请的最小权限集合。gist 用于同步，public_repo 用于建 issue。 */
+const SCOPE = 'gist public_repo';
+
+/* ── 配置读取：每次现读，改 .env 不需要重启进程 ── */
+function readEnvFile(envPath, keys) {
+  const out = Object.fromEntries(keys.map((k) => [k, '']));
+  try {
+    if (!existsSync(envPath)) return out;
+    const text = readFileSync(envPath, 'utf8');
+    for (const k of keys) {
+      const m = text.match(new RegExp('^' + k + '\\s*=\\s*(.+)$', 'm'));
+      if (m && m[1]) out[k] = m[1].trim().replace(/^["']|["']$/g, '');
+    }
+  } catch {}
+  return out;
+}
+
+export function oauthConfig(envPath) {
+  const c = readEnvFile(envPath, [
+    'GITHUB_OAUTH_CLIENT_ID',
+    'GITHUB_OAUTH_CLIENT_SECRET',
+    'GITHUB_OAUTH_REDIRECT',
+  ]);
+  return {
+    clientId: c.GITHUB_OAUTH_CLIENT_ID,
+    clientSecret: c.GITHUB_OAUTH_CLIENT_SECRET,
+    redirectUri: c.GITHUB_OAUTH_REDIRECT,
+    ready: Boolean(
+      c.GITHUB_OAUTH_CLIENT_ID && c.GITHUB_OAUTH_CLIENT_SECRET && c.GITHUB_OAUTH_REDIRECT
+    ),
+  };
+}
+
+/* ── state 仓库：内存，10 分钟过期，用一次即焚 ── */
+const STATE_TTL_MS = 10 * 60 * 1000;
+const stateStore = new Map();
+
+function randState() {
+  const b = new Uint8Array(24);
+  crypto.getRandomValues(b);
+  return Buffer.from(b).toString('base64url');
+}
+
+function sweepStates(now) {
+  for (const [k, v] of stateStore) if (v.exp <= now) stateStore.delete(k);
+}
+
+export function startAuth(envPath, { returnTo = '' } = {}) {
+  const cfg = oauthConfig(envPath);
+  if (!cfg.ready) return { ok: false, error: 'GitHub 登录未配置，请联系管理员' };
+
+  const now = Date.now();
+  sweepStates(now);
+  const state = randState();
+  stateStore.set(state, { exp: now + STATE_TTL_MS, returnTo: String(returnTo || '').slice(0, 300) });
+
+  const u = new URL(AUTHORIZE_URL);
+  u.searchParams.set('client_id', cfg.clientId);
+  u.searchParams.set('redirect_uri', cfg.redirectUri);
+  // 权限只要两项，都是最小可用：
+  //   public_repo —— 在公开仓建 issue（问题反馈）
+  //   gist        —— 建秘密 Gist 存同步数据（配置/档案/知识库）
+  // 不使用 repo 全量权限：那会让授权页提示「读写你所有仓库」，太重。
+  u.searchParams.set('scope', SCOPE);
+  u.searchParams.set('state', state);
+  return { ok: true, url: u.toString(), state };
+}
+
+/** 取走并销毁 state（无论调用方后续是否成功） */
+function consumeState(state) {
+  const now = Date.now();
+  sweepStates(now);
+  const hit = stateStore.get(String(state || ''));
+  if (!hit) return null;
+  stateStore.delete(String(state));
+  if (hit.exp <= now) return null;
+  return hit;
+}
+
+/* ── 用 code 换 access_token ── */
+async function exchangeCode(cfg, code) {
+  const res = await fetch(TOKEN_URL, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client_id: cfg.clientId,
+      client_secret: cfg.clientSecret,
+      code,
+      redirect_uri: cfg.redirectUri,
+    }),
+  });
+  const text = await res.text();
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { ok: false, error: 'GitHub 返回非 JSON：' + text.slice(0, 120) };
+  }
+  if (data.error) {
+    return { ok: false, error: data.error_description || data.error };
+  }
+  if (!data.access_token) return { ok: false, error: 'GitHub 未返回 access_token' };
+  return {
+    ok: true,
+    token: data.access_token,
+    scope: data.scope || '',
+    tokenType: data.token_type || 'bearer',
+  };
+}
+
+async function fetchUser(token) {
+  const res = await fetch(API_BASE + '/user', {
+    headers: {
+      Authorization: 'Bearer ' + token,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'chates-panel',
+    },
+  });
+  if (!res.ok) {
+    return { ok: false, error: '取用户信息失败 HTTP ' + res.status };
+  }
+  const u = await res.json();
+  return { ok: true, login: u.login, name: u.name || u.login, avatar: u.avatar_url || '' };
+}
+
+/**
+ * 回调处理：校验 state → 换 token → 取身份
+ * 返回 { ok, login, name, avatar, token, returnTo } 或 { ok:false, error }
+ */
+export async function handleCallback(envPath, { code, state }) {
+  const cfg = oauthConfig(envPath);
+  if (!cfg.ready) return { ok: false, error: 'GitHub 登录未配置' };
+
+  const saved = consumeState(state);
+  if (!saved) return { ok: false, error: '登录已过期或被重复使用，请重新点击提交' };
+
+  if (!code) return { ok: false, error: 'GitHub 未返回授权码（可能用户取消了授权）' };
+
+  const ex = await exchangeCode(cfg, code);
+  if (!ex.ok) return { ok: false, error: ex.error };
+
+  const usr = await fetchUser(ex.token);
+  if (!usr.ok) return { ok: false, error: usr.error };
+
+  return {
+    ok: true,
+    login: usr.login,
+    name: usr.name,
+    avatar: usr.avatar,
+    token: ex.token,
+    scope: ex.scope,
+    returnTo: saved.returnTo || '',
+  };
+}
+
+/* ── 建 issue（以用户身份） ── */
+export async function createIssueAsUser(token, repo, { title, body, labels = [] }) {
+  if (!token) return { ok: false, error: '缺少用户授权，请先登录 GitHub' };
+  if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+    return { ok: false, error: '仓库名不合法：' + String(repo) };
+  }
+  const res = await fetch(`${API_BASE}/repos/${repo}/issues`, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + token,
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/json',
+      'User-Agent': 'chates-panel',
+    },
+    body: JSON.stringify({ title, body, labels: labels.filter(Boolean) }),
+  });
+
+  const text = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(text);
+  } catch {}
+
+  if (res.status === 201 && data.number) {
+    return { ok: true, number: data.number, url: data.html_url, author: data.user?.login || '' };
+  }
+  if (res.status === 401) {
+    return { ok: false, error: 'GitHub 授权已失效，请重新登录后提交' };
+  }
+  if (res.status === 403) {
+    return { ok: false, error: '你的 GitHub 账号没有在该仓库提 issue 的权限（403）' };
+  }
+  if (res.status === 404) {
+    return { ok: false, error: '仓库不存在或无权限（404）：' + repo };
+  }
+  return {
+    ok: false,
+    error: `GitHub 拒绝（HTTP ${res.status}）：${(data.message || text).slice(0, 160)}`,
+  };
+}
+
+/** 板块 id → GitHub label。
+ * 为什么加 area: 前缀：label 列表要和 bug/enhancement 这类常用 label 并存，
+ * 裸用「对话」「面板」在列表里分不清是板块还是别的分类，前缀一看就懂。
+ * GitHub 对不存在的 label 会自动创建，所以这里不需要先去仓库建好。 */
+const AREA_LABELS = {
+  chat: 'area:对话', 'chat-session': 'area:对话-会话', 'chat-tree': 'area:对话-会话树',
+  'chat-panel': 'area:对话-面板', 'chat-input': 'area:对话-输入框',
+  'chat-render': 'area:对话-渲染', 'chat-stream': 'area:对话-流式',
+  panel: 'area:面板', 'panel-nav': 'area:面板-导航', 'panel-model': 'area:面板-模型',
+  'panel-skill': 'area:面板-技能', 'panel-memory': 'area:面板-记忆',
+  'panel-cron': 'area:面板-定时任务', 'panel-file': 'area:面板-文件',
+  'panel-voice': 'area:面板-语音', 'panel-theme': 'area:面板-主题',
+  channel: 'area:渠道', 'channel-config': 'area:渠道-配置', 'channel-recv': 'area:渠道-收不到',
+  'channel-send': 'area:渠道-发不出', 'channel-media': 'area:渠道-图片语音',
+  runtime: 'area:运行', 'runtime-start': 'area:运行-启动', 'runtime-update': 'area:运行-更新',
+  'runtime-perf': 'area:运行-性能', 'runtime-error': 'area:运行-报错',
+  other: 'area:其他', 'other-feature': 'area:其他-建议', 'other-doc': 'area:其他-文档',
+  'other-misc': 'area:其他-杂项',
+};
+
+export function areaToLabel(area) {
+  const k = String(area || '').trim();
+  if (!k) return '';
+  if (AREA_LABELS[k]) return AREA_LABELS[k];
+  // 前端直接传完整 label（如已带 area: 前缀）时原样放行；
+  // 认不出的 id 一律不猜，宁可只留 user-report，也不往仓库塞脏 label。
+  if (k.startsWith('area:') && /^[\w:.\u4e00-\u9fa5-]+$/.test(k)) return k;
+  return '';
+}
+
+/** 组装 issue 正文：把用户在面板填的字段搬成 GitHub 看得懂的样子 */
+export function buildIssueBody({ name, categoryLabel, detail, context, login }) {
+  const lines = [];
+  lines.push(String(detail || '').trim());
+  lines.push('');
+  lines.push('---');
+  lines.push('**提交信息**');
+  lines.push('');
+  /* 面板已经不问名字了，提交人就是登录账号本身，别拼出「提交人：（GitHub @x）」 */
+  const who = (name && login && name !== login) ? `${name}（GitHub @${login}）`
+    : (login ? `@${login}` : (name || '未署名'));
+  lines.push('- 提交人：' + who);
+  if (categoryLabel) lines.push('- 板块：' + categoryLabel);
+  if (context?.version) lines.push('- 面板版本：' + context.version);
+  if (context?.platform) lines.push('- 平台：' + context.platform);
+  if (context?.ua) lines.push('- 浏览器：' + context.ua);
+  lines.push('- 时间：' + new Date().toISOString());
+  lines.push('');
+  lines.push('_由面板「问题反馈」提交，作者为提交人本人_');
+  return lines.join('\n');
+}

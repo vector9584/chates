@@ -27,7 +27,54 @@ function _setSendBtnMode(btn, mode){
     btn.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>';
   }
 }
+function _imeStillComposing(){
+  /* 【2026-11-29】移动端「发出去的中文被挤进英文单词中间」的根因就在这里。
+     点发送键时若 IME 还在组字（拼音/候选未提交），Safari/Chrome 的执行序是
+     click → blur → compositionend → input：sendChat 在 click 这一步就读了
+     ta.value，拿到的是「英文 + 未提交拼音串」或者缺了正在组的那一个中文字，
+     而随后 compositionend 又把它补回 DOM —— 于是提交的文本和看到的顺序错位。
+     判据只能靠 message-ops.js 维护的这两个全局开关，不能看 ta.value 猜。 */
+  try{
+    if(typeof _imeComposingNow !== 'undefined' && _imeComposingNow) return true;
+    if(typeof _imeComposeUntil !== 'undefined' && _imeComposeUntil && Date.now() < _imeComposeUntil) return true;
+    var ta = document.getElementById('chatInput');
+    if(ta && ta.__imeComposing) return true;
+  }catch(_){}
+  return false;
+}
 function onSendOrStop(){
+  if(_imeStillComposing()){
+    /* 【2026-11-29 v3】上一版一进来就 blur() 催 IME 落地 —— 但移动端有一类 IME
+       （iOS 微信输入法、部分安卓搜狗）在 blur 时**直接丢弃未提交的组合串**，
+       用户点发送，正在拼的那个中文首字就这么没了，正是「第一个字被吞」。
+       现在改成先不动文本框，只等 value 静默（IME 自己会提交）；等到静默再发。
+       只有在等太久（12 帧 × 25ms = 300ms）还静不下来时才 blur 兜底，
+       而且 blur 之后仍要再看一眼 value 有没有变，按最新值发。 */
+    var _ta = document.getElementById('chatInput');
+    var _waited = 0, _last = null, _stable = 0, _blurred = false;
+    (function waitThenSend(){
+      var v = _ta ? _ta.value : '';
+      if(v === _last){ _stable++; } else { _stable = 0; _last = v; }
+      _waited++;
+      /* 连续 3 帧（≈75ms）没变，且 IME 自己已经退出组字 → 真正落地了 */
+      if(_stable >= 3 && !_imeStillComposing()){
+        if(_ta && _ta.value.trim()) sendChat();
+        return;
+      }
+      if(_waited >= 12 && !_blurred){
+        /* 兜底：不动的 IME 才催一把，且只催一次 */
+        _blurred = true;
+        try{ _ta && _ta.blur(); }catch(_){}
+      }
+      if(_waited >= 24){
+        /* 死活不交也把当前看到的发出去，绝不吞消息 */
+        if(_ta && _ta.value.trim()) sendChat();
+        return;
+      }
+      setTimeout(waitThenSend, 25);
+    })();
+    return;
+  }
   if(_msgState.streaming){
     // 流式回复中：已输入内容 = 发出去（后端入队，这轮跑完接上）；未输入 = 停止生成
     var ta=document.getElementById('chatInput');
@@ -386,7 +433,12 @@ function sendRaw(text){
 
   // 注入引用上下文
   var quoteHtml = '';
-  var askText = text;   // 气泡只显示用户自己打的话；带【引用上下文】的那份只发给模型
+  /* 气泡只显示用户自己打的话；带【引用上下文】的那份只发给模型。
+     2026-11-29：画板发消息时 ta.value 是【画板生图】注入文，当次气泡直接显示
+     就是一大坨机械话，所以这里也过一遍 stripInjections —— 剥成「提示词：」后面
+     用户真正想画的那句话，和历史渲染保持一致。 */
+  var askText = (typeof stripInjections === 'function') ? stripInjections(text) : text;
+  if(!askText) askText = text;
   if(_currentQuote){
     quoteHtml = '<div class="quote-block"><div class="quote-label">引用</div>' + escapeHtml(_currentQuote) + '</div>';
     text = '【引用上下文】\n' + _currentQuote + '\n\n【用户追问】\n' + text;
@@ -748,11 +800,21 @@ function streamChat(payload, cb){
   function finish(){
     if(done) return; done = true;
     clearTimeout(fallbackTimer);
+    chatIdleStop();
     _msgState.streaming = false; _msgState.abortCtrl = null; _msgState.ws = null;
     setSendState(false);   // 无论何种路径收尾，按钮都复位为发送态（幂等）
   }
   function handleMsg(p){
-    if(p.keepalive) return;
+    /* 【2026-11-29】工具执行期的心跳：服务端在工具跑的时候每 20s 推一条，
+       前端收到就当「还活着」重置 6 分钟看门狗，同时把气泡的计时基准保住
+       （bubble 的 data-start 不因为心跳被重置，只是别被看门狗判成断了）。 */
+    if(p.keepalive){
+      chatIdleArm();
+      /* tool_running 里是当前在跑的工具名；不刷到界面上（每 20s 一条会吵），
+         只用来证明连接还活着。真要看工具进度，tool_progress 事件已经够了。 */
+      return;
+    }
+    chatIdleArm();   // 任何业务事件都算「还活着」，把看门狗往后推
     if(p.delta) cb.onDelta(p.delta);
     else if(p.reasoning && cb.onReasoning) cb.onReasoning(p.reasoning);
     else if(p.tool_progress) cb.onTool(p.tool_progress);
@@ -911,13 +973,58 @@ function streamChat(payload, cb){
   });
 }
 
+/* ── 全链路空闲看门狗（2026-11-29）───────────────────────────────
+ * 病灶：收尾只认 p.done / onclose / res.done。中间任何一环把长连接吞掉
+ * （反代空闲超时、网关重启、手机锁屏断网、运营商掐流），这些事件一个都不到，
+ * 于是状态栏那条 🕒 一直往上跳，看着像任务还在跑，其实早死了。
+ * 现在三条链路（WS / SSE / XHR）共用这一只表：任何业务事件都 reset 一次，
+ * 超过 IDLE_LIMIT 没声就主动收尾并给出明确提示。
+ * 6 分钟的理由：服务端 PROVIDER_TIMEOUT_MS 是 5 分钟，正常超时它会自己发 done；
+ * 留 1 分钟吃掉网络抖动。工具在跑时服务端会持续推 tool_progress 并顺延自己的
+ * 计时，所以真在干活不会被误杀。 */
+var CHAT_IDLE_LIMIT = 360000;
+var _chatIdleTimer = null;
+function chatIdleArm(){
+  clearTimeout(_chatIdleTimer);
+  if(!_msgState.streaming) return;
+  _chatIdleTimer = setTimeout(function(){
+    if(!_msgState.streaming) return;
+    console.warn('[Chat] idle watchdog: no event for ' + (CHAT_IDLE_LIMIT/1000) + 's');
+    try{ toast('连接已超时（' + Math.round(CHAT_IDLE_LIMIT/60000) + ' 分钟没有收到任何数据），本轮已终止'); }catch(_){}
+    try{ if(_msgState.abortCtrl) _msgState.abortCtrl.abort(); }catch(_){}
+    try{ if(window.genBarDone) genBarDone('error', '连接超时已终止', null, currentSession); }catch(_){}
+    /* 【2026-11-29 修「超时/终止后气泡计时器还在走」】
+       以前这里写的是 document.querySelector('[data-request-id="'+(window._sbCurrentReq||'')+'"]')，
+       而 _sbCurrentReq 全仓从来没有被赋过值 —— 拼出来是 [data-request-id=""]，
+       永远查不到节点，clearBubbleStatus 等于没调。于是本轮早死了，气泡顶部那条
+       状态栏还挂着 data-start 继续被 1s 心跳推进去。改成直接收当前前台会话里
+       还在亮的那些状态条（正常情况下同时只有一条）。 */
+    try{
+      if(window.clearBubbleStatus){
+        var _liveBars = document.querySelectorAll('.msg-statusbar:not([hidden])');
+        for(var _bi=0; _bi<_liveBars.length; _bi++){
+          var _broot = _liveBars[_bi].closest('.msg');
+          if(_broot) clearBubbleStatus(_broot, 0);
+        }
+      }
+    }catch(_){}
+    _msgState.streaming = false;
+    _chatIdleTimer = null;
+    try{ setSendState(false); }catch(_){}
+  }, CHAT_IDLE_LIMIT);
+}
+function chatIdleStop(){ clearTimeout(_chatIdleTimer); _chatIdleTimer = null; }
+
 /* SSE 降级路径（fetch 优先，再降 XHR） */
 function streamChatSSE(payload, cb){
   _msgState.streaming = true;
+  chatIdleArm();
   var controller = new AbortController();
   _msgState.abortCtrl = { abort: function(){ try{ controller.abort(); }catch(e){} } };
 
   function handleEvent(p){
+    chatIdleArm();
+    if(p.keepalive) return;   // 工具执行期心跳，只续命不渲染
     if(p.tool_progress) cb.onTool(p.tool_progress);
     else if(p.clarify){ if(window.pwClarifyAsk) window.pwClarifyAsk(p.clarify); }
     else if(p.delta) cb.onDelta(p.delta);
@@ -962,6 +1069,7 @@ function streamChatSSE(payload, cb){
 }
 function streamChatXhr(payload, cb){
   var xhr = new XMLHttpRequest();
+  chatIdleArm();
   _msgState.abortCtrl = { abort: function(){ try{ xhr.abort(); }catch(e){} } };
   var buf='', pos=0, done=false;
   function process(){
@@ -977,6 +1085,8 @@ function streamChatXhr(payload, cb){
       });
     });
     function handleXhr(p){
+      chatIdleArm();
+      if(p.keepalive) return;   // 工具执行期心跳，只续命不渲染
       if(p.tool_progress) cb.onTool(p.tool_progress);
       else if(p.clarify){ if(window.pwClarifyAsk) window.pwClarifyAsk(p.clarify); }
       else if(p.delta) cb.onDelta(p.delta);

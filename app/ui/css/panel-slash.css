@@ -141,8 +141,13 @@
 .prov-card:active { transform: scale(.985); }
 .prov-card.on {
   border-color: var(--accent, #5e64f3);
-  box-shadow: inset 2px 0 0 var(--accent, #5e64f3);
+  /* 2026-11-29：选中来源以前只有一条细左线，几乎看不出高亮。
+     改成整圈描边 + 淡底色，仍走 --accent 语义变量 ——
+     浅色自动是紫色系、深色自动是绿色系，不用在这里判断主题。 */
+  box-shadow: inset 0 0 0 1px var(--accent, #5e64f3);
+  background: color-mix(in srgb, var(--accent, #5e64f3) 12%, var(--bg3, #e8eaed));
 }
+.prov-card.on .pc-name { color: var(--accent, #5e64f3); }
 .prov-card.on .pc-name::after {
   content: ' · 当前';
   font-weight: 400;
@@ -178,6 +183,10 @@
   font-size: 11px; color: var(--text3, #6b7280);
   border-top: 1px solid var(--border, #d0d4da);
 }
+/* 2026-11-29：这一行现在是「当前模型：来源 · 模型」，模型名要看得出来。
+   用 --accent —— 浅色紫、深色绿，跟随主题变量，不在这写死色值。 */
+.prov-tip-cur { color: var(--accent, #5e64f3); font-weight: 600; }
+.prov-tip-note { margin-left: 2px; opacity: .75; }
 .prov-empty { padding: 14px; text-align: center; color: var(--muted, #6b7280); font-size: 12px; }
 
 

@@ -52,17 +52,9 @@ PV.TOOL_ICON_MAP = {
   'spotify':'🎵','discord':'💬','telegram':'✈️','whatsapp':'💬'
 };
 
-PV.agents = [
-  {id:'default',name:'默认主力助手',desc:'通用、不限领域',icon:'🤖',sessions:[
-    {id:'s1',title:'项目规划讨论'},{id:'s2',title:'重构方案梳理'},{id:'s3',title:'本周排期'}
-  ]},
-  {id:'code',name:'代码重构专家',desc:'DDD、Clean Architecture',icon:'💻',sessions:[
-    {id:'s4',title:'重构 hermes-agent'}
-  ]},
-  {id:'ops',name:'运维工程师 Ops',desc:'Linux、K8s、Docker',icon:'🛠️',sessions:[
-    {id:'s5',title:'端口 3333 排查'},{id:'s6',title:'帮我下载这个文件...'}
-  ]}
-];
+/* 原型期的假助手/假会话清单已删除（2026-11-29）：
+ * 三个假助手、六个假会话没有任何代码读取，
+ * 留着只会在搜会话标题时被当成真数据误导。真实的助手与会话一律走 /api。 */
 
 // 常见 LLM Provider 预设（base_url 为 OpenAI 兼容接口；留空 models 时可用「获取模型」从接口拉取）
 PV.providerPresets = {

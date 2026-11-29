@@ -4,6 +4,9 @@
   /* 下面整块（热力图 + 提交记录）跟哪一边走：'panel'=Gitea 全量仓，'github'=GitHub 发布版。
      由上面两张版本卡点击切换，不是死数据。 */
   var source='panel';
+  /* 下载清单的展开态，按 "assets:<tag>" 记。renderReleases 会重建卡片 DOM，
+     状态放 DOM 上会丢，放这里重建后还能还原。 */
+  var releaseAssetsOpen={};
   var TYPE_LABEL={feat:'新功能',fix:'修问题',refactor:'重构',docs:'文档',test:'测试',audit:'审计',chore:'杂务',style:'样式',perf:'性能',build:'构建',ci:'流水线',revert:'回滚','其他':'其他'};
   function el(tag,text,cls){var node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
   function pad(n){return n<10?'0'+n:''+n;}
@@ -386,11 +389,23 @@
       body.append(el('strong',data.tag||'暂无发布','maintenance-release-version'));
       var meta2=el('div',undefined,'maintenance-release-meta');
       if(data.published)meta2.append(el('span',dayText(data.published)+' 发布'));
-      if(data.assets&&data.assets.length)meta2.append(el('span',data.assets.length+' 个下载'));
       if(data.prerelease)meta2.append(el('em','预发布','maintenance-release-sync is-warn'));
       body.append(meta2);
       if(data.assets&&data.assets.length){
+        /* 下载清单原来常显，5 行文件名把卡片撑高、信息噪音大。
+           改成「N 个下载」按钮控制折叠：默认收起，点开才列出文件。
+           按钮在卡片内部，卡片本身是 role=button 且点击会切内容区，
+           所以这里必须 stopPropagation，否则点下载会顺手把内容区切走。
+           展开状态按 tag 记在模块级变量里，renderReleases 重建 DOM 后不丢。 */
+        var assetsKey='assets:'+(data.tag||'');
+        var expandable=el('button',data.assets.length+' 个下载','maintenance-assets-toggle');
+        expandable.type='button';
+        var expanded=!!releaseAssetsOpen[assetsKey];
+        expandable.setAttribute('aria-expanded',String(expanded));
+        meta2.append(expandable);
+        body.append(meta2);
         var list=el('ul',undefined,'maintenance-release-assets');
+        if(!expanded)list.hidden=true;
         data.assets.slice(0,6).forEach(function(asset){
           var li=el('li');
           var link2=el('a',asset.name);
@@ -399,6 +414,19 @@
           list.append(li);
         });
         body.append(list);
+        expandable.addEventListener('click',function(ev){
+          ev.preventDefault();ev.stopPropagation();
+          releaseAssetsOpen[assetsKey]=!releaseAssetsOpen[assetsKey];
+          var open=releaseAssetsOpen[assetsKey];
+          list.hidden=!open;
+          expandable.setAttribute('aria-expanded',String(open));
+        });
+        /* 键盘 Enter/Space 在卡片上是切换内容区，聚焦在按钮上时要让按钮自己吃 */
+        expandable.addEventListener('keydown',function(ev){
+          if(ev.key==='Enter'||ev.key===' '){ev.stopPropagation();}
+        });
+      }else{
+        body.append(meta2);
       }
     }
     card.append(body);

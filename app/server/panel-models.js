@@ -11,11 +11,21 @@ function privateIPv4(address){
  const [a,b]=address.split('.').map(Number);
  return a===10||a===127||a===172&&b>=16&&b<=31||a===192&&b===168;
 }
+/* Google 的 OpenAI 兼容层（/v1beta/openai）只实现了 chat/completions 与
+   embeddings，并不提供 GET /v1beta/openai/models —— 实测该路径对任何密钥都回
+   400 "Please pass a valid API key"，面板于是显示「服务返回 HTTP 400」，
+   用户看到的就是「选 Gemini 获取不到模型」。
+   真正能列模型的是原生 /v1beta/models，鉴权走 x-goog-api-key 头。
+   所以这里把 generativelanguage.googleapis.com 的清单端点钉到原生路径上。 */
+function isGoogleNative(base){
+ try{return new URL(base).hostname==='generativelanguage.googleapis.com';}catch(_){return false;}
+}
 function modelEndpoint(base){
  const url=new URL(base);
  const literal=url.hostname.replace(/^\[|\]$/g,'');
  const localHttp=url.protocol==='http:'&&privateIPv4(literal);
  if((url.protocol!=='https:'&&!localHttp)||url.username||url.password||url.hash)throw Error('模型发现只允许 HTTPS 公网服务，或明确填写 IP 的 HTTP 内网服务');
+ if(isGoogleNative(base)){url.pathname='/v1beta/models';url.search='';return url.href;}
  let pth=url.pathname.replace(/\/+$/,'');if(!pth.endsWith('/models'))pth+='/models';url.pathname=pth;url.search='';return url.href;
 }
 function publicIPv4(address){
@@ -70,12 +80,24 @@ async function discoverModels(body,{fetcher=fetch,timeoutMs=12000,maxBytes=1024*
  const base=String(body.base_url||'').trim(),key=String(body.api_key||'').trim();
  if(!base)throw Error('请先填写服务地址');
  if(!key)throw Error('获取模型需要填写 API 密钥');
- const endpoint=modelEndpoint(base),headers={Authorization:'Bearer '+key,Accept:'application/json'};
+ const endpoint=modelEndpoint(base),googleNative=isGoogleNative(base),headers={Authorization:'Bearer '+key,Accept:'application/json'};
+ /* Google 原生清单走 x-goog-api-key，不接受 Bearer（实测 Bearer 一律被拒）。 */
+ if(googleNative){delete headers.Authorization;headers['x-goog-api-key']=key;}
  if(body.api_mode==='anthropic_messages'){delete headers.Authorization;headers['x-api-key']=key;headers['anthropic-version']='2023-06-01';}
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeoutMs);
  try{
   const response=await fetcher(endpoint,{headers,signal:controller.signal,redirect:'error'});
-  if(!response.ok)throw Error(response.status===401||response.status===403?'服务拒绝了该密钥（HTTP '+response.status+'）':'服务返回 HTTP '+response.status);
+  if(!response.ok){
+   /* 401/403 是明确的密钥问题；其余错误码把上游给的说明带出来。
+      以前一律只说「服务返回 HTTP 400」，Google 原生的
+      "API key not valid"、中转站的欠费提示全都吞掉了，
+      用户只能看到一个干巴巴的状态码，无从判断是填错还是没额度。 */
+   let why='';
+   try{const txt=await response.text();const body=txt?JSON.parse(txt):null;
+    why=String(body?.error?.message||body?.message||body?.error?.code||'').trim().slice(0,200);}catch(_){}
+   if(response.status===401||response.status===403)throw Error('服务拒绝了该密钥（HTTP '+response.status+'）'+(why?'：'+why:''));
+   throw Error('服务返回 HTTP '+response.status+(why?'：'+why:''));
+  }
   if(!response.body)throw Error('服务没有返回模型列表');
   let raw='',size=0;const reader=response.body.getReader(),decoder=new TextDecoder();
   try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>maxBytes)throw Error('模型列表超过大小限制');raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();}finally{await reader.cancel().catch(()=>{});}
@@ -83,7 +105,15 @@ async function discoverModels(body,{fetcher=fetch,timeoutMs=12000,maxBytes=1024*
   const rows=Array.isArray(data)?data:Array.isArray(data.data)?data.data:Array.isArray(data.models)?data.models:null;
   if(!rows)throw Error('响应中没有模型列表');
   const seen=new Set(),models=[];
-  for(const row of rows){const id=typeof row==='string'?row:row?.id||row?.name;if(typeof id!=='string'||!id.trim()||id.length>500||seen.has(id.trim()))continue;const value=id.trim();seen.add(value);models.push({id:value,name:typeof row==='object'&&typeof row.name==='string'&&row.name.trim()?row.name.trim().slice(0,200):value});if(models.length>=1000)break;}
+  for(const row of rows){let id=typeof row==='string'?row:row?.id||row?.name;if(typeof id!=='string'||!id.trim()||id.length>500||seen.has(id.trim()))continue;let value=id.trim();
+   /* Google 原生清单的 name 形如 "models/gemini-2.5-flash"；调用时要的是裸模型名，
+      原样塞进清单会让后续对话端点拿到 "models/models/xxx" 而 404。 */
+   if(googleNative&&value.startsWith('models/'))value=value.slice(7);
+   if(seen.has(value))continue;
+   /* 显示名同样去掉 models/ 前缀，否则清单里 id 干净、名字还带前缀，看着像两条不同的东西。 */
+   let label=typeof row==='object'&&typeof row.name==='string'&&row.name.trim()?row.name.trim().slice(0,200):value;
+   if(googleNative&&label.startsWith('models/'))label=label.slice(7);
+   seen.add(value);models.push({id:value,name:label});if(models.length>=1000)break;}
   return {ok:true,models};
  }catch(error){if(error.name==='AbortError')throw Error('获取模型超时（12 秒），请检查地址和服务状态');if(error.message==='fetch failed'||!error.message)throw Error('无法连接模型服务，请检查地址和网络');throw error;}finally{clearTimeout(timer);}
 }

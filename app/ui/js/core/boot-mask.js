@@ -320,11 +320,24 @@
     if(o) o.classList.remove('bp-swapped');
     setTimeout(function(){ if(el.parentNode) el.parentNode.removeChild(el); },240);
   }
+  /* 用户正在打字时永远不弹：蒙版会把输入区整个换掉，正在敲的字和光标一起丢。
+     判据三条任一成立就跳过 —— 输入框有焦点 / 有未发送的草稿 / 正在 IME 组合。
+     2026-11-29 加：轮询路径漏传 silent 时会走到这里，必须有这层兜底。 */
+  function userIsTyping(){
+    var ta=document.getElementById('chatInput'); if(!ta) return false;
+    if(document.activeElement===ta) return true;
+    if(ta.value && ta.value.trim()) return true;
+    if(ta.selectionStart!==ta.selectionEnd) return true;
+    return false;
+  }
   window.bootMaskBusy=function(text){
     if(showing) return;
     if(text) busyText=text;
     clearTimeout(busyTimer);
-    busyTimer=setTimeout(showBusy,180);
+    busyTimer=setTimeout(function(){
+      if(userIsTyping()) return;     /* 到点再看一眼，180ms 内开始打字也不弹 */
+      showBusy();
+    },180);
   };
   window.bootMaskBusyEnd=hideBusy;
   /* 防御：健康就绪时清掉任何历史孤儿锁（老版本可能在探测前上过锁） */

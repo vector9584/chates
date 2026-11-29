@@ -74,13 +74,23 @@ body.theme-dark .tool-btn { color: var(--text2); }
 .ui-btn[disabled],
 .tool-btn[disabled] { opacity: .4; cursor: not-allowed; }
 
-/* 选中态：只换颜色不换底色。原来 accent-bg + accent 边框一起来，
-   在 7 个灰线图标里重得像被选中的标签页。 */
+/* 选中态：点亮 = 图标上 accent 色 + 一层 accent 淡底。
+   2026-11-29 修：原来只有 color，且被下面 body.theme-dark .tool-btn（0,2,1）
+   压过，暗色下永远是 text2 灰白——工作区/多会话按钮在深色底上「亮不起来」。
+   现在统一走 accent-bg 底（亮色 #e8eafe / 暗色 #203d37 都自带对比），
+   并同带 body.theme-dark 提高权重，双主题一致。 */
 .ui-btn.is-active,
-.tool-btn.active {
-  background: transparent;
+.tool-btn.active,
+body.theme-dark .tool-btn.active,
+body.theme-dark .ui-btn.is-active {
+  background: var(--accent-bg);
   color: var(--accent);
-  border-color: transparent;
+  border-color: var(--accent);
+}
+/* 悬停/按下时别把点亮态又盖回灰底 */
+@media (hover: hover) {
+  .tool-btn.active:hover,
+  .ui-btn.is-active:hover { background: var(--accent-bg2); color: var(--accent); }
 }
 
 /* 带文字的按钮：视口够宽才显示文字，窄屏回落纯图标（尺寸不动，避免抖动）。 */

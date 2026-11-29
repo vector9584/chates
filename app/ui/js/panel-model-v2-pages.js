@@ -316,7 +316,23 @@
          这里直接把 chain[0] 报出来，省得每次会话都点进槽位翻回退链找「到底谁在读图」。 */
       var fb0 = (task.fallback_chain || [])[0];
       var live = own ? (task.model || task.provider) : (fb0 ? (fb0.model || providerName(S, fb0.provider)) : null);
-      box.append(el('span', 'sw', own ? '单独用 ' + live : (live ? '跟随主模型 · 读图实际走 ' + live : '跟随主模型')));
+      /* 2026-11-29：原卡片只报 chain[0] 的模型名，不报它属于哪家服务商。
+         而 deepseek-flash 这类名字在「DeepSeek 官方」和「ZeroAPI 官转」里同时存在，
+         用户看到「跟随主模型 · 读图实际走 deepseek-flash」会以为读图走的就是自己选的那家，
+         实际可能走的是排在前面、已经欠费的中转站 —— 2026-11-29 用户就是被这句误导的。
+         现在把服务商一起报出来，并在与主模型不同源时明确写清「不同源」。 */
+      var liveProv = fb0 ? providerName(S, fb0.provider) : '';
+      var primProv = own ? '' : providerName(S, (primary || {}).provider);
+      var sameAsPrimary = !!(liveProv && primProv && liveProv === primProv);
+      var text;
+      if (own) {
+        text = '单独用 ' + live + (task.provider && task.provider !== 'auto' ? ' · ' + providerName(S, task.provider) : '');
+      } else if (live) {
+        text = '跟随主模型 · 读图走 ' + (liveProv ? liveProv + ' / ' : '') + live + (sameAsPrimary ? '' : '（与主模型 '+ (primProv || '未设') + ' 不同源）');
+      } else {
+        text = '跟随主模型' + (primProv ? '（' + primProv + '）' : '');
+      }
+      box.append(el('span', 'sw' + (own || sameAsPrimary ? '' : ' warn-src'), text));
       box.append(el('span', 'sm', 'auxiliary.' + task.key));
       box.append(el('span', 'sx', '›'));
       slots.append(box);

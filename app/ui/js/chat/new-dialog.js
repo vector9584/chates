@@ -202,9 +202,17 @@ function createNewSession(){
     }).catch(function(){ toast('创建会话失败','error'); });
 }
 function updateHeader(){
-  var s = _sessions.find(function(x){ return x.id===currentSession; });
   var title = document.getElementById('chatTitle');
   var sub = document.getElementById('chatSubtitle');
+  /* 2026-11-29：渠道会话只读预览优先——它不在 _sessions 里，
+     不先拦一下就会被下面的 `新对话` 冲掉标题（用户报的「标题也没有变」）。 */
+  if(currentSession && _isChannelSid(currentSession)){
+    if(title) title.textContent = _channelSessionTitle || '渠道会话';
+    if(sub) sub.textContent = '渠道会话 · 只读预览';
+    renderSessionTabs();
+    return;
+  }
+  var s = _sessions.find(function(x){ return x.id===currentSession; });
   if(title) title.textContent = s ? (s.title||'未命名会话') : '新对话';
   // 副标题只写「这个会话自己」的量：条数 + 上下文占用（和自动压缩同一个口径）
   _updateHeaderMetric(s);
@@ -411,9 +419,14 @@ function _paintRailState(){
     if(row) row.classList.remove('running');
   }
 }
+/* 2026-11-29 修：railGuard() 在非对话页给 rail/overlay 写过行内 display:none，
+   行内样式优先级高于 .chat-rail-overlay.open{display:block}，所以只加 class 遮罩起不来
+   ——用户看到的就是「抽屉是张蒙版」。开关两个抽屉时把行内 display 一并接管。 */
 function openRailDrawer(){
-  var r=document.getElementById('chatRail'); if(r){ r.classList.remove('hidden'); r.classList.add('open'); }
-  var o=document.getElementById('chatRailOverlay'); if(o) o.classList.add('open');
+  var r=document.getElementById('chatRail');
+  if(r){ r.style.display=''; r.classList.remove('hidden'); r.classList.add('open'); }
+  var o=document.getElementById('chatRailOverlay');
+  if(o){ o.style.display=''; o.classList.add('open'); }
   syncRailIcons();
 }
 function closeRailDrawer(){

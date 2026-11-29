@@ -163,26 +163,107 @@
       if(delay){ _vpTimer=setTimeout(applyViewport,delay); return; }
       applyViewport();
     }
+    /* 基准高度（2026-11-29 真机取证）。iOS 键盘弹出时 innerHeight 会跟着缩
+       （实测 762→710→590），拿它当基准算 shrink，越点越不准：
+       innerH=590 时 shrink 只剩 241，再掉一点就不足 140 阈值，
+       --visible-height 不写、键盘类却已加，.app 用 100dvh 压到错的高度。
+       这正是「第 10 次之后顶得更高」的来源 —— 每点一次 innerHeight 掉一点，累积出错。
+       所以基准只取键盘收起时的值，键盘期不覆盖。 */
+    var _baseH=0;
+    /* editing 由 applyViewport 传入，不在内部重判。iOS 键盘弹出的一瞬焦点还没落到
+       输入框上，内部判 activeElement 会得到 false，基准被键盘期的小视口污染。 */
+    function baseHeight(editing){
+      var vp=window.visualViewport;
+      var vh=vp?vp.height:0;
+      if(!editing&&vh>innerHeight*0.9&&vh>_baseH)_baseH=vh;
+      /* 兜底不用 innerHeight —— iOS 键盘期它会跟着缩（实测 762→585），
+         退到它上面算出来的键盘高度只有 236，输入框抬一半，就是「还是往上走了一点」。
+         clientHeight 是布局视口高度，键盘期不会缩。 */
+      return _baseH||document.documentElement.clientHeight||innerHeight;
+    }
     function applyViewport(){
       var viewport=window.visualViewport;
       var focused=document.activeElement;
       var editing=!!(focused&&focused.matches('input,textarea,[contenteditable=true]'));
       var narrow=innerWidth<=768;
       var vh=viewport?viewport.height:0;
-      /* 可信判据：小于 240px，或比 innerHeight 小三成以上，都不是真实视口 */
-      var vhOk=vh>240&&vh>=innerHeight*0.35;
-      var shrink=vhOk?Math.max(0,innerHeight-vh):0;
+      var base=baseHeight(editing);
+      /* 可信判据：小于 240px，或比基准高度小三成以上，都不是真实视口 */
+      var vhOk=vh>240&&vh>=base*0.35;
+      var shrink=vhOk?Math.max(0,base-vh):0;
       // 输入期间底部导航一律收起（2026-11-12）：原来只认「视口缩了 140px 以上」，
       // 但部分 Android/iOS WebView 的 visualViewport 不跟着键盘缩，
       // 导航条就留在原位置和输入区抢地，敲字时一碰就弹「前往」页。
       var keyboard=narrow&&(editing||shrink>140);
       document.body.classList.toggle('mobile-keyboard-open',keyboard);
+      /* 键盘高度 = 固定基准 - 可视视口（2026-11-29 定稿，别再改回 innerHeight）。
+         用 innerHeight 会少抬：iOS 键盘弹出时布局视口也会跟着缩（762→585），
+         innerHeight - vh 只剩 236，而真实键盘是 413 —— 差的那 177px 正好是
+         「还是往上走了一点」的来源。base 只在键盘收起时取值，键盘期不会被污染。
+         只用来抬 .chat-composer 的 bottom，.app 高度一个字不动 ——
+         一动 .app 高度，文档就出现可滚空间，iOS 会把整页顶走。 */
+      if(keyboard){
+        var kbH=vhOk?Math.max(0,Math.round(base-vh)):0;
+        /* 键盘正在弹出时（focusin 后 400ms 内），实测值一定是「还没弹开」的旧视口，
+           算出来 kbH≈0 会把 focusin 时抢先写好的记忆值冲掉，白白丢掉秒抬。
+           这段时间只允许往上走，不接受比记忆值更小的结果。 */
+        if(_kbArmed&&_kbMemo>0&&kbH<_kbMemo)kbH=_kbMemo;
+        document.documentElement.style.setProperty('--kb-h',kbH+'px');
+        /* 把被 iOS 推走的页面拉回来（2026-11-29，真机 kbprobe 实测定案）。
+           iOS 聚焦后会自动滚 visualViewport 让光标露出键盘上方，但我们的输入框
+           已经用 bottom 抬到键盘上面了，光标本来就露着 —— 这一滚纯属多余。
+           更糟的是它滚完不回来：真机 100+ 帧实测 vvTop/scY 一直卡在 337，
+           而 maxScroll=0（文档根本没有可滚空间），页面自己滚不回去，
+           输入框矩形被推到 cpBottom=-58，整个跑到屏幕外 ——
+           用户看到的就是「有文字飞到顶上没法看到」。
+           只在「输入框已抬好（kbH>0）且页面确实被滚走（scY>0）」时拉回，
+           不是以前的键盘态无条件归零。 */
+        if(kbH>0&&window.scrollY>0)window.scrollTo(0,0);
+      }else{
+        document.documentElement.style.setProperty('--kb-h','0px');
+      }
       if(keyboard&&vhOk&&shrink>140)document.documentElement.style.setProperty('--visible-height',Math.round(vh)+'px');
       else document.documentElement.style.removeProperty('--visible-height');
     }
-    if(window.visualViewport)window.visualViewport.addEventListener('resize',function(){viewportChanged(0);});
-    /* 键盘弹出要 100~300ms，focusin 时还是旧视口，等 80ms 再取一次 */
-    document.addEventListener('focusin',function(){viewportChanged(80);});
+    /* 键盘态期间不去拦截 window.scroll。iOS 的自动滚动是为了露出光标，
+       拦它只会变成一次可见的拉扯（先推上去、再被拽回来）。
+       页面「弹飞」由压缩 .app 高度解决，与滚动位置无关。 */
+    if(window.visualViewport){
+      window.visualViewport.addEventListener('resize',function(){viewportChanged(0);});
+      /* iOS 键盘期的自动滚动只发 scroll 不发 resize，只挂 resize 接不到 appTop 那次跳变 */
+      window.visualViewport.addEventListener('scroll',function(){viewportChanged(0);});
+    }
+    /* 焦点落地：先把输入框抬到上次记住的键盘高度，别等 iOS 去推页面。
+       （2026-11-29 真机定案）零延迟抬升是「不顶一下再拉回」的关键 ——
+       之前只挂 visualViewport resize，那是键盘**已经弹完**才发的事件，
+       此刻 iOS 早把页面滚走了（真机实测 vvTop/scY 瞬间 337），
+       我们再 scrollTo 拉回，用户看到的就是「往上顶一下又回来」。
+       只要在 focusin 第一时刻就把 --kb-h 写上，输入框直接落在键盘上方，
+       iOS 找不到遮挡理由，压根不会滚 —— 于是没有那一下拉扯。
+       记忆值来自上一次键盘的真实高度：同一台设备键盘高度不变，
+       第二次以后必然准确；第一次没有记忆值时仍走实测那条路（会顶一下，仅首开）。 */
+    var _kbMemo=0;
+    /* 弹出窗口期：这段时间内实测值不可信，只许抬不许降 */
+    var _kbArmed=false;
+    document.addEventListener('focusin',function(){
+      var de=document.documentElement;
+      _kbArmed=true;
+      setTimeout(function(){_kbArmed=false;},400);
+      if(_kbMemo>0)de.style.setProperty('--kb-h',_kbMemo+'px');
+      /* 不能用 viewportChanged(80/200/320) 连发 —— 它内部 clearTimeout 会把前一个清掉，
+         只剩最后一个生效，反而变成 320ms 才动。这里各挂各的 timer。 */
+      applyViewport();
+      setTimeout(applyViewport,80);
+      setTimeout(applyViewport,200);
+      setTimeout(applyViewport,320);
+    });
+    /* 键盘高度一旦测准就记下来，供下次 focusin 秒抬 */
+    var _origApply=applyViewport;
+    applyViewport=function(){
+      _origApply.apply(null,arguments);
+      var kb=parseInt(document.documentElement.style.getPropertyValue('--kb-h'),10);
+      if(kb>100)_kbMemo=kb;
+    };
     document.addEventListener('focusout',function(){requestAnimationFrame(function(){viewportChanged(0);});});
     /* 底部导航自动收起（2026-11-17）
        平时收起，输入框沉到底，跟画板模式同一位置。拉到底之后继续往下拉一次，

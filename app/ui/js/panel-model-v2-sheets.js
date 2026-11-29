@@ -229,7 +229,11 @@
      ══════════════════════════════════════════════════════════════ */
   M.sheets.changePrimary = function (S) {
     var rows = modelOptions(S);
+    /* 2026-11-29：原来这里取一次 primary 就用到死。mutate 里 await load() 会把
+       S.catalog 换成新快照，但闭包里的 primary 还是旧的 —— 弹层重绘出来仍是
+       改之前的主模型，用户看到「保存完了没反应」。改成每次都从 S.catalog 现取。 */
     var primary = (S.catalog && S.catalog.primary) || {};
+    function syncPrimary() { primary = (S.catalog && S.catalog.primary) || primary; }
 
     if (!rows.length) {
       var e = M.sheet({ title: '主模型与回退', sub: 'model.provider · model.default · fallback_providers' });
@@ -272,6 +276,26 @@
         entries: entries,
         revision: (S.catalog || {}).revision
       }, { done: msg, body: '写入 config.yaml' });
+    }
+
+    /* 2026-11-29：所有写动作统一走这里。
+       原来五个按钮都是 saveRoutes(...) 不 await，紧跟一句 renderAll() ——
+       等于是拿旧快照重绘一遍，请求还没回来就已经画完了，用户看到的就是
+       「配置完了面板不更新」。现在：请求 → mutate 内部 load 刷新 S →
+       syncPrimary 重取主模型 → 再重绘。 */
+    var busy = false;
+    function applyRoutes(provider, model, entries, msg, after) {
+      if (busy) return;
+      busy = true;
+      Promise.resolve(saveRoutes(provider, model, entries, msg))
+        .then(function (out) {
+          if (out && out.ok === false) return;      // 409 业务校验，别重绘成假成功
+          syncPrimary();
+          if (after) after();
+          renderAll();
+        })
+        .catch(function () { /* mutate 已 toast，这里只需复位 */ })
+        .then(function () { busy = false; });
     }
 
     /* entries 的两种写法：已有条目带 key 就原样复用（后端按 key 拷回来）；
@@ -398,10 +422,9 @@
         var keep = chain().filter(function (f) {
           return !(f.provider === row.provider && f.model === row.model);
         });
-        saveRoutes(row.provider, row.model, chainFromList(keep),
-          '主模型已切到 ' + row.model);
         mode = 'main';
-        renderAll();
+        applyRoutes(row.provider, row.model, chainFromList(keep),
+          '主模型已切到 ' + row.model);
       }
 
       searchI.oninput = drawList;
@@ -465,26 +488,23 @@
         var up = btn('↑', 'mr-ic', function () {
           var next = fb.slice();
           var t = next[i - 1]; next[i - 1] = next[i]; next[i] = t;
-          saveRoutes(primary.provider, primary.model, chainFromList(next),
-            '第 ' + i + ' 项移到第 ' + i + ' 位');
-          renderAll();
+          applyRoutes(primary.provider, primary.model, chainFromList(next),
+            '第 ' + (i + 1) + ' 项移到第 ' + i + ' 位');
         });
         up.disabled = i === 0;
         up.title = i === 0 ? '已经在最前面' : '提前一位';
         var dn = btn('↓', 'mr-ic', function () {
           var next = fb.slice();
           var t = next[i + 1]; next[i + 1] = next[i]; next[i] = t;
-          saveRoutes(primary.provider, primary.model, chainFromList(next),
+          applyRoutes(primary.provider, primary.model, chainFromList(next),
             '第 ' + (i + 1) + ' 项移到第 ' + (i + 2) + ' 位');
-          renderAll();
         });
         dn.disabled = i === fb.length - 1;
         dn.title = i === fb.length - 1 ? '已经在最后' : '推后一位';
         var del = btn('✕', 'mr-ic danger', function () {
           var next = fb.filter(function (_, k) { return k !== i; });
-          saveRoutes(primary.provider, primary.model, chainFromList(next),
+          applyRoutes(primary.provider, primary.model, chainFromList(next),
             f.model + ' 已移出备用链');
-          renderAll();
         });
         del.title = '移出备用链';
         ops.append(up, dn, del);
@@ -561,10 +581,9 @@
                 if (has || isMain) return;
                 var next = chain().slice();
                 next.push(row);
-                saveRoutes(primary.provider, primary.model, chainFromList(next),
-                  row.model + ' 已加到第 ' + next.length + ' 位');
                 mode = 'main';
-                renderAll();
+                applyRoutes(primary.provider, primary.model, chainFromList(next),
+                  row.model + ' 已加到第 ' + next.length + ' 位');
               });
               card.append(el('span', 'bo'));
               var bx = el('span');

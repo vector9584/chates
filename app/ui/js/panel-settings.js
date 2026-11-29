@@ -5,7 +5,15 @@
   if(!['collapsed','expanded','hidden'].includes(mode))mode='collapsed';
   window.panelToolsMode=function(){return mode;};
   var select=document.getElementById('settingsToolsMode'),feedback=document.getElementById('settingsFeedback'),retry=document.getElementById('settingsRetry');
-  function apply(value){var changed=mode!==value;mode=value;select.value=value;try{localStorage.setItem('panel-tools-mode',value);var stored=PV.Store.load();stored.chat=stored.chat||{};stored.chat.tools_hidden=value==='hidden';stored.chat.tools_collapse=value==='collapsed';PV.Store.save(stored);}catch(_){}
+  /* 每个模式只说它自己那一句（主人 2026-11-29：「解释太复杂」）。
+     只写「长什么样 + 怎么展开」，不写执行记录保存这类附加说明。 */
+  var MODE_DESC={
+    collapsed:'收成一行，点一下看明细。',
+    expanded:'全部摊开，不用点。',
+    hidden:'一行都不显示。'
+  };
+  function syncDesc(value){var el=document.getElementById('settingsToolsModeDesc');if(el&&MODE_DESC[value])el.textContent=MODE_DESC[value];}
+  function apply(value){var changed=mode!==value;mode=value;select.value=value;syncDesc(value);try{localStorage.setItem('panel-tools-mode',value);var stored=PV.Store.load();stored.chat=stored.chat||{};stored.chat.tools_hidden=value==='hidden';stored.chat.tools_collapse=value==='collapsed';PV.Store.save(stored);}catch(_){}
     if(changed){if(typeof _chatHTML==='object')Object.keys(_chatHTML).forEach(function(key){delete _chatHTML[key];});document.dispatchEvent(new CustomEvent('hermes:display'));if(currentSession&&!_tabStreaming[currentSession]&&!_channelViewActive)loadSessionMessages(currentSession,false,true);}
   }
   async function request(method,body){var response=await fetch(apiUrl('/api/workspace-ui'+(method==='PUT'?'/preferences':'')),{method:method,headers:{'Content-Type':'application/json','X-Monitor-Token':monitorToken||''},body:body?JSON.stringify(body):undefined});var data=await response.json();if(!response.ok||data.error)throw Error(data.error||'设置读取失败');return data;}

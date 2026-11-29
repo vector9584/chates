@@ -1,0 +1,404 @@
+/* panel-gh-user.css —— 右上角账号按钮 / 下拉菜单 / 档案同步面板 */
+
+/* ── 头像按钮 ─────────────────────────────────────────── */
+.gh-user-btn {
+  position: relative;
+  overflow: hidden;
+}
+.gh-user-btn svg { width: 18px; height: 18px; }
+.gh-user-btn img {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+}
+.gh-user-btn.logged-in { padding: 3px; }
+
+/* ── 同步状态环 ───────────────────────────────────────────
+   挂在头像按钮上而不是同步卡片里：卡片随时可以关掉（主人 2026-11-29
+   「别点了上传之后还要在卡片一直等着」），圈还在转，说明后台没停。
+   同步中 = 橙色呼吸，完成直接摘掉；失败是一圈常驻红，鼠标放上去
+   由按钮的 title 说明具体错在哪，直到下一次发起同步才清。 */
+.gh-user-btn.syncing::after,
+.gh-user-btn.sync-fail::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.gh-user-btn.syncing::after {
+  box-shadow: inset 0 0 0 2px var(--warning);
+  animation: ghUserBreath 1.3s ease-in-out infinite;
+}
+.gh-user-btn.sync-fail::after { box-shadow: inset 0 0 0 2px var(--danger); }
+
+/* 失败提示气泡：自绘，不用 title。
+   按钮 itself 有 overflow:hidden（裁头像），气泡只能挂在 body 上。
+   失败时先自动亮 6 秒，之后悬停头像随时再看。 */
+.gh-sync-tip {
+  position: fixed;
+  z-index: 9999;
+  max-width: 320px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  background: var(--bg2, #1b1f24);
+  color: var(--text, #e8eaed);
+  border: 1px solid var(--danger);
+  font-size: 12px;
+  line-height: 1.55;
+  text-align: left;
+  white-space: normal;
+  word-break: break-word;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+.gh-sync-tip.on { opacity: 1; transform: translateY(0); }
+@keyframes ghUserBreath {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gh-user-btn.syncing::after { animation: none; opacity: 1; }
+}
+
+/* ── 下拉菜单 ─────────────────────────────────────────── */
+.gh-user-menu {
+  position: fixed;
+  z-index: 9998;
+  min-width: 232px;
+  max-width: 290px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  padding: 6px;
+  font-size: 13px;
+  color: var(--text);
+  animation: ghUserFade 0.12s ease-out;
+}
+@keyframes ghUserFade {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.gh-user-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+}
+.gh-user-head img {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex: 0 0 auto;
+}
+.gh-user-name {
+  font-weight: 600;
+  font-size: 13.5px;
+  line-height: 1.3;
+  word-break: break-all;
+}
+.gh-user-sub {
+  font-size: 11.5px;
+  color: var(--text3);
+  margin-top: 1px;
+}
+
+.gh-user-sep {
+  height: 1px;
+  margin: 5px 8px;
+  background: var(--border);
+}
+
+.gh-user-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.gh-user-item:hover { background: rgba(255, 255, 255, 0.07); }
+.gh-user-item.primary {
+  background: rgba(64, 175, 120, 0.16);
+  color: #59cf92;
+  font-weight: 600;
+  justify-content: center;
+}
+.gh-user-item.primary:hover { background: rgba(64, 175, 120, 0.24); }
+.gh-user-item.danger { color: #e0616b; }
+.gh-user-item.danger:hover { background: rgba(224, 97, 107, 0.12); }
+.gh-user-hint {
+  font-size: 11.5px;
+  color: var(--text3);
+}
+
+/* ── 富样式菜单项（问题反馈）────────────────────────────
+ * 2026-11-29 主人指「这里就写问题反馈就行了，做的好看点」。
+ * 查下来 .gh-user-item.rich / .gh-user-ic / .gh-user-txt / .gh-user-t /
+ * .gh-user-d / .gh-user-arrow 这六个类，HTML 里全用上了，CSS 里一条都没定义 ——
+ * 所以那个「富项」一直是按普通按钮渲染的：图标是个裸文字问号（字号、基线跟着
+ * 正文字体跑），副标题是 11.5px 灰字硬挤在标题下面，箭头和文字同一条基线。
+ * 这不叫没做好看，这叫 rich 类名空着没实现。
+ */
+.gh-user-item.rich {
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  justify-content: flex-start;
+}
+.gh-user-item.rich:hover { background: rgba(255, 255, 255, 0.07); }
+
+/* 图标底座：20px 方形圆角 + 语义色底，和侧栏文件夹图标同一套做法，
+   不写 26px 大圆角那种「卡片风」，跟这个紧凑下拉菜单对不上。
+   内联 SVG 必须显式给宽高，否则没有尺寸直接塌成 0×0。 */
+.gh-user-ic {
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+.gh-user-ic > svg { width: 13px; height: 13px; display: block; }
+
+/* 两行文字：标题 13px，副标题 11.5px 蓝灰。
+   副标题不许抢戏，但也不能像之前那样和标题挤成一块灰。 */
+.gh-user-txt {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.gh-user-t {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+}
+.gh-user-d {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 箭头：跟自己这行标题对齐，不要贴着两行文字的中缝。
+   平时 --text3，悬停时变 accent 并右移 2px，给一个「点得进去」的手感。 */
+.gh-user-arrow {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  font-size: 15px;
+  line-height: 1.2;
+  color: var(--text3);
+  transition: color .12s, transform .12s;
+}
+.gh-user-item.rich:hover .gh-user-arrow {
+  color: var(--accent);
+  transform: translateX(2px);
+}
+
+.gh-user-guest { padding: 10px 10px 4px; }
+.gh-user-guest-t { font-weight: 600; margin-bottom: 4px; }
+.gh-user-guest-d {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text3);
+}
+
+/* ── 同步面板 ─────────────────────────────────────────── */
+.gh-sync-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(0, 0, 0, 0.52);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.gh-sync-box {
+  width: 100%;
+  max-width: 460px;
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  color: var(--text);
+  overflow: hidden;
+}
+.gh-sync-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  font-weight: 600;
+  font-size: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.gh-sync-x {
+  border: 0;
+  background: transparent;
+  color: var(--text3);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}
+.gh-sync-x:hover { color: var(--text); }
+
+.gh-sync-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  font-size: 13px;
+}
+.gh-sync-state { margin-bottom: 10px; line-height: 1.6; }
+.gh-sync-state .dim { color: var(--text3); }
+.gh-sync-state .good { color: #59cf92; font-weight: 600; }
+.gh-sync-state .warn { color: #e0a24a; }
+
+.gh-sync-items { display: flex; flex-direction: column; gap: 2px; }
+.gh-sync-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 12.5px;
+}
+.gh-sync-row .dim { color: var(--text3); }
+
+.gh-sync-note {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 11.8px;
+  line-height: 1.65;
+  color: var(--text3);
+}
+.gh-sync-note code {
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.gh-sync-foot {
+  display: flex;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+.gh-sync-btn {
+  flex: 1;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: #3a8f66;
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.gh-sync-btn:hover:not(:disabled) { background: #439c72; }
+.gh-sync-btn:disabled { opacity: 0.6; cursor: default; }
+.gh-sync-btn.ghost {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--text);
+  font-weight: 500;
+}
+.gh-sync-btn.ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06); }
+
+/* ── 浅色主题覆盖 ────────────────────────────────────────
+ * 注意：本面板的主题类是挂在 body 上的 body.theme-light / body.theme-dark，
+ * 不写 data-theme 属性（见 js/core/theme.js 的 setTheme）。
+ * 下面所有用 rgba(255,255,255,…) 当底色的地方都是「暗色下提亮」，
+ * 到浅色主题会变成看不见的白块，必须翻转成 rgba(0,0,0,…)。
+ * 2026-11-29 补齐 —— 此前只有 3 条覆盖且选择器写错(html[data-theme])，全部未生效。
+ */
+body.theme-light .gh-user-menu,
+body.theme-light .gh-sync-box {
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+}
+
+/* 下拉项 */
+body.theme-light .gh-user-item:hover { background: rgba(0, 0, 0, 0.05); }
+/* 富项悬停同上；暗色那条写的是 rgba(255,255,255,.07)，浅色下必须翻转，
+   否则白底上白光等于没反应。 */
+body.theme-light .gh-user-item.rich:hover { background: rgba(0, 0, 0, 0.05); }
+/* 主按钮跟全站一致：浅色走 --accent(靛紫#5e64f3)，暗色是薄荷绿。
+   2026-11-29 修正 —— 上一版我按 GitHub 绿手写了 #15784f，与面板配色无关，是错的。
+   主按钮一律用 accent 系变量，和 .btn.primary 同一口径，不手写颜色。 */
+body.theme-light .gh-user-item.primary {
+  background: var(--accent-bg);
+  color: var(--accent);
+  border: 1px solid var(--accent-bg2);
+}
+body.theme-light .gh-user-item.primary:hover {
+  background: var(--accent-bg2);
+  color: var(--accent-h);
+}
+
+/* 同步面板表格行 / 说明块 / 内联代码 */
+body.theme-light .gh-sync-row { background: rgba(0, 0, 0, 0.035); }
+body.theme-light .gh-sync-note { background: rgba(0, 0, 0, 0.04); }
+body.theme-light .gh-sync-note code { background: rgba(0, 0, 0, 0.07); }
+
+/* 状态色：基础规则是暗色专用硬编码(#59cf92/#e0a24a/#e0616b)，
+   浅色下必须换成面板语义色，否则亮绿亮黄在浅底上过淡。 */
+body.theme-light .gh-sync-state .good { color: var(--success); }
+body.theme-light .gh-sync-state .warn { color: var(--warning-dark); }
+body.theme-light .gh-user-item.danger { color: var(--red); }
+/* 同步主按钮跟全站主按钮同一口径：accent 白字，不手写绿。
+   `:not(.ghost)` 是必须的 —— 下面那个「从 GitHub 取回」也带 .gh-sync-btn 类，
+   不排除的话会被这条一起染成紫底白字，两个按钮主次不分、紫底白字对比也只有
+   4.58:1，字发虚。2026-11-29 主人指着 209×38 那个按钮报的。 */
+body.theme-light .gh-sync-btn:not(.ghost) {
+  background: var(--accent);
+  color: var(--white);
+  border-color: var(--accent);
+}
+body.theme-light .gh-sync-btn:not(.ghost):hover:not(:disabled) {
+  background: var(--accent-h);
+  border-color: var(--accent-h);
+}
+/* 次要操作：白底深字 + 中灰边框，和主按钮一眼分得开 */
+body.theme-light .gh-sync-btn.ghost {
+  background: var(--card);
+  color: var(--text);
+  border-color: var(--border2);
+}
+body.theme-light .gh-sync-btn.ghost:hover:not(:disabled) {
+  background: var(--bg3);
+  color: var(--accent);
+  border-color: var(--accent);
+}

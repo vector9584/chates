@@ -6,6 +6,8 @@ import {randomUUID,createHash} from 'crypto';
 import {StateFile, SessionDrafts, atomicWrite, safeId, stateError, digest} from './panel-state.js';
 import {createSessionReasoning} from './panel-session-reasoning.js';
 import {pythonPath} from './python-runtime.js';
+import {createGhSession} from './gh-session.js';
+import {pushProfileOnly} from './github-sync.js';
 import {existingSessionWorkdir, ensureDirectory} from './panel-session-media.js';
 import {openStaticFile} from './panel-files.js';
 import {planSystem} from './panel-plans.js';
@@ -22,6 +24,8 @@ const PYTHON=pythonPath();
 const SERVER_ROOT=process.env.PANEL_SERVER_ROOT||APP;
 const FILE=join(DATA,'panel-workspace.json');
 const ROOT=join(VAR,'panel-state');
+// 保存身份后触发同步要用它读登录态；和 custom_routes 共用同一份实现。
+const ghSessionForSync=createGhSession(DATA);
 const overlay=new StateFile(join(ROOT,'workspace.json'),()=>({version:2}),{validate:d=>d&&d.version===2});
 const drafts=new SessionDrafts(ROOT);
 const sessionReasoning=createSessionReasoning(ROOT);
@@ -223,8 +227,54 @@ function expert(e){if(e===null)return null;if(!e||!clean(e.name,80)||!clean(e.pr
 async function ttsApi(path,body,signal){const r=await fetch('http://127.0.0.1:8902'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Auth-User':'hermes-agent'},body:body?JSON.stringify(body):undefined,signal:signal?AbortSignal.any([signal,AbortSignal.timeout(60000)]):AbortSignal.timeout(60000)});if(!r.ok)throw Error('语音工作台暂不可用 ('+r.status+')');const d=await r.json();if(d.ok===false)throw Error(d.error||'语音设置失败');return d;}
 const voiceSettings=createVoiceSettings({api:ttsApi,read:()=>readWorkspace().voice,save:voice=>{const state=readWorkspace();state.voice={...state.voice,...voice};save(state);},ledger:new StateFile(join(ROOT,'voice-save.json'),()=>({status:'none'}))});
 const speech=createSpeechService({data:DATA,voice:()=>readWorkspace().voice,windowsCurrent:async signal=>(await ttsApi('/voice/current',undefined,signal)).current});
-export async function handleWorkspace(req,checkToken,routePath){
- const u=new URL(req.url),p=routePath||u.pathname;if(!p.startsWith('/api/workspace-ui'))return null;
+/* ── 保存身份后后台补同步（2026-11-29）──────────────────────────────
+ *
+ * 触发点：/api/workspace-ui/preferences 里 identity 字段真的变了。
+ * 约束：
+ *  1. 不能阻塞保存响应 —— GitHub 慢的时候一次 push 几百毫秒到几秒。
+ *  2. 不能打成风暴 —— 用户调滑块会连点，2 秒内的多次保存合并成一次。
+ *  3. 没登录就静默跳过 —— 没 GitHub 账号的人不该被这个功能打扰。
+ *  4. 失败不回滚本地 —— 本地已保存是既成事实，下次保存或手动同步会补。
+ *
+ * 只推 profile 相关分片（pushProfileOnly），不动知识库那 22 片，
+ * 所以这里通常只花 1~2 秒。
+ */
+const _profileSync = { timer: null, running: false, again: false, last: null };
+
+function kickProfileSync(req) {
+  if (_profileSync.running) { _profileSync.again = true; return; }
+  clearTimeout(_profileSync.timer);
+  _profileSync.timer = setTimeout(() => { runProfileSync(req).catch(() => {}); }, 2000);
+  _profileSync.timer.unref?.();
+}
+
+async function runProfileSync(req) {
+  if (_profileSync.running) { _profileSync.again = true; return; }
+  _profileSync.running = true;
+  try {
+    const sess = ghSessionForSync.read(req);
+    if (!sess || !sess.token) { _profileSync.last = { at: Date.now(), ok: false, skipped: '未登录' }; return; }
+    if (!String(sess.scope || '').split(/[,\s]+/).includes('gist')) {
+      _profileSync.last = { at: Date.now(), ok: false, skipped: '缺 gist 权限' };
+      return;
+    }
+    const r = await pushProfileOnly(sess.token, {
+      dataDir: DATA, fs: { existsSync, readFileSync, statSync, mkdirSync, writeFileSync },
+      path: { join }, login: sess.login, stateDir: ROOT,
+    });
+    _profileSync.last = { at: Date.now(), ok: !!r.ok, error: r.ok ? '' : (r.error || ''), reused: r.reused, rewritten: r.rewritten };
+  } catch (e) {
+    _profileSync.last = { at: Date.now(), ok: false, error: e?.message || String(e) };
+  } finally {
+    _profileSync.running = false;
+    if (_profileSync.again) { _profileSync.again = false; kickProfileSync(req); }
+  }
+}
+
+/** 供 /api/sync/status 读：上次自动同步的结果 */
+export function lastProfileSync() { return _profileSync.last; }
+
+export async function handleWorkspace(req,checkToken,routePath){ const u=new URL(req.url),p=routePath||u.pathname;if(!p.startsWith('/api/workspace-ui'))return null;
  const method=req.method;
  // Workspace metadata and prompt content are private even when read-only.
  // Content-addressed avatar files are the sole public exception because they
@@ -461,9 +511,20 @@ export async function handleWorkspace(req,checkToken,routePath){
   const b=await req.json(),d=readWorkspace();if(!validSession(b.id))return json({error:'会话不存在'},404);const meta={...(d.sessions[b.id]||{})};let _oldRel=null;if('folder_id'in b){const id=clean(b.folder_id,80);if(id&&!d.folders.some(f=>f.id===id))throw Error('文件夹不存在');if((meta.folder_id||'')!==id)_oldRel=relative(DATA,existingSessionWorkdir(DATA,b.id,sessionGroupDir(b.id).rel));meta.folder_id=id;}if('expert'in b)meta.expert=expert(b.expert);if('expert_id'in b)meta.expert=b.expert_id?expert(getExpert(b.expert_id)):null;if('personality'in b){if(!PERSONALITIES.some(p=>p.id===b.personality))throw stateError('请选择有效的表达风格');meta.personality=b.personality;}if('type'in b){if(!SESSION_TYPES.includes(b.type))throw stateError('请选择有效的会话类型');meta.type=b.type;}if(('expert_id'in b)||('expert'in b))delete meta.plan;if(b.clear_plan===true)delete meta.plan;d.sessions[b.id]=meta;save(d);const _dir=moveSessionDir(b.id,_oldRel);return json({ok:true,meta,dir:_dir});
  }
  if(p==='/api/workspace-ui/preferences'&&method==='PUT'){
- const b=await req.json(),d=readWorkspace();if(b.identity)for(const k of ['user_name','assistant_name','user_avatar','assistant_avatar'])if(k in b.identity)d.identity[k]=(k.endsWith('avatar')?avatar(b.identity[k]):clean(b.identity[k],60))||defaults().identity[k];if(b.identity&&'avatar_shape'in b.identity){if(!['rounded','circle'].includes(b.identity.avatar_shape))throw stateError('请选择圆角方形或圆形头像');d.identity.avatar_shape=b.identity.avatar_shape;}
+ const b=await req.json(),d=readWorkspace();const _prevIdentity={...(d.identity||{})};
+ if(b.identity)for(const k of ['user_name','assistant_name','user_avatar','assistant_avatar'])if(k in b.identity)d.identity[k]=(k.endsWith('avatar')?avatar(b.identity[k]):clean(b.identity[k],60))||defaults().identity[k];if(b.identity&&'avatar_shape'in b.identity){if(!['rounded','circle'].includes(b.identity.avatar_shape))throw stateError('请选择圆角方形或圆形头像');d.identity.avatar_shape=b.identity.avatar_shape;}
   if(b.display){if(!['collapsed','expanded','hidden'].includes(b.display.tools_mode))throw stateError('请选择有效的工具记录显示方式');d.display={...(d.display||{}),tools_mode:b.display.tools_mode};}
-  if(b.voice)throw stateError('请刷新面板后通过声音设置保存',409);if(Array.isArray(b.favorites))d.favorites=b.favorites.filter(x=>typeof x==='string').slice(0,400);save(d);return json({ok:true,state:d});
+  if(b.voice)throw stateError('请刷新面板后通过声音设置保存',409);if(Array.isArray(b.favorites))d.favorites=b.favorites.filter(x=>typeof x==='string').slice(0,400);save(d);
+  /* 身份改了就在后台补一次同步（2026-11-29）。
+   * 为什么异步：GitHub 慢的时候一次 push 要几百毫秒到几秒，不能让它拖住
+   * 保存响应——用户点「保存」就该立刻看到保存成功。失败了也不回滚本地，
+   * 下次保存或手动同步会再补，并把错误留在 sync/status 里给前端显示。 */
+  if(b.identity){
+   const _changed=['user_name','assistant_name','user_avatar','assistant_avatar','avatar_shape']
+     .filter(k=>k in (b.identity||{}) && String(d.identity[k]??'')!==String(_prevIdentity[k]??''));
+   if(_changed.length) kickProfileSync(req);
+  }
+  return json({ok:true,state:d});
  }
  if(p==='/api/workspace-ui/search'&&method==='GET'){
   /* 查询缓存（2026-11-11，第 36 项）：每敲一个字都 spawn 一个 python 去扫盘，

@@ -1,0 +1,1316 @@
+/* ─────────────────────────────────────────────────────────────
+   专家讨论 · 侧栏骨架（2026-11-29）
+   参照 档案-知识库 (#page-kb) 的 .arc-shell / .arc-rail 规范：
+     · 桌面 grid 292px + minmax(0,1fr)，栏内 --bg1 底色 + 右侧 1px 分割线
+     · 顶部搜索框 30px、字号 12px、圆角 var(--radius-sm)
+     · 分组头/条目同高 34px、圆角 7px、左右 8px 外边距、13px 字
+     · 嵌套层用 1px dashed 左侧导线，每级 18px
+     · 选中态 accent-bg + 左侧 inset 2px 强调色
+     · 移动端 ≤768 变抽屉：宽 280、全高、z 200，遮罩 199 / rgba(0,0,0,.35)
+   只作用于 #page-rooms .is-discussion，不影响别处。
+   ───────────────────────────────────────────────────────────── */
+
+#page-rooms .page-body.is-discussion {
+  flex: 1 1 auto; min-height: 0; display: flex;
+}
+
+#page-rooms .discussion-layout {
+  flex: 1 1 auto; min-height: 0; min-width: 0; width: 100%;
+  display: grid; grid-template-columns: 292px minmax(0, 1fr);
+  gap: 0;
+}
+
+/* ── 侧栏 ── */
+#page-rooms .discussion-side {
+  display: flex; flex-direction: column; min-height: 0; min-width: 0;
+  border-right: 1px solid var(--border); background: var(--bg1);
+  overflow: hidden; position: relative;
+}
+
+/* 2026-11-29：搜索框与筛选条竖排——原来横排把搜索框压到 108 宽 */
+#page-rooms .discussion-rail-head {
+  flex: 0 0 auto;
+  /* 2026-11-29 第十二次：加关闭按钮后要两栏排布 ——
+     搜索框占满、关闭按钮贴右，chips 掉到第二行。
+     原来 column + 两个子元素会把关闭按钮挤成独立第三行。 */
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 12px 14px 4px;
+}
+
+/* 搜索框和 chips 各占满一行，关闭按钮插在搜索那一行右端。
+   .discussion-filter 原本是 flex:1 1 auto（会吃满整行），关闭按钮被挤到
+   第二行（实测 x14、y50，在搜索框下面）。
+   必须带 #page-rooms 提高权重 —— 光写 .discussion-rail-head > .discussion-filter
+   会被 #page-rooms .discussion-filter 压回去（flec-basis 还是 auto）。
+   已验证：只加显式 flex-basis:0 不够，权重不够等于没写。 */
+#page-rooms .discussion-rail-head > .discussion-filter { flex: 1 1 0; min-width: 0; }
+#page-rooms .discussion-rail-head > .discussion-rail-close { flex: 0 0 30px; }
+#page-rooms .discussion-rail-head > .discussion-chips { flex: 1 0 100%; }
+
+/* 关闭按钮：只在抽屉态（移动端展开列表）出现，桌面端侧栏常驻不需要关 */
+.discussion-rail-close {
+  display: none;
+  flex: 0 0 auto;
+  width: 30px; height: 30px;
+  align-items: center; justify-content: center;
+  padding: 0;
+  color: var(--muted, #6b7480);
+  background: var(--card, #fff);
+  border: 1px solid var(--line, #e3e6ea);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.discussion-rail-close:hover { color: var(--text, #2b3441); background: #f1f2f4; }
+.discussion-rail-close:focus-visible { outline: 2px solid var(--accent, #6064ea); outline-offset: 1px; }
+.discussion-rail-close svg { display: block; }
+
+/* 移动抽屉打开时才给关闭按钮让位（断点与侧栏抽屉保持一致：768） */
+@media (max-width: 768px) {
+  .discussion-layout.rail-open .discussion-rail-close { display: inline-flex; }
+}
+#page-rooms .discussion-filter { flex: 1 1 auto; min-width: 0; padding: 0; }
+#page-rooms .discussion-search {
+  flex: 1 1 auto; min-width: 0; width: 100%; height: 30px; padding: 0 10px;
+  font: inherit; font-size: 12px; color: var(--text);
+  background: var(--bg3); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); box-sizing: border-box;
+}
+#page-rooms .discussion-search:focus { outline: none; border-color: var(--accent); }
+#page-rooms .discussion-search::-webkit-search-cancel-button { cursor: pointer; }
+
+#page-rooms .discussion-rail-scroll {
+  flex: 1 1 auto; display: flex; flex-direction: column;
+  overflow-y: auto; overflow-x: hidden; min-height: 0; padding-bottom: 12px;
+  scrollbar-width: thin; scrollbar-color: var(--border) transparent;
+  scrollbar-gutter: stable;
+}
+#page-rooms .discussion-rail-scroll::-webkit-scrollbar { width: 6px; }
+#page-rooms .discussion-rail-scroll::-webkit-scrollbar-track { background: transparent; }
+#page-rooms .discussion-rail-scroll::-webkit-scrollbar-thumb {
+  background: var(--border); border-radius: 3px;
+}
+#page-rooms .discussion-rail-scroll::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+
+#page-rooms .discussion-tree { display: flex; flex-direction: column; padding: 2px 0 8px; }
+#page-rooms .discussion-group { margin-bottom: 2px; }
+
+#page-rooms .discussion-group-head,
+#page-rooms .discussion-item {
+  display: flex; align-items: center; gap: 7px; width: calc(100% - 16px);
+  margin: 0 8px; font: inherit; text-align: left; background: transparent;
+  border: 1px solid transparent; border-radius: 7px; cursor: pointer; overflow: hidden;
+  box-sizing: border-box; color: var(--text); -webkit-tap-highlight-color: transparent;
+}
+#page-rooms .discussion-group-head {
+  height: 34px; padding: 0 8px; font-size: 13px; font-weight: 600;
+}
+#page-rooms .discussion-group-head:hover { background: var(--bg3); }
+#page-rooms .discussion-group-name {
+  flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#page-rooms .discussion-group-n {
+  flex: 0 0 auto; font-size: 11px; font-weight: 400; color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+#page-rooms .discussion-caret {
+  flex: 0 0 auto; width: 12px; display: inline-flex;
+  align-items: center; justify-content: center; color: var(--muted);
+  transition: transform .16s ease;
+}
+#page-rooms .discussion-caret.is-open { transform: rotate(90deg); }
+#page-rooms .discussion-caret svg { display: block; }
+
+#page-rooms .discussion-kids {
+  margin-left: 18px; padding-left: 8px; border-left: 1px dashed var(--border);
+}
+#page-rooms .discussion-kids > .discussion-item { width: 100%; margin: 0; }
+#page-rooms .discussion-kids[hidden] { display: none; }
+
+/* 条目：一行标题 + 一行元信息，总高 34px（两行紧贴，不再撑到 77px） */
+#page-rooms .discussion-item { height: 34px; padding: 0 8px; font-size: 13px; font-weight: 400; color: var(--text2); }
+#page-rooms .discussion-item:hover { background: var(--bg3); color: var(--text); }
+#page-rooms .discussion-item.on {
+  background: var(--accent-bg); color: var(--accent); font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+#page-rooms .discussion-ti {
+  flex: 0 0 auto; width: 16px; height: 16px; display: inline-flex;
+  align-items: center; justify-content: center;
+  color: var(--muted); background: var(--bg3); border-radius: 5px;
+}
+#page-rooms .discussion-item.on .discussion-ti { color: var(--accent); background: var(--accent-bg); }
+#page-rooms .discussion-ti svg { display: block; }
+#page-rooms .discussion-item-body {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 6px;
+  overflow: hidden;
+}
+#page-rooms .discussion-item-title {
+  flex: 0 1 auto; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+#page-rooms .discussion-item-meta {
+  flex: 0 0 auto; font-size: 11px; font-weight: 400; color: var(--text3);
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+#page-rooms .discussion-empty {
+  margin: 8px 16px; font-size: 12px; line-height: 1.7; color: var(--text3);
+}
+
+/* ── 底部：计数 + 状态切换 ── */
+#page-rooms .discussion-rail-foot {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 10px 14px; font-size: 11px; color: var(--muted);
+  border-top: 1px solid var(--border); font-variant-numeric: tabular-nums;
+}
+#page-rooms .discussion-scope-btn {
+  position: relative; display: inline-flex; padding: 0;
+  background: transparent; border: 0; cursor: pointer;
+}
+#page-rooms .discussion-scope-btn select {
+  height: 26px; min-height: 26px; padding: 0 22px 0 8px;
+  font: inherit; font-size: 11px; color: var(--muted);
+  background: var(--card); border: 1px solid var(--border); border-radius: 6px;
+  appearance: none; -webkit-appearance: none; cursor: pointer;
+}
+#page-rooms .discussion-scope-btn::after {
+  content: ''; position: absolute; right: 8px; top: 50%; width: 6px; height: 6px;
+  border-right: 1.4px solid var(--muted); border-bottom: 1.4px solid var(--muted);
+  transform: translateY(-70%) rotate(45deg); pointer-events: none;
+}
+#page-rooms .discussion-scope-btn select:focus { outline: none; border-color: var(--accent); }
+
+/* ── 正文：侧栏占了 292，正文自己带内边距 ── */
+#page-rooms .discussion-main {
+  flex: 1 1 auto; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column; padding: 20px 28px 0;
+  overflow: hidden;
+}
+/* 移动抽屉按钮：桌面不显示 */
+#page-rooms .discussion-rail-toggle { display: none; }
+
+/* ── 移动端：抽屉（照 #page-kb ≤768 的 .arc-rail 做法）── */
+@media (max-width: 768px) {
+  #page-rooms .discussion-layout { grid-template-columns: minmax(0, 1fr); }
+
+  #page-rooms .discussion-side {
+    position: fixed; top: 0; bottom: auto; left: 0;
+    height: 100vh; height: 100dvh; z-index: 200; width: 280px;
+    background: var(--card); border-right: 1px solid var(--border2);
+    transform: translateX(-100%); box-shadow: none;
+    transition: transform .2s ease;
+  }
+  #page-rooms .discussion-layout.rail-open .discussion-side {
+    transform: translateX(0); box-shadow: 4px 0 24px rgba(0, 0, 0, .15);
+  }
+
+  /* 手指要点得中：行高 40 */
+  #page-rooms .discussion-group-head { height: 40px; }
+  #page-rooms .discussion-item { height: 40px; }
+  #page-rooms .discussion-item-body { min-height: 0; }
+  #page-rooms .discussion-group-name,
+  #page-rooms .discussion-item-title { line-height: 1.25; }
+
+  #page-rooms .discussion-rail-toggle { display: inline-flex; align-items: center; }
+
+}
+
+/* 横屏矮屏：抽屉照旧，正文压缩 */
+@media (max-height: 500px) {
+  #page-rooms .discussion-main { padding: 8px 14px 0; }
+}
+
+
+/* ===== 2026-11-29 二版：正文头部照 #page-kb 的 .arc-doc-head ===== */
+
+/* main 改成不带内边距的纵向容器，各段自己留白，头部才能贴边通栏 */
+#page-rooms .discussion-main {
+  padding: 0;
+  display: flex; flex-direction: column;
+  min-width: 0; min-height: 0; flex: 1 1 auto; overflow: hidden;
+}
+
+#page-rooms .discussion-head {
+  flex: 0 0 auto;
+  display: flex; align-items: flex-start; gap: 12px;
+  padding: 16px 30px 13px;
+  background: var(--bg1);
+  border-bottom: 1px solid var(--border);
+}
+
+#page-rooms .discussion-dh-icon {
+  flex: 0 0 auto;
+  width: 36px; height: 36px; margin-top: 2px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: var(--radius-md);
+  background: var(--accent-bg); color: var(--accent);
+}
+
+#page-rooms .discussion-dh-main {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; flex-direction: column; gap: 2px;
+}
+
+#page-rooms .discussion-dh-path {
+  font-size: 11px; color: var(--text3);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+#page-rooms .discussion-dh-title {
+  font-size: 19px; font-weight: 700; line-height: 1.3;
+  margin: 0; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+#page-rooms .discussion-dh-meta {
+  font-size: 11px; color: var(--text2);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+#page-rooms .discussion-dh-meta .discussion-members {
+  display: inline; font-size: 11px; margin: 0; color: var(--text2);
+}
+
+#page-rooms .discussion-actions {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 4px; padding-top: 3px;
+}
+
+#page-rooms .discussion-actions .btn {
+  height: 32px; min-height: 32px; padding: 0 10px;
+  font-size: 13px; white-space: nowrap;
+}
+
+/* ===== 正文顶部常驻条：参与专家 / 轮次 / 附件 ===== */
+
+#page-rooms .discussion-topbar {
+  flex: 0 0 auto;
+  display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
+  padding: 9px 30px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg0);
+  overflow: hidden;
+}
+
+#page-rooms .discussion-topbar-label {
+  font-size: 11px; color: var(--text3); flex: 0 0 auto;
+}
+
+#page-rooms .discussion-topbar .discussion-choices {
+  display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+  max-height: none; margin: 0; flex: 1 1 0; min-width: 0;
+  overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: thin; padding-bottom: 2px;
+}
+
+#page-rooms .discussion-topbar .discussion-choices label {
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 26px; min-height: 26px; padding: 0 10px; font-size: 12px; white-space: nowrap;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: var(--bg1); cursor: pointer;
+}
+
+#page-rooms .discussion-topbar .discussion-choices label:has(input:checked) {
+  background: var(--accent-bg); border-color: transparent; color: var(--accent);
+}
+
+#page-rooms .discussion-topbar > label,
+#page-rooms .discussion-topbar > .btn {
+  flex: 0 0 auto;
+}
+
+#page-rooms .discussion-topbar > label {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12px; color: var(--text2); white-space: nowrap;
+}
+
+/* ===== 筛选条 ===== */
+
+#page-rooms .discussion-chips {
+  display: flex; gap: 4px; flex-wrap: nowrap;
+  padding: 0; margin: 0 -2px;
+  overflow-x: auto; scrollbar-width: none;
+}
+
+#page-rooms .discussion-chip {
+  flex: 0 0 auto;
+  height: 22px; padding: 0 7px; font-size: 11px;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: transparent; color: var(--text2); cursor: pointer;
+  transition: background .12s ease, color .12s ease, border-color .12s ease;
+}
+
+#page-rooms .discussion-chip:hover { background: var(--bg3); color: var(--text); }
+
+#page-rooms .discussion-chip.on {
+  background: var(--accent-bg); border-color: transparent;
+  color: var(--accent); font-weight: 500;
+}
+
+/* ===== 消息区：正文留白 + 真气泡 ===== */
+
+#page-rooms .discussion-history {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  padding: 16px 30px 12px;
+}
+
+#page-rooms .discussion-messages {
+  display: flex; flex-direction: column;
+  /* 2026-11-29 第十次：6px 收到太紧，主人说「气泡之间太紧了」。
+     实测气泡到气泡 26px（meta 14 + 行距 2 + gap 6 + 4）。
+     真实间距靠 gap 控制，调到 22px → 气泡到气泡约 42px，
+     和「对话」面板的呼吸感一致；行距保持 2px 不放大。 */
+  gap: 22px;
+}
+
+#page-rooms .discussion-message {
+  display: flex; flex-direction: column; align-items: flex-start;
+  gap: 4px; max-width: 78%;
+}
+
+/* 对话面板的配色 token 在 #page-rooms 作用域复制一份（同名同值，深浅主题各一套）。
+   注意：这一段不能删 —— 删了 var(--hp-fill-me) 全空，SVG path 的 fill 会落到默认
+   值 rgb(0,0,0)，气泡直接变成黑色方块（2026-11-29 踩过一次）。 */
+#page-rooms {
+  --hp-fill-them: #f4f5f7; --hp-fill-me: #6064ea;
+  --hp-ink-them: #3c404a;  --hp-ink-me: #fff;
+  --hp-base-them: #dfe2ea; --hp-base-me: rgba(255, 255, 255, .52);
+  --hp-breath-them: #6064ea; --hp-breath-me: #a8f5dd;
+  --hp-breath-soft-them: rgba(96, 100, 234, .30);
+  --hp-breath-soft-me: rgba(168, 245, 221, .40);
+  --hp-glow-peak: .46; --hp-glow-width: 6px; --hp-glow-blur: 3;
+  --hp-shadow: drop-shadow(0 2px 6px rgba(40, 40, 90, .15));
+  --hp-c1: #488cfb; --hp-c2: #29dbbc; --hp-c3: #ddf505; --hp-c4: #ff9f0e;
+  --hp-c5: #e440bb; --hp-c6: #655adc; --hp-c7: #488cfb;
+}
+body.theme-dark #page-rooms {
+  --hp-fill-them: #181f27; --hp-fill-me: #8dd8c1;
+  --hp-ink-them: #e6e9ef;  --hp-ink-me: #173a2c;
+  --hp-base-them: #394454; --hp-base-me: rgba(23, 58, 44, .40);
+  --hp-breath-them: #9dd6c3; --hp-breath-me: #4b32a8;
+  --hp-breath-soft-them: rgba(157, 214, 195, .34);
+  --hp-breath-soft-me: rgba(75, 50, 168, .34);
+  --hp-glow-peak: .48; --hp-glow-width: 6px; --hp-glow-blur: 3.5;
+}
+
+/* ===== 2026-11-29 最终版 3：气泡结构搬「对话」面板的 grid 三行 =====
+
+   主人第三次指出：「底部有方的，上面又是圆角」「角色名称、时间放在对应的气泡下面」
+   「复制按钮还是在气泡最下面」「我的角色名称怎么还写的『我』」。
+
+   前两次我只抄了颜色和圆角，结构没动 —— 讨论页一直是 head(头像+名字+时间+复制)
+   在气泡【上方】、气泡在下面。对话页完全不是这样，它是 grid：
+
+     .msg{display:grid; grid-template-columns:minmax(0,1fr) 40px; grid-template-rows:auto auto auto}
+       .msg-avatar  grid-row:1/span 3      占满三行，垂直居中在左侧/右侧
+       .msg-bubble  grid-row:1  justify-self:end(用户)/start(助手)
+       .msg-meta    grid-row:2              名字 + 时间，在气泡【下方】
+       .msg-actions grid-row:3              复制等按钮，在 meta 下面
+
+   所以这里直接改成同一套 grid，DOM 顺序也换成 头像 → 气泡 → meta → actions。
+   圆角由 SVG path 画，CSS 不再写 border-radius（写了会叠出双层弧）。
+   ============================================================ */
+
+#page-rooms .discussion-message {
+  display: grid;
+  width: 100%;
+  /* 默认是专家/助手：头像在左，气泡在右列靠左 */
+  grid-template-columns: 32px minmax(0, 1fr);
+  /* 2026-11-29 第九次：显式声明 4 行。
+     子元素是「头像(跨4行) + 气泡 + meta + actions」，
+     原来只写 auto auto auto 三行，第 4 个子元素进了隐式行，
+     隐式行不参与 row-gap 计算但会被算进容器高度 ——
+     实测容器底比最后子元素底多 18px，视觉上就是莫名的空白。
+     现在：行1 气泡、行2 meta、行3 actions；第 4 行留给 details/附件，
+     没有内容时高度为 0。 */
+  grid-template-rows: auto auto auto auto;
+  column-gap: 8px;
+  row-gap: 2px;
+  align-items: start;
+  max-width: 100%;
+  /* 消息之间不需要分割线/边框，靠留白分就够了 */
+  border: 0;
+}
+/* 用户消息：气泡在左列(1fr)靠右，头像在右列 32px —— 与对话页 .msg.user 一致 */
+#page-rooms .discussion-message.user { grid-template-columns: minmax(0, 1fr) 32px; }
+
+/* 头像：占满三行，垂直居中（跟对话页 .msg-avatar 一样） */
+#page-rooms .discussion-message > .pw-avatar {
+  grid-row: 1 / span 4;
+  grid-column: 1;
+  /* 2026-11-29 第四次：对话页面是 align-items:start，头像落在第一行顶部
+     （左上角/右上角）。写 center 会把头像拉到气泡垂直中线。 */
+  align-self: start;
+  justify-self: center;
+  width: 28px; height: 28px;
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--bg1);
+  font-size: 15px;
+}
+#page-rooms .discussion-message.user > .pw-avatar { grid-column: 2; }
+#page-rooms .discussion-message > .pw-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+/* 气泡：row1，用户靠右 / 专家靠左，宽度只跟内容走 */
+#page-rooms .discussion-message > .discussion-bubble {
+  grid-row: 1;
+  grid-column: 2;
+  justify-self: start;
+  align-self: start;
+  position: relative;
+  display: block;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  min-width: 0;
+  padding: 12px 14px;
+  border: 0;
+  /* 2026-11-29 第四次：圆角必须是 CSS 画的，跟对话页 .msg-bubble 的 18px 一致。
+     上一版写 0 想「全交给 SVG」，结果直角背景矩形 + z-index:-1 的 SVG 圆角
+     两个形状叠着，视觉上就是「底部方、上面圆」。SVG 只负责描边和光晕。 */
+  border-radius: 18px;
+  background: var(--hp-fill-them);
+  color: var(--hp-ink-them);
+  font-size: 14px;
+  line-height: 1.62;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  isolation: isolate;
+}
+#page-rooms .discussion-message.user > .discussion-bubble {
+  justify-self: end;
+  background: var(--hp-fill-me);
+  color: var(--hp-ink-me);
+}
+/* 用户消息整组覆盖：气泡左列靠右、头像右列、meta/actions 靠右 */
+#page-rooms .discussion-message.user > .discussion-bubble { grid-column: 1; justify-self: end; }
+#page-rooms .discussion-message.user > .discussion-meta   { grid-column: 1; justify-self: end; }
+#page-rooms .discussion-message.user > .discussion-actions{ grid-column: 1; justify-self: end; }
+#page-rooms .discussion-message.user > details            { grid-column: 1; }
+
+
+/* meta：row2，名字 · 时间，在气泡下方 */
+#page-rooms .discussion-message > .discussion-meta {
+  grid-row: 2;
+  grid-column: 2;
+  justify-self: start;
+  display: flex; align-items: center; gap: 6px;
+  font-size: 11px; line-height: 1.3;
+  color: var(--text2);
+  padding: 0 2px;
+  white-space: nowrap;
+}
+#page-rooms .discussion-message.user > .discussion-meta { justify-self: end; }
+#page-rooms .discussion-meta strong { font-weight: 600; font-size: 11px; color: var(--text1); }
+#page-rooms .discussion-meta time { font-variant-numeric: tabular-nums; }
+#page-rooms .discussion-dot {
+  width: 3px; height: 3px; border-radius: 50%;
+  background: currentColor; opacity: .45; flex: 0 0 auto;
+}
+
+/* actions：row3，复制按钮在 meta 下面，不再挤在气泡顶上 */
+#page-rooms .discussion-message > .discussion-actions {
+  grid-row: 3;
+  grid-column: 2;
+  justify-self: start;
+  display: flex; gap: 6px;
+  opacity: .55;
+  transition: opacity .15s;
+}
+#page-rooms .discussion-message.user > .discussion-actions { justify-self: end; }
+#page-rooms .discussion-message:hover > .discussion-actions { opacity: 1; }
+#page-rooms .discussion-actions .btn {
+  height: 22px; padding: 0 8px;
+  font-size: 11px; line-height: 22px;
+  border-radius: 6px;
+  background: transparent; border: 1px solid var(--border);
+  color: var(--text2); cursor: pointer;
+}
+#page-rooms .discussion-actions .btn:hover { background: var(--bg1); color: var(--text1); }
+
+/* 气泡正文内部节奏 */
+#page-rooms .discussion-bubble .md-text > :first-child { margin-top: 0; }
+#page-rooms .discussion-bubble .md-text > :last-child { margin-bottom: 0; }
+#page-rooms .discussion-bubble .md-text p { margin: 0 0 .55em; }
+#page-rooms .discussion-bubble .md-text p:last-child { margin-bottom: 0; }
+#page-rooms .discussion-bubble pre {
+  background: var(--bg0); border: 1px solid var(--border);
+  border-radius: 10px; padding: 10px 12px; overflow: auto; margin: 8px 0;
+  font-size: 12.5px;
+}
+#page-rooms .discussion-bubble code {
+  font-size: 12.5px; background: rgba(0, 0, 0, .06); padding: 2px 5px; border-radius: 4px;
+}
+#page-rooms .discussion-message.user .discussion-bubble code { background: rgba(0, 0, 0, .10); }
+#page-rooms .discussion-bubble img { max-width: 100%; border-radius: 8px; display: block; margin: 8px 0; }
+#page-rooms .discussion-bubble .md-text ul,
+#page-rooms .discussion-bubble .md-text ol { margin: .4em 0 .6em; padding-left: 1.3em; }
+
+/* 轮廓层（SVG 画的气泡边框），定位与对话页一致 */
+#page-rooms .discussion-bubble > svg.hp-frame {
+  position: absolute; left: -16px; top: 0;
+  width: calc(100% + 32px); height: 100%;
+  z-index: -1; overflow: visible; pointer-events: none;
+}
+#page-rooms .discussion-bubble .hp-shape { fill: var(--hp-fill); stroke: none; filter: var(--hp-shadow); }
+#page-rooms .discussion-bubble .hp-line  { fill: none; stroke: var(--hp-base); stroke-width: 1.5px; }
+#page-rooms .discussion-bubble .hp-halo  { fill: none; stroke: var(--hp-breath); stroke-width: 2px; opacity: 0; }
+#page-rooms .discussion-message.assistant .discussion-bubble {
+  --hp-fill: var(--hp-fill-them); --hp-base: var(--hp-base-them); --hp-breath: var(--hp-breath-them);
+}
+#page-rooms .discussion-message.user .discussion-bubble {
+  --hp-fill: var(--hp-fill-me); --hp-base: var(--hp-base-me); --hp-breath: var(--hp-breath-me);
+}
+
+/* 思考/工具折叠块也跟着落在 row1 的气泡列里，不要再顶出头像 */
+#page-rooms .discussion-message > details {
+  grid-column: 2; justify-self: stretch; max-width: 100%;
+  margin: 2px 0 0; font-size: 12px;
+}
+
+#page-rooms .discussion-compose {
+  flex: 0 0 auto; padding: 12px 30px 16px;
+  border-top: 1px solid var(--border); background: var(--bg1);
+}
+
+
+/* ===== 2026-11-29 移动端：文档头压成两行，动作收进「讨论操作」 ===== */
+
+@media (max-width: 768px) {
+  #page-rooms .discussion-head {
+    padding: 10px 12px 8px;
+    gap: 8px; align-items: center; flex-wrap: nowrap;
+  }
+  #page-rooms .discussion-dh-icon { width: 30px; height: 30px; margin-top: 0; }
+  #page-rooms .discussion-dh-icon svg { width: 15px; height: 15px; }
+  #page-rooms .discussion-dh-main { flex: 1 1 120px; gap: 0; }
+  #page-rooms .discussion-dh-title { font-size: 16px; }
+  #page-rooms .discussion-dh-path { display: none; }
+
+  /* 头部不再折叠，展开按钮不必出现 */
+  #page-rooms .discussion-compact { display: none; }
+
+  /* 2026-11-29 第六次：移动端头部别再摞三行。
+     原来 actions 写 flex:1 1 100% + order:3，被 flex-wrap 挤到第二行，
+     整个 discussion-head 撑到 144px，占掉屏幕将近一半。
+     改成：一行放 rail-toggle + 图标 + 标题，图标按钮跟在标题右边。 */
+  #page-rooms .discussion-actions {
+    flex: 0 0 auto; order: 2;
+    width: auto; padding-top: 0; gap: 0;
+    overflow: visible;
+    display: flex;
+  }
+  #page-rooms .discussion-actions .btn { width: 32px; height: 32px; min-width: 32px; }
+  #page-rooms .discussion-dh-meta { display: none; }
+
+  #page-rooms .discussion-topbar { padding: 8px 14px; gap: 6px; }
+  #page-rooms .discussion-topbar-label { display: none; }
+
+  #page-rooms .discussion-history { padding: 14px 12px 10px; }
+  /* 2026-11-29：原来这里写 max-width:86% 会连同气泡一起拉满，
+     改成消息行 92% 上限 + 气泡自身 fit-content（与 .msg 一致） */
+  #page-rooms .discussion-message { max-width: 92%; }
+  #page-rooms .discussion-bubble { padding: 10px 12px; font-size: 14px; }
+
+  #page-rooms .discussion-compose { padding: 10px 14px 12px; }
+}
+
+
+/* ===== 2026-11-29 收口：抽屉规则必须排在桌面 grid 之后，否则被覆盖 ===== */
+
+@media (max-width: 768px) {
+  #page-rooms .discussion-layout {
+    display: block;
+    grid-template-columns: none;
+    position: relative;
+  }
+
+  #page-rooms .discussion-side {
+    position: fixed; top: 0; left: 0; bottom: auto; right: auto;
+    width: 280px; height: 100vh; height: 100dvh;
+    z-index: 200;
+    background: var(--card);
+    border-right: 1px solid var(--border2);
+    border-bottom: 0;
+    transform: translateX(-100%);
+    transition: transform .2s ease;
+    box-shadow: none;
+  }
+
+  #page-rooms .discussion-layout.rail-open .discussion-side {
+    transform: translateX(0);
+    box-shadow: 4px 0 24px rgba(0, 0, 0, .15);
+  }
+
+  #page-rooms .discussion-main {
+    height: 100%;
+    min-height: 0;
+  }
+}
+
+
+/* ===== 2026-11-29 收口二：原生 select 统一成胶囊，消灭 16px/灰边框 =====
+   实测两个 select：一个塞在 button.discussion-scope-btn 里跑到 x=-111，
+   一个是轮次选择带浏览器默认 border rgb(118,118,118)、字号 16px。 */
+
+#page-rooms .discussion-topbar select,
+#page-rooms .discussion-scope-btn select,
+#page-rooms .discussion-compose select,
+#page-rooms .discussion-head select {
+  -webkit-appearance: none; appearance: none;
+  height: 26px; padding: 0 22px 0 9px;
+  font: inherit; font-size: 12px; line-height: 24px;
+  color: var(--text2);
+  background-color: var(--bg2);
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+                    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - 12px) 11px, calc(100% - 8px) 11px;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  cursor: pointer;
+  max-width: 100%;
+}
+
+#page-rooms .discussion-topbar select:focus,
+#page-rooms .discussion-scope-btn select:focus {
+  outline: none; border-color: var(--accent);
+}
+
+/* 塞在按钮里的那个不该出现，让它不占地 */
+#page-rooms .discussion-scope-btn { position: relative; }
+#page-rooms .discussion-scope-btn select {
+  position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%;
+  padding: 0; border: 0; cursor: pointer;
+}
+
+
+/* ===== 2026-11-29 收口三：会话树抽屉观感（移动端「蒙版」感） =====
+   抽屉本身 280 白底没问题，但：① 无圆角，贴边像一块盖板；
+   ② 遮罩 0.35 纯黑压在内容上，抽屉反被衬得更淡；③ 头部/筛选/列表各层 padding 叠加，
+   左右各多出 6~14px，看着「四周有空隙」。 */
+
+@media (max-width: 768px) {
+  /* 遮罩：稍轻一点 + 轻微模糊，让底下内容退后，而不是糊成一片灰 */
+  .chat-rail-overlay.open {
+    background: rgba(15, 20, 30, .28);
+    -webkit-backdrop-filter: blur(1.5px);
+    backdrop-filter: blur(1.5px);
+  }
+
+  /* 抽屉：右侧圆角，视觉上是一张卡片滑出，不是整块盖板 */
+  .chat-rail.open {
+    border-radius: 0 14px 14px 0;
+    box-shadow: 4px 0 28px rgba(15, 20, 30, .18);
+  }
+
+  /* 抽屉内部：删掉层层叠加的多余左右内距，统一 12px 一条线 */
+  .chat-rail .rail-head { padding: 0 12px; }
+  .chat-rail .rail-filter { padding: 8px 12px 4px; }
+  .chat-rail .rail-scroll { padding: 4px 6px 4px 12px; }
+  .chat-rail .rail-channels { padding: 6px 8px 8px 12px; }
+
+  /* 会话条目字重与行高统一，去掉 12/12.5/13 三种混排 */
+  .chat-rail .session-item { font-size: 13px; line-height: 1.45; }
+  .chat-rail .session-open { font-size: 13px; line-height: 1.45; }
+  .chat-rail .pw-tree-label { font-size: 13px; }
+
+  /* 移动端输入框 16px 是防 iOS 自动缩放的必要值，不降到 14 —— 但只限于真正的输入框 */
+  .chat-rail input[type="text"],
+  .chat-rail input[type="search"] { font-size: 16px; }
+}
+
+
+/* ===== 2026-11-29 收口四：面板四周空隙 =====
+
+   ① 面板上下左右空隙：.page-body.is-discussion 在移动端吃了
+      panel-maintenance.css 的 padding:8px 10px（还有 20px 底），
+      390 宽被压成 370，左右各空 10px、上边 8px、下边 20px。
+      移动端一律贴边，padding 归零，交给内容自己留白。
+   ============================================================ */
+
+@media (max-width: 768px) {
+  /* 面板贴边：所有空隙归零 */
+  #page-rooms .page-body.is-discussion {
+    padding: 0 !important;
+    margin: 0 !important;
+    gap: 0 !important;
+    background: var(--bg2);
+  }
+  #page-rooms .discussion-layout {
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: var(--bg2);
+  }
+  #page-rooms .discussion-main {
+    width: 100% !important;
+    margin: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+  /* 正文内部只留左右 12 / 顶 0 / 底 0，别再有整块的 10px 边框感 */
+  #page-rooms .discussion-history { padding: 10px 12px 12px !important; }
+  #page-rooms .discussion-compose { padding: 8px 12px 10px !important; }
+  #page-rooms .discussion-head,
+  #page-rooms .discussion-topbar { margin: 0 !important; border-radius: 0 !important; }
+
+  /* 遮罩：脱离被 transform 困住的包含块，真的铺满视口 */
+  /* 遮罩不能吃掉侧栏的点击区：侧栏 z-index 必须更高且在右侧露出 0 位移 */
+  #page-rooms .discussion-side {
+    z-index: 200;
+    border-radius: 0 14px 14px 0;
+    box-shadow: 0 0 0 1px rgba(15, 20, 30, .06), 0 8px 40px rgba(15, 20, 30, .22);
+  }
+}
+
+
+/* ===== 2026-11-29 收口五：移动端抽屉定位 =====
+
+   2026-11-29 第五次返工：discussion-scrim 整层删掉。
+   对话页的抽屉本来就没有蒙版，是我自己加的这一层 —— 主人问
+   「你为什么非要加个蒙版啊」，本来就不该有。
+
+   顺带保留一条仍然有用的认知：translateX(0) 不是 none。只要 transform
+   有值，该元素就给后代的 position:fixed 创建包含块。现在没有 scrim 了，
+   但这条规矩对以后往侧栏里塞任何 fixed 元素都成立。
+
+   移动端侧栏打开时不靠 transform 定位：
+     关闭：transform: translateX(-100%)
+     打开：transform: none + left:0
+   ============================================================ */
+
+@media (max-width: 768px) {
+  #page-rooms .discussion-layout.rail-open .discussion-side {
+    transform: none !important;
+    left: 0;
+  }
+  #page-rooms .discussion-layout:not(.rail-open) .discussion-side {
+    transform: translateX(-100%);
+  }
+}
+
+
+/* ===== 2026-11-29 第四次：page-body 四周 24px 空隙 + 头部按钮太丑 =====
+
+   对照实测：#page-chat 根本没有 page-body 这一层，是 header + chat-body
+   直接铺满 1016px。rooms 多了 page-body 还带 padding:24px 24px 20px，
+   桌面 1440 下四周空 24px、移动 390 下被压在 370 —— 「很大间隙」就是它。
+   做法：这层只当布局壳，padding/margin/gap 全归零，留白交给内部元素。
+   ================================================================ */
+
+#page-rooms .page-body,
+#page-rooms .page-body.is-discussion {
+  padding: 0 !important;
+  margin: 0 !important;
+  gap: 0 !important;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+#page-rooms .discussion-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+}
+
+/* 头部右侧按钮：改成「对话/知识库」那套 32x32 纯图标按钮 */
+#page-rooms .discussion-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+#page-rooms .discussion-actions .btn {
+  /* 2026-11-29 第十一次：原来 width:32 + padding:0 + font-size:0，
+     只装得下图标。主人要文字说明，改成「图标 + 文字」。
+     注意这条是文件里最后一条 .btn 定义、实际生效的就是它，
+     前面几条（9287 / 17582 / 21008）是历次返工残留，已被这条覆盖。 */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: auto; height: 30px;
+  min-width: 0;
+  padding: 0 10px;
+  font-size: 12.5px;
+  line-height: 1;
+  color: var(--text2, #5b6472);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background .15s, color .15s, border-color .15s;
+}
+#page-rooms .discussion-actions .btn svg { display: block; }
+#page-rooms .discussion-actions .btn:hover {
+  background: var(--bg3, rgba(0, 0, 0, .05));
+  color: var(--text, #2b3441);
+}
+#page-rooms .discussion-actions .btn:focus-visible {
+  outline: 2px solid var(--accent, #6064ea);
+  outline-offset: 1px;
+}
+
+/* 那两个 0x0 的按钮只在移动端出现，桌面别占位 */
+#page-rooms .discussion-rail-toggle,
+#page-rooms .discussion-compact { display: none; }
+@media (max-width: 768px) {
+  #page-rooms .discussion-rail-toggle { display: inline-flex; }
+  #page-rooms .discussion-compact { display: inline-flex; }
+}
+
+/* 移动端那两个图标按钮跟头部图标按钮同一套皮肤 */
+@media (max-width: 768px) {
+  #page-rooms .discussion-rail-toggle,
+  #page-rooms .discussion-compact {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 32px; height: 32px; min-width: 32px; padding: 0;
+    font-size: 0; line-height: 0;
+    color: var(--text2, #5b6472);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 10px;
+  }
+  #page-rooms .discussion-rail-toggle:hover,
+  #page-rooms .discussion-compact:hover { background: var(--bg3, rgba(0,0,0,.05)); }
+}
+
+/* 图标按钮上的数字徽标 */
+#page-rooms .discussion-actions .discussion-icon-badge {
+  position: absolute;
+  top: 2px; right: 2px;
+  min-width: 13px; height: 13px;
+  padding: 0 3px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 9px; font-weight: 600; line-height: 1;
+  color: #fff;
+  background: var(--accent, #6064ea);
+  border-radius: 7px;
+  pointer-events: none;
+}
+#page-rooms .discussion-actions .btn { position: relative; }
+
+/* layout 必须铺满 page-body，实测差 10px：
+   page-body 是 flex 容器，layout 作为 flex 子项需要 flex:1 才会拉伸 */
+#page-rooms .discussion-layout {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: none;
+  align-self: stretch;
+  box-sizing: border-box;
+}
+
+/* ===== 2026-11-29 第八次：弹层改用站内组件 =====
+
+   主人：「你那个讨论设置面板咋做的啊，还是丑啊，你不知道弹出框有组件吗？」
+
+   有。base.css:1369-1370 定义了 .modal-backdrop / .modal-panel，
+   ui-kit.css 开头也写明「弹窗骨架仍复用 .modal-backdrop/.modal-panel」。
+   第七次我手写了一套 .navigation-dialog，把 <dialog> 当普通容器用，
+   等于绕开组件重造 —— 这次全部换回组件。
+
+   JS 侧（panel-rooms-ui.js）：
+     dialogShell() 把 <dialog> 包成 .modal-panel > .modal-head/.modal-body/.modal-foot
+     设置、笔记、添加专家三个弹层全部走它
+   这里只补组件没覆盖到的部分：
+     <dialog> 元素自己需要居中与宽度（.modal-panel 只管面板本身）
+     表单控件的尺寸（组件不定义 input/select）
+   ------------------------------------------------------------------ */
+
+/* 注意：这些选择器都不带 #page-rooms 前缀。
+   三个弹层的 <dialog> 全部 append 在 document.body 上（不在 #page-rooms 内），
+   第七次我写了 #page-rooms 前缀，一条都没匹配到 —— 所以控件还是 21px 原生 inset。
+   实测：document.querySelector('#page-rooms dialog[open]') === null。 */
+dialog.modal-dialog {
+  width: 100%;
+  max-width: 560px;
+  max-height: 90vh;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+dialog.modal-dialog.modal-panel {
+  /* 添加专家那个直接把 .modal-panel 挂在 dialog 上，不套内层 */
+  width: min(680px, calc(100vw - 32px));
+  max-width: 680px;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 20px 60px rgba(0,0,0,.22);
+  overflow: hidden;
+}
+
+dialog.modal-dialog::backdrop {
+  background: rgba(15, 23, 42, .45);
+  backdrop-filter: blur(2px);
+}
+
+/* 组件已定义 .modal-panel 的圆角/阴影，这里只保证它不会比视口高 */
+dialog.modal-dialog > .modal-panel {
+  width: 100%;
+  max-height: 90vh;
+  border-radius: 14px;
+  box-shadow: 0 20px 60px rgba(0,0,0,.22);
+}
+
+/* 三段内边距：组件只给了骨架，padding 由各页自己定 */
+dialog.modal-dialog .modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+dialog.modal-dialog .modal-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+dialog.modal-dialog .modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  overflow-y: auto;
+}
+
+dialog.modal-dialog .modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+}
+
+/* 表单控件：组件不定义，统一成站内的输入框皮肤 */
+dialog.modal-dialog .modal-body > label,
+dialog.modal-dialog .modal-body .discussion-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text2);
+}
+
+dialog.modal-dialog input:not([type="checkbox"]):not([type="radio"]),
+dialog.modal-dialog select,
+dialog.modal-dialog textarea {
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 11px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--bg1);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  outline: none;
+  transition: border-color .15s, box-shadow .15s;
+  appearance: none;
+}
+
+dialog.modal-dialog select {
+  padding-right: 30px;
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%236b7280' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+}
+
+dialog.modal-dialog textarea {
+  min-height: 96px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+dialog.modal-dialog input:focus,
+dialog.modal-dialog select:focus,
+dialog.modal-dialog textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-bg);
+}
+
+/* 底部按钮 */
+dialog.modal-dialog .modal-foot .btn {
+  min-height: 34px;
+  padding: 0 16px;
+  font-family: inherit;
+  font-size: 13px;
+  border-radius: 8px;
+}
+
+dialog.modal-dialog .modal-foot .btn.primary {
+  color: #fff;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+}
+
+dialog.modal-dialog .modal-foot .btn.primary:hover { filter: brightness(1.06); }
+dialog.modal-dialog .modal-foot .btn.primary:disabled { opacity: .55; cursor: not-allowed; }
+
+dialog.modal-dialog .modal-foot .btn:not(.primary) {
+  color: var(--text2);
+  background: var(--bg1);
+  border: 1px solid var(--border);
+}
+
+dialog.modal-dialog .modal-foot .btn:not(.primary):hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+/* 关闭按钮：只留图标 */
+dialog.modal-dialog .modal-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--text2);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+dialog.modal-dialog .modal-close:hover {
+  color: var(--text);
+  background: var(--accent-bg);
+}
+
+/* 说明文字 / 错误提示 */
+dialog.modal-dialog .modal-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text2);
+}
+
+dialog.modal-dialog .modal-error {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #dc2626;
+}
+
+dialog.modal-dialog .modal-error:empty { display: none; }
+
+/* 笔记列表：一条一条，别连成一片 */
+dialog.modal-dialog .discussion-notes { display: flex; flex-direction: column; gap: 8px; }
+
+dialog.modal-dialog .discussion-note {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text2);
+  background: var(--bg1);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+dialog.modal-dialog .discussion-note p { margin: 0; }
+
+dialog.modal-dialog .discussion-note button,
+dialog.modal-dialog .modal-body button {
+  flex: 0 0 auto;
+  min-height: 28px;
+  padding: 4px 10px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text2);
+  background: var(--bg1);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+dialog.modal-dialog .discussion-note button:hover,
+dialog.modal-dialog .modal-body button:hover {
+  color: var(--accent);
+  background: var(--accent-bg);
+  border-color: var(--accent);
+}
+
+/* 390 下铺满，别两侧留太多 */
+@media (max-width: 768px) {
+  dialog.modal-dialog,
+  dialog.modal-dialog.modal-panel {
+    width: calc(100vw - 28px);
+    max-width: calc(100vw - 28px);
+    max-height: 86vh;
+  }
+
+  dialog.modal-dialog .modal-head,
+  dialog.modal-dialog .modal-body,
+  dialog.modal-dialog .modal-foot {
+    padding-left: 15px;
+    padding-right: 15px;
+  }
+}
+
+/* ===== 消息下的 复制 / 引用 按钮 =====
+   主人：「会话下面得把复制和引用按钮加上，学习对话面板里按钮的位置」。
+
+   组件本体直接复用 base.css:555-560 的 .msg-actions / .msg-act-btn，不另起一套。
+   但那条规则是 `opacity:0`，靠 `.msg.user:hover .msg-actions` 才显示 ——
+   讨论页的 article 叫 .discussion-message，没有 .msg 这个祖先，
+   hover 永远命中不了，所以按钮存在但看不见。
+   而且手机没有 hover，对话页那套在移动端本来也是失效的。
+   这里按「桌面 hover、触屏常显」补全。 */
+
+/* 2026-11-29 第九次：桌面端隐藏时不能占位。
+   实测每条消息气泡底 → 下条气泡顶 42px，其中 22px 是 opacity:0 的按钮
+   仍在占高度 —— 看不见却撑开空白，这是「间隙太大」的真正原因。
+   用 height+margin 归零收起，hover 时再撑开。 */
+#page-rooms .discussion-message .msg-actions {
+  /* 必须显式给行列，否则 auto/auto 会被排到第 4 行（details 那行），
+     把容器撑高 22px —— 实测「气泡到气泡 87px」就是这个 */
+  grid-row: 3;
+  grid-column: 2;
+  justify-self: start;
+  display: none;
+  align-items: center;
+  gap: 4px;
+  /* 2026-11-29 第十三次：主人截图的按钮上下都贴边（实测 meta→按钮 7px、
+     按钮→消息边 4px），hover 时按钮像被挤出来的一条，视觉上就是「被盖住」。
+     给足上下留白：8 / 6。 */
+  margin-top: 8px;
+  margin-bottom: 6px;
+  /* 高度不写死 —— 原来写 height:22px 和按钮同高，按钮边框一溢出就被剪。
+     改成 min-height + overflow:visible，让容器跟着按钮长。 */
+  min-height: 22px;
+  overflow: visible;
+  /* 2026-11-29 第十三次：主人「这个按钮上下距离也没有留够，被盖住了」。
+     上一版用 height:0 + overflow:hidden 收起来 —— 容器高度 0，
+     但里面按钮仍是 22px（实测 y-2425..-2403，容器 y-2414 高 0），
+     上下各凸出一截，全被 overflow 剪掉，只剩一条缝里的一行字。
+     display:none 才是对的：不占位、不裁剪、不产生半截元素。 */
+  transition: opacity .18s;
+}
+
+#page-rooms .discussion-message:hover .msg-actions,
+#page-rooms .discussion-message:focus-within .msg-actions {
+  display: flex;
+  opacity: 1;
+}
+
+/* 触屏常显。
+   不用 @media (hover:none) —— CDP/无头环境下它恒为 true，
+   实测把 height 常驻成 22px，反而永远收不起来（气泡到气泡 87px）。
+   改由 JS 给 <html> 打 .is-touch 类，只有真触屏才常显。 */
+html.is-touch #page-rooms .discussion-message .msg-actions {
+  display: flex;
+  opacity: 1;
+}
+
+/* 用户发言的按钮跟气泡一起靠右 */
+#page-rooms .discussion-message.user .msg-actions,
+#page-rooms .discussion-message.is-user .msg-actions,
+#page-rooms .discussion-message[data-role="user"] .msg-actions {
+  /* 2026-11-29 第十三次：主人「这个按钮上下距离也没有留够，被盖住了」
+     不是上下 —— 是右边被裁。
+     气泡和 meta 都是 justify-self:end（右缘 1360 对齐），
+     但 msg-actions 还是基础的 start，容器从 x1368 起、宽 96、右缘 1464，
+     超出滚动区右缘 1430 整整 34px，被 overflow 剪掉。
+     光写 justify-content:flex-end 没用 —— 那是容器内部对齐，
+     容器自己还在外面。必须 justify-self:end 把容器摆回去。
+     另外 grid-column 也要改：基础规则写的 2 是「助手」的列序
+     （头像在右），用户消息头像在右、正文在 1 列，
+     不改的话 justify-self:end 是相对 32px 头像列计算的，
+     按钮右缘跑到 1400、比气泡右缘 1360 多出 40px。 */
+  grid-column: 1;
+  justify-self: end;
+  justify-content: flex-end;
+}
+
+/* ===== 图标 + 文字 =====
+   2026-11-29 第十一次，主人：「这一排按钮怎么没有文字说明，不要只弄一个图标」 */
+#page-rooms .discussion-actions .discussion-icon-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px; height: 14px;
+  flex: 0 0 14px;
+}
+#page-rooms .discussion-actions .discussion-icon-glyph svg {
+  width: 14px; height: 14px;
+  display: block;
+}
+#page-rooms .discussion-actions .discussion-icon-text {
+  display: inline-block;
+  font-size: inherit;
+  line-height: 1;
+  white-space: nowrap;
+}
+/* 徽标要挂在整颗按钮右上角，不能挂在图标上 */
+#page-rooms .discussion-actions .btn { position: relative; }
+#page-rooms .discussion-actions .discussion-icon-badge {
+  position: absolute;
+  top: 1px; right: 3px;
+}
+
+/* 窄屏：按钮多了就横向滚，不换行不挤压 */
+@media (max-width: 768px) {
+  /* 2026-11-29 第十一次：390 宽下五个带文字的按钮需要 385px，
+     而头部左侧还有 rail-toggle(32) + dh-icon(30) + dh-main，
+     flex:0 0 auto + 父级 nowrap 直接把它顶出屏幕（实测右边界 483 > 390）。
+     移动端让工具条独占一行、允许换行，按钮均分。 */
+  /* 2026-11-29 第十一次：390 宽下五个带文字的按钮需要 385px，
+     而头部左侧还有 rail-toggle(32) + dh-icon(30) + dh-main，
+     flex:0 0 auto + 父级 nowrap 直接把它顶出屏幕（实测右边界 483 > 390）。
+     先试换成两行 → 5 个挤成 4+1，头部从 57 涨到 143，更难看。
+     最后走：工具条独占一行，按钮压缩内边距和字距，五个凑一行。 */
+  #page-rooms .discussion-head { flex-wrap: wrap; }
+  #page-rooms .discussion-actions {
+    flex: 1 0 100%;
+    width: 100%;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 4px;
+    padding-top: 7px;
+    overflow: visible;
+  }
+  #page-rooms .discussion-actions .btn {
+    flex: 0 1 auto;
+    min-width: 0;
+    height: 30px;
+    padding: 0 7px;
+    gap: 4px;
+    font-size: 11.5px;
+    letter-spacing: -0.1px;
+  }
+  /* 徽标压在文字上了（实测 x241..254 与文字 203..251 重叠），
+     窄屏收到按钮右上角的右上外侧，并缩到 12px。 */
+  #page-rooms .discussion-actions .discussion-icon-badge {
+    top: -5px;
+    right: -4px;
+    min-width: 12px;
+    height: 12px;
+    font-size: 9px;
+    line-height: 12px;
+  }
+  #page-rooms .discussion-actions .discussion-icon-glyph,
+  #page-rooms .discussion-actions .discussion-icon-glyph svg { width: 12px; height: 12px; flex: 0 0 12px; }
+}

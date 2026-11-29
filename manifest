@@ -1,15 +1,15 @@
 appname               = chates
-version               = 1.20.8
+version               = 1.20.9
 # install_dep_apps      = nodejs_v24
 # ↑ 声明依赖会让应用中心判定「dependency app changes」，只肯走 UI 装、且 UI 升级路径报 20002。
 #   改为在 desc 里写明前置条件，CLI 才能全自动安装。
-display_name          = "CHATES"
+display_name          = "CHATÈS"
 icon                  = ICON.PNG
-desc                  = "CHATES 是基于 Hermes Agent 内核的独立 AI 助手：多平台消息网关、内置学习循环、技能系统与 MCP 扩展，装完即用。<br/><br/><strong>安装前置：</strong>本机需已有 nodejs_v24（应用中心搜索 Node.js 24 安装）。<br/><br/><strong>核心能力：</strong><br/>• 多模型支持：OpenAI、Anthropic、Kimi、MiniMax 等<br/>• 消息平台：微信ClawBot、QQ Bot、飞书、WhatsApp、Telegram 等<br/>• 定时任务：自然语言描述的自动化调度<br/>• 持久记忆：跨会话学习和技能进化<br/>• MCP 扩展：连接 GitHub 等外部工具<br/><br/><strong>免责声明：</strong><br/>本应用仅作为服务集成工具，不对 Hermes Agent 软件本身的安全性、稳定性作任何保证。使用过程中产生的所有风险由用户自行承担。"
+desc                  = "CHATÈS 是一个装在自己机器上的 AI 助手，基于 Hermes Agent 二次开发，数据不出本机。<br/><br/>它不是只会聊天的框。说一句，它会去翻文件、跑命令、开浏览器、查资料，做完回来汇报；中间每一步都摊开在你眼前，觉得不对随时喊停。<br/><br/><strong>八块面板：</strong>对话（按项目归档的会话）、画布（不满意从上一版重新长，别的枝不受影响）、协作（315 个专家角色凑一桌吵，你拍板）、任务（说一遍「每周日凌晨两点」，到点自己跑）、档案（纯文本笔记与知识图谱，改坏了 git 回滚）、能力（28 组工具逐项开关，关掉是真碰不到）、模型（每个能力域单独绑，一家限流换一家接着用）、维护（状态、日志、用量一页看完）。<br/><br/><strong>换设备接着干：</strong>网页、手机、微信、QQ、飞书都是同一个它。地铁上说一句，到家接着做。<br/><br/><strong>它的脾气能改：</strong>性格、记忆、规则都是纯文本，改两行立刻生效；技能也是纯文本，想加功能就改文件，跑一遍就知道坏没坏。<br/><br/><strong>安装前置：</strong>本机需已有 nodejs_v24（应用中心搜索 Node.js 24 安装）。<br/><br/><strong>注意：</strong>内置终端是真 shell，能改配置、删数据、重启应用；别把面板端口直接暴露给不信任的人。"
 platform              = all
 source                = thirdparty
 maintainer            = "vector9584"
-maintainer_url        = https://github.com/NousResearch/hermes-agent
+maintainer_url        = https://agent.ruibing.wang
 distributor           = vector9584
 distributor_url       = https://github.com/vector9584/chates
 desktop_uidir         = ui

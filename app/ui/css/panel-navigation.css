@@ -121,7 +121,44 @@ body.theme-dark .workbench-wordmark .wb-logo-light { display:block; opacity:.86;
      兜底取 240px 而不是 45dvh：比例值会夹掉真实的键盘高度（小屏机键盘弹出后可视高只有 330px，
      45dvh=380 反而把输入框顶到键盘底下 —— 2026-11-17 自测里撞到的）。
      另外键盘态用短过渡：拉导航那套 .78s 是给"收起"的，套在键盘弹出上会让人以为在飘。 */
-  .workbench-navigation.mobile-keyboard-open .app { height:max(240px,var(--visible-height,100dvh)); transition:height .18s ease-out; }
+  /* 键盘态：只抬输入框，页面不动（2026-11-29 用户定调，这是根上正确的做法）。
+     之前压 .app 高度，把整个内容区一起压扁 —— 用户原话「我就是要输入框上去，下面页面不动」。
+     .chat-composer 本来就是 position:absolute; bottom:16px，属于绝对定位贴底，
+     所以键盘弹出只需把 bottom 抬到键盘高度之上，其余内容原地不动。
+     --kb-h 由 panel-navigation.js 写入（固定基准 - visualViewport.height，不用 innerHeight）。
+     .app 高度一个字都不改：它一改，文档高度跟着变，iOS 就有可滚空间去顶页面，
+     那才是「先推上去、又回来」和「被顶得更高」的来源。
+     不加 height/bottom 过渡：键盘高度是逐帧连续变化的值，过渡会让它追着跑，
+     表现出来就是输入框自己在那儿飘 —— 用户原话「输入框弹出来乱飞」。
+     底部两条都用 !important 抢过 base.css 移动端的 `.chat-composer{bottom:12px}`
+     和 `.chat-body{padding-bottom:calc(var(--composer-h)+24px)}`：特异性相同，
+     谁生效看加载顺序，悬着就是「有时抬有时不抬」的来源。
+     .chat-body 的 padding-bottom 也强制回落到 base 值 —— 键盘态多出来的
+     那截内边距会把文档撑高，iOS 一有可滚空间就自己往上滚，输入框跟着窜到顶部。 */
+  .workbench-navigation.mobile-keyboard-open .chat-composer {
+    bottom:calc(16px + var(--kb-h,0px)) !important;
+  }
+  /* 键盘期底部导航收起，别和输入框抢地。
+     正文的底部留白在键盘态一律归零（2026-11-29 定，别再往里加 var 项）：
+     这截留白的作用是「让最后一条气泡不被浮层输入框盖住」，而键盘态下输入框
+     已经抬到键盘上方、那一带整个被键盘盖住，留白没有任何用处 ——
+     留着只会撑高文档。--composer-h 会随 textarea 行数变（上限 140px），
+     一撑高，iOS 就拿到可滚空间自己往上滚，输入框跟着窜到屏幕顶部。
+     这正是「输入框没文字正常、有文字飞到顶上」的机制：有字 → textarea 长高
+     → --composer-h 变大 → 留白变大 → 文档变高 → iOS 滚 → 输入框飞出视野。 */
+  .workbench-navigation.mobile-keyboard-open .chat-body {
+    padding-bottom:0 !important;
+  }
+  /* 键盘期输入框高度封顶（2026-11-29）。
+     移动端 textarea 的 max-height 是 200px —— 那是给「键盘收起、整屏 762px」定的。
+     键盘一来可视区只剩键盘上沿以上那点地方，框吃满 196px 就占掉一半多，
+     顶边直接窜到 137px，正文挤没了 —— 用户看到的就是「有文字飞到顶上」。
+     上限跟着可视区走：100dvh 减去 --kb-h（键盘高度，JS 写）就是可视高度，取六成。
+     不写死像素，键盘高低不同（少一行/带候选栏）也自动适配。
+     为什么是六成：框要容得下两三行，正文也得留得住，这是键盘态下的折中。 */
+  .workbench-navigation.mobile-keyboard-open .input-wrap textarea {
+    max-height:calc((100dvh - var(--kb-h,0px)) * 0.6) !important;
+  }
   .workbench-navigation.mobile-keyboard-open .modal-overlay { height:max(240px,var(--visible-height,100dvh)); }
   .workbench-navigation.mobile-keyboard-open .modal { max-height:calc(var(--visible-height,100dvh) - 24px); }
 }

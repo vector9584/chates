@@ -111,6 +111,27 @@ body.theme-light #railScroll{
   width:20px;height:20px;flex:0 0 20px;border-radius:6px
 }
 #railScroll .pw-tree-ico>svg{width:14px;height:14px;display:block}
+
+/* 渠道组（ch:*）与文件夹组同规格：20px 方形底座 + 14px 内联 SVG。
+   2026-11-29 主人指「定时任务运行记录图标和其他渠道会话图标风格不一样」——
+   原来渠道组走 emoji 兜底，没有底座也没有配色，夹在彩色文件夹和圆点会话之间很突兀。
+
+   ⚠️ 作用域必须同时写 #railChannels：#railChannels 是 #railScroll 的兄弟节点，
+   不在它里面。只写 #railScroll 的话这些规则一条都不命中，SVG 没有宽高、
+   直接塌成 0×0 —— 图标「一个都没了」。emoji 当年能显示，是因为它有字体尺寸，
+   根本不依赖这几条规则，所以这个坑只有换成 SVG 才会暴露。
+   统一渠道色用 --pw-lvl2（蓝），与文件夹第二层同色，不各给一色免得整列花掉。 */
+#railScroll .pw-tree-node[data-tree-key^="ch:"]>.pw-tree-head .pw-tree-ico,
+#railChannels .pw-tree-node[data-tree-key^="ch:"]>.pw-tree-head .pw-tree-ico{
+  width:20px;height:20px;flex:0 0 20px;border-radius:6px;
+  color:var(--pw-lvl2);background:var(--pw-lvl2-bg);
+}
+
+/* 内联 SVG 的尺寸同样要覆盖 #railChannels —— 原来这条只在 #railScroll 下，
+   渠道图标拿到的是一个没有宽高的 <svg>，浏览器按 300×150 默认尺寸裁，
+   实际是塌成看不见。 */
+#railScroll .pw-tree-ico>svg,
+#railChannels .pw-tree-ico>svg{width:14px;height:14px;display:block}
 #railScroll .pw-tree-node[data-tree-key^="folder:"][data-depth="0"]>.pw-tree-head .pw-tree-ico{color:var(--pw-lvl0);background:var(--pw-lvl0-bg)}
 #railScroll .pw-tree-node[data-tree-key^="folder:"][data-depth="1"]>.pw-tree-head .pw-tree-ico{color:var(--pw-lvl1);background:var(--pw-lvl1-bg)}
 #railScroll .pw-tree-node[data-tree-key^="folder:"][data-depth="2"]>.pw-tree-head .pw-tree-ico{color:var(--pw-lvl2);background:var(--pw-lvl2-bg)}
@@ -129,9 +150,17 @@ body.theme-light #railScroll{
    治本是把图标全换成内联 SVG（已换）；这条规则兜住剩下的零星 emoji，
    用文字表现（text presentation）逼系统退化成可上色的黑白字形。
    注意别加 "Noto Color Emoji"：那个全家都是彩色，加了反而更糟。 */
-.pw-tree-ico,.pw-tree-toggle,.connector-card .icon,.ext-card .icon,.pop-item .ico{
+/* 2026-11-29 修：这条原来含 .pw-tree-toggle，而 toggle 里包着整个文件夹名，
+   于是文件夹里出现的英文字母被 "Apple Symbols"（符号字体）接走 —— 中文字因为该字体
+   没有汉字字形回退到正文，看着正常；英文则用符号字体的度量渲染，明显比中文小一截。
+   字体规则只该给「图标」用，不该覆盖文字。箭头已是内联 SVG，本身不吃字体。 */
+.pw-tree-ico,.connector-card .icon,.ext-card .icon,.pop-item .ico{
   font-family:"Apple Symbols","Segoe UI Symbol","Noto Sans Symbols 2","DejaVu Sans","Segoe UI",sans-serif;
   font-variant-emoji:text;
+}
+/* 文字区显式锁回正文字体 + 等宽数字，避免任何符号字体再漏进来 */
+.pw-tree-toggle .pw-tree-label,.pw-tree-toggle .pw-tree-meta{
+  font-family:inherit;font-variant-numeric:tabular-nums;
 }
 /* 「未分类」节点没有 data-depth，四档层级色都匹配不到，会退成继承色（深色主题下就是黑）。
    它代表「不属于任何文件夹」，用最深那档灰蓝表示游离于层级之外。 */

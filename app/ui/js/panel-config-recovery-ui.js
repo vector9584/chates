@@ -5,8 +5,14 @@
  function node(tag,text,cls){var e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
  async function request(body){var r=await fetch(apiUrl('/api/config-recovery'),{method:body?'POST':'GET',cache:'no-store',headers:{'Content-Type':'application/json','X-Monitor-Token':monitorToken||''},body:body?JSON.stringify(body):undefined}),data=await r.json();if(!r.ok||!data.ok)throw Error(data.error||'配置恢复状态读取失败');return data;}
  function button(text,work){var b=node('button',text,'btn');b.type='button';b.onclick=work;return b;}
- async function load(){if(busy)return;busy=true;root.replaceChildren(node('h2','配置保存恢复'),node('p','正在核对上次配置保存…'));try{var data=await request();current=data.pending;render();}catch(e){root.replaceChildren(node('h2','配置保存恢复'),node('p',e.message,'config-recovery-feedback'),button('重新读取',load));}finally{busy=false;}}
- function render(){root.classList.toggle('is-idle',!current);root.replaceChildren(node('h2','配置保存恢复'));if(!current){root.append(node('p','没有未完成的配置保存。','pw-hint'));return;}
+ function idleTag(){var t=node('span','配置一致','config-recovery-idle');t.setAttribute('role','status');t.title='config.yaml 与凭证文件一致，没有待恢复的保存';return t;}
+ async function load(){if(busy)return;busy=true;
+  /* 空闲态不渲染标题、不渲染占位段落，只留一个极淡的小标记；
+     只有真的存在待恢复记录时才升格成完整区块。 */
+  root.replaceChildren(node('h2','配置保存恢复'),node('p','正在核对上次配置保存…'));try{var data=await request();current=data.pending;render();}catch(e){root.replaceChildren(node('h2','配置保存恢复'),node('p',e.message,'config-recovery-feedback'),button('重新读取',load));}finally{busy=false;}}
+ function render(){root.classList.toggle('is-idle',!current);
+  if(!current){root.replaceChildren(idleTag());return;}
+  root.replaceChildren(node('h2','配置保存恢复'));
   root.append(node('p','上次保存未完成。处理前会校验文件版本，所有原文件和恢复记录都会保留。'),node('p',new Date(current.created_at).toLocaleString(),'pw-hint'));
   var list=node('div',undefined,'config-recovery-files');current.files.forEach(function(file){var row=node('article');row.append(node('strong',file.name),node('span',{before:'尚未写入',after:'已写入上次保存',external:'保存后又被修改'}[file.state]));var details=node('details');details.append(node('summary','查看校验值'));[['当前',file.current_hash],['保存前',file.before_hash],['原计划保存后',file.after_hash]].forEach(function(pair){details.append(node('p',pair[0]),node('code',pair[1]||'文件不存在'));});row.append(details);list.append(row);});root.append(list);
   root.append(node('p',current.has_external_changes?'检测到后来的修改。保留当前文件后，请到相应设置核对并重新保存。此处不会覆盖后来的修改。':'可以继续完成上次保存，或恢复到保存前。','pw-hint'));

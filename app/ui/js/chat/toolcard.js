@@ -24,10 +24,16 @@ window.ToolCard = (function(){
   var st = { box:{}, card:{} };   // 用户意愿：data-box / data-tk → true=展开
   var bound = false;
 
-  /* 默认全关（2026-11-13 第 43 条）：用户原话「怎么打开是默认全部展开的？默认全部关闭」。
-     设置里的 expanded 不再决定「一开始就展开」，只决定「执行中的那张卡自动跟开」，
-     否则那一项就成了一个点了没反应的死开关。 */
+  /* 三种模式的语义（2026-11-29 主人「我看不懂三个模式是干啥的」之后重定）：
+       collapsed 摘要折叠 —— 只留「已调用 N 个工具」一行，点开才看明细（默认）
+       expanded  直接展开 —— 所有卡默认铺开，不用点
+       hidden    完全隐藏 —— 整块不出现
+     2026-11-13 那句「默认全部关闭」只针对 collapsed；当时把 expanded 缩成
+     「仅执行中的卡自动跟开」，结果三个选项里两个在历史里毫无区别，
+     名字也叫人看不懂 —— 这次改回「所见即所得」。 */
   function autoOpen(){ return !!(window.panelToolsMode && panelToolsMode()==='expanded'); }
+  /* 盒子（「已调用 N 个工具」那一层）要不要默认摊开 */
+  function boxOpen(){ return !!(window.panelToolsMode && panelToolsMode()==='expanded'); }
 
   function e(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
   function keyCard(el){ return el.getAttribute('data-tk') || el.getAttribute('data-tid') || ''; }
@@ -60,15 +66,20 @@ window.ToolCard = (function(){
   function headHTML(tp, S){
     var emoji = tp.emoji || (window.TOOL_EMOJI && TOOL_EMOJI[tp.tool]) || '🔧';
     var name  = tp.toolZh || (window.TOOL_NAME_ZH && TOOL_NAME_ZH[tp.tool]) || tp.tool || '工具';
+    var _isTodo = (tp.tool === 'todo' || tp.tool === 'todo_tool' || tp.tool === 'todos');
+    /* todo 的标题带上进度：光写「todos」看不出这次动了哪几条，任务清单本身才是要点。 */
+    if(_isTodo){
+      var prog = todoProgress(tp);
+      name = prog ? ('待办清单 ' + prog) : '待办清单';
+    }
     var ms = tp._ms;
     /* 完成态不再印「已完成 · 0.4s」那串绿字（第 43 条）：标题整行变绿就够了，
        耗时留成右侧一枚灰字，信息不丢、也不再多一列彩色标签。 */
-    /* 2026-11-13 第 47 条（用户原话）：「不要再写那三个字了，把标题的颜色改一下就行」。
-       中断/失败不再印文字，标题颜色即状态：绿=完成、橙=被停/中断、红=失败。
-       只有运行中留一枚「执行中…」，那是过程不是结论，没有颜色可代。 */
-    var txt = S.running ? '执行中…' : '';
-    var tail = txt ? ('<span class="tool-status '+(S.running?'running':'done')+'">'+txt+'</span>')
-                   : ((ms>0) ? ('<span class="tool-time">'+(ms<1000?Math.round(ms)+'ms':(ms/1000).toFixed(1)+'s')+'</span>') : '');
+    /* 第 47 条（用户原话）：「不要再写那三个字了，把标题的颜色改一下就行」。
+       标题颜色即状态：绿=完成、橙=运行中、红=失败。
+       2026-11-29 用户再次点名「执行中三个字」：连运行中那枚也不印了，纯靠橙色标题表达。
+       右侧只留耗时灰字，运行中还没有耗时 → 什么都不留。 */
+    var tail = (ms>0 && !S.running) ? ('<span class="tool-time">'+(ms<1000?Math.round(ms)+'ms':(ms/1000).toFixed(1)+'s')+'</span>') : '';
     return '<span class="tool-icon">'+emoji+'</span>'+
            '<span class="tool-name">'+e(name)+'</span>'+
            tail+
@@ -80,18 +91,72 @@ window.ToolCard = (function(){
     return S.running ? 'running' : (S.interrupted ? 'interrupted' : (S.failed ? 'failed' : 'done'));
   }
 
+  /* todo 工具专用渲染（2026-11-29）。
+     它没有 label —— build_tool_preview 的 primary_args 表里没有 todo，
+     也没有 query/text/command/path 之类的兜底键，于是 preview 返回 None，
+     标题就退回成单词「todos」，展开只是一坨 JSON。
+     这里按 todos[] 渲染成清单：☐ 待办 / ▸ 进行中 / ✓ 完成。 */
+  function todoProgress(tp){
+    /* args 优先，老会话只有 result，同样兜底一次 */
+    var a = tp.args;
+    if(!a) a = tp.result;
+    if(!a) return '';
+    if(typeof a === 'string'){ try{ a = JSON.parse(a); }catch(err){ return ''; } }
+    var list = a && a.todos;
+    if(!Array.isArray(list) || !list.length) return '';
+    var done = list.filter(function(it){ return (it.status||'') === 'completed'; }).length;
+    return done + '/' + list.length;
+  }
+
+  /* 状态只靠图标区分（2026-11-29 用户原话「文字不用写了，你用图标区分就够了，图标大一点」）。
+     形状本身就够表意：空心圈=未开始、实心圆=进行中、对勾=完成、叉=取消。
+     颜色再叠一层，色弱/暗色主题下也分得开。 */
+  var TODO_MARK = { pending:'\u25cb', in_progress:'\u25cf', completed:'\u2713', cancelled:'\u2715' };
+
+  function todoHTML(tp){
+    /* args 优先；老会话/历史消息里 args 可能没存，但 result 就是同一份 todos 的
+       回显 JSON，从那儿兜底解析，避免「有清单却不显示」。 */
+    var a = tp.args;
+    if(!a) a = tp.result;
+    if(!a) return '';
+    if(typeof a === 'string'){ try{ a = JSON.parse(a); }catch(err){ return ''; } }
+    var list = a && a.todos;
+    if(!Array.isArray(list) || !list.length) return '';
+    var rows = list.map(function(it){
+      var st = it.status || 'pending';
+      var mark = TODO_MARK[st] || '\u25cb';
+      return '<div class="todo-row" data-status="'+e(st)+'">'+
+               '<span class="todo-mark">'+mark+'</span>'+
+               '<span class="todo-text">'+e(String(it.content||''))+'</span>'+
+             '</div>';
+    }).join('');
+    var head = a.merge ? '<span class="tool-cmd-label">合并写入</span>' : '';
+    return '<div class="tool-todo">'+head+rows+'</div>';
+  }
+
   function bodyHTML(tp){
     var label = tp.label || tp.command || tp.summary || '';
     var raw = String(label||'');
     var h = '';
+    var isTodo = (tp.tool === 'todo' || tp.tool === 'todo_tool' || tp.tool === 'todos');
+    /* todo：清单式渲染，不要原始 JSON。 */
+    var th = isTodo ? todoHTML(tp) : '';
+    if(th) h += th;
     /* 命令前面那行「完整命令」小字 2026-11-13 删掉：展开就已经是命令本身，
-       再加个标签等于给同一块内容贴两次名。结果区仍留「结果」区分两块。 */
-    if(raw.trim()) h += '<div class="tool-cmd">'+e(raw)+'</div>';
-    if(tp.result)  h += '<div class="tool-out"><span class="tool-cmd-label">结果</span>'+e(tp.result)+'</div>';
-    if(!raw.trim() && !tp.result && tp.args){
-      var a = (typeof tp.args==='string') ? tp.args : JSON.stringify(tp.args, null, 2);
-      if(a && a!=='{}') h += '<div class="tool-cmd"><span class="tool-cmd-label">参数</span>'+e(a)+'</div>';
+       再加个标签等于给同一块内容贴两次名。结果区仍留「结果」区分两块。
+       todo 的那行 label（"planning 3 task(s)"）是英文摘要，清单已经把话说完了，
+       有清单时直接不印，纯属噪音。 */
+    if(raw.trim() && !th) h += '<div class="tool-cmd">'+e(raw)+'</div>';
+    /* 参数：以前只在「既没命令也没结果」时才显示，于是运行中的卡片展开只剩一行标题。
+       网关现在 running 事件就带 args，这里改成只要跟 label 不是同一份内容就展示。
+       2026-11-29 修「处理中展开是空的」。 */
+    var a = (!isTodo && tp.args) ? ((typeof tp.args==='string') ? tp.args : JSON.stringify(tp.args, null, 2)) : '';
+    if(a && a!=='{}' && a.trim() && a.trim()!==raw.trim()){
+      h += '<div class="tool-cmd"><span class="tool-cmd-label">参数</span>'+e(a)+'</div>';
     }
+    /* todo 的 result 就是同一份 todos 的 JSON 回显，再打一遍等于拿原始 JSON 糊用户一脸。
+       已经有清单了就不再显示结果区。 */
+    if(tp.result && !isTodo) h += '<div class="tool-out"><span class="tool-cmd-label">结果</span>'+e(tp.result)+'</div>';
     return h;
   }
 
@@ -103,7 +168,13 @@ window.ToolCard = (function(){
     }
     var S = statusOf(tp, hist, turn, isLast);
     var tk = tp._tk || tp.toolCallId || (String(tp.tool||'tool')+':'+String(tp.label||tp.command||tp.summary||'').slice(0,40));
-    var open = (st.card[tk]===true) ? true : (st.card[tk]===false ? false : !!(S.running && autoOpen()));
+    /* 用户手动开合过就以他为准；没碰过才走设置。
+       2026-11-29 修：这里原本还挂着 `|| S.running`，是「expanded 仅指执行中自动跟开」
+       那版留下的半条逻辑 —— 结果选「摘要折叠」时，正在跑的那张卡照样自动摊开，
+       参数和结果糊一屏。折叠就该是折叠，运行中也只留一行。 */
+    var open = (st.card[tk]===true) ? true
+             : (st.card[tk]===false ? false
+             : autoOpen());
     var tid = tp.toolCallId ? ' data-tid="'+e(tp.toolCallId)+'"' : '';
     return '<details class="tool-call'+(S.running?' running':'')+'" data-state="'+stateName(S)+'" data-tk="'+e(tk)+'"'+tid+(open?' open':'')+'>'+
              '<summary class="tool-head">'+headHTML(tp,S)+'</summary>'+
@@ -136,8 +207,9 @@ window.ToolCard = (function(){
     if(window.panelToolsMode && panelToolsMode()==='hidden') return '';
     var list = merge(tools);
     var box = boxId || ('b'+Math.random().toString(36).slice(2,9));
-    /* 首屏一律收起：只有用户自己点开过（st.box===true）才展开 */
-    var open = (st.box[box]===true);
+    /* 用户手动点过就照用户的（st.box 有值即为准），没点过才看设置：
+       expanded 默认摊开，其余收起（2026-11-29）。 */
+    var open = (st.box[box]===true) || (st.box[box]!==false && boxOpen());
     return '<details class="tool-calls" data-box="'+e(box)+'"'+(open?' open':'')+'>'+
              '<summary class="tool-summary"><span class="tc-ico">🛠</span>'+
              '<span class="tc-text">已调用 '+list.length+' 个工具</span>'+CHEV+'</summary>'+
@@ -151,10 +223,17 @@ window.ToolCard = (function(){
     var S = statusOf(tp, false);
     cardEl.classList.toggle('running', S.running);
     cardEl.setAttribute('data-state', stateName(S));
+    /* 完成事件只带 tool 不带 label/toolZh：合并到卡上已记的内容，别让标题变回裸工具名、
+       也别把上一轮已有的 args 覆盖成空。2026-11-29 修「处理中展开是空的」。 */
+    var cur = cardEl._tp ? cardEl._tp : {};
+    var merged = {};
+    for(var k in cur) merged[k]=cur[k];
+    for(var k2 in tp){ if(tp[k2]!=='' && tp[k2]!=null) merged[k2]=tp[k2]; }
+    cardEl._tp = merged;
     var head = cardEl.querySelector('.tool-head');
-    if(head) head.innerHTML = headHTML(tp, S);
+    if(head) head.innerHTML = headHTML(merged, S);
     var body = cardEl.querySelector('.tool-body');
-    if(body) body.innerHTML = bodyHTML(tp);
+    if(body) body.innerHTML = bodyHTML(merged);
     if(st.card[keyCard(cardEl)]===undefined){        // 用户没点过才跟状态走
       if(S.running && autoOpen()) cardEl.open = true;
     }

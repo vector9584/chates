@@ -80,12 +80,17 @@ function renderSessionTabs() {
   var html = '';
   _openTabs.forEach(function (sid) {
     var s = _sessions.find(function (x) { return x.id === sid; });
-    if (!s) return;
+    /* 2026-11-29：渠道会话不在 _sessions 里，原来是 `if(!s) return` 直接跳过 ——
+       这就是用户说的「也没有进入多会话标签栏」。认 chan: 前缀，标题用 _channelSessionTitle。 */
+    var _isChan = _isChannelSid(sid);
+    if (!s && !_isChan) return;
     var active = (sid === currentSession);
-    var rawTitle = (s.title && s.title !== 'New Chat' && s.title !== '未命名会话') ? s.title : '新会话';
-    var streaming = !!_tabStreaming[sid];
-    html += '<div class="session-tab' + (active ? ' active' : '') + (streaming ? ' streaming' : '') + '" title="' + DOM.escAttr(rawTitle) + '">' +
-      '<button type="button" class="tab-select" data-session-id="' + DOM.escAttr(sid) + '" aria-current="' + (active?'page':'false') + '" aria-label="切换到会话：' + esc(rawTitle) + '" title="双击可编辑名称与归类" onclick="switchTab(\'' + esc(sid) + '\')" ondblclick="renameSession(\'' + esc(sid) + '\',event)"><span class="tab-dot"></span><span class="tab-title">' + esc(rawTitle) + '</span></button>' +
+    var rawTitle = _isChan ? (_channelTabTitles[sid] || _channelSessionTitle || '渠道会话')
+      : ((s.title && s.title !== 'New Chat' && s.title !== '未命名会话') ? s.title : '新会话');
+    var streaming = !_isChan && !!_tabStreaming[sid];
+    var _ren = _isChan ? '' : (' ondblclick="renameSession(\'' + esc(sid) + '\',event)"');
+    html += '<div class="session-tab' + (active ? ' active' : '') + (streaming ? ' streaming' : '') + (_isChan ? ' channel-tab' : '') + '" title="' + DOM.escAttr(rawTitle) + '">' +
+      '<button type="button" class="tab-select" data-session-id="' + DOM.escAttr(sid) + '" aria-current="' + (active?'page':'false') + '" aria-label="切换到会话：' + esc(rawTitle) + '" title="' + (_isChan ? '渠道会话只读预览' : '双击可编辑名称与归类') + '" onclick="switchTab(\'' + esc(sid) + '\')"' + _ren + '><span class="tab-dot"></span><span class="tab-title">' + esc(rawTitle) + '</span></button>' +
       '<button type="button" class="tab-action tab-close" title="关闭标签" aria-label="关闭会话标签：' + esc(rawTitle) + '" onclick="closeTab(\'' + esc(sid) + '\')">×</button>' +
       '</div>';
   });
@@ -191,10 +196,49 @@ function switchTabCore(sid) {
     _domCacheDrop(currentSession);
   }
   saveDraft(currentSession, true);   // 切换只抓取实际内容，不把尚未加载的默认选项当编辑
+  var _fromChannel = _isChannelSid(currentSession);
+  var _toChannel = _isChannelSid(sid);
   currentSession = sid;
-  /* 通道会话返回修复（2026-11-25）：从只读预览点回面板会话时，把通道视图的痕迹一起收掉，
-     否则顶部「返回」按钮和隐藏的输入框会跟着残留，看着像还在通道里。 */
-  if (_channelViewActive) {
+  /* 2026-11-29：切进/切出渠道会话时，输入区和返回按钮要跟着走。
+     渠道会话只读 → 输入栏整个隐藏（用户要求）；切回面板会话 → 放回来。 */
+  if (_toChannel) {
+    _channelViewActive = true;
+    _channelSessionId = sid;
+    _channelSessionTitle = _channelTabTitles[sid] || _channelSessionTitle || '渠道会话';
+    var _cmpc = document.getElementById('chatComposer'); if (_cmpc) _cmpc.hidden = true;
+    var _rbc = document.getElementById('chReturnBtn'); if (_rbc) _rbc.style.display = 'inline-flex';
+    window.dispatchEvent(new Event('panel-session-changed'));
+    renderSessionTabs();
+    updateHeader();
+    restoreDraft(sid);
+    _follow = true;
+    /* 内存里有这个渠道会话的快照就直接贴回来（切走切回不闪空）；
+       没有（比如刷新过页面）就按 chan: 后面的真实 id 重新拉一遍只读正文。 */
+    var _cb = document.getElementById('chatBody');
+    if (_cb) {
+      if (_chatHTML[sid]) {
+        _cb.innerHTML = _chatHTML[sid];
+        if (window.ToolUI) ToolUI.paintAll(_cb);
+      } else {
+        _cb.innerHTML = '<div class="system-tip">正在读取渠道会话…</div>';
+        fetch('/api/workspace-ui/channel-context?id=' + encodeURIComponent(_channelRealSid(sid)) + '&message=0', {
+          headers: { 'X-Monitor-Token': (window.monitorToken || '') }
+        }).then(function (r) { return r.json(); }).then(function (data) {
+          if (currentSession !== sid) return;
+          var _b2 = document.getElementById('chatBody');
+          if (!_b2 || !data || !data.messages) return;
+          _b2.innerHTML = '<div class="system-tip">' + esc(_channelSessionTitle) + ' · 渠道会话只读预览</div>' +
+            channelMessagesHTML(data.messages);
+          _chatHTML[sid] = _b2.innerHTML;
+        }).catch(function () {
+          var _b3 = document.getElementById('chatBody');
+          if (_b3 && currentSession === sid) _b3.innerHTML = '<div class="system-tip">渠道会话读取失败，点标签重试。</div>';
+        });
+      }
+    }
+    return;                     /* 渠道会话没有后端会话可拉，别往下走 loadSessionMessages */
+  }
+  if (_fromChannel || _channelViewActive) {
     _channelViewActive = false;
     var _rb2 = document.getElementById('chReturnBtn'); if(_rb2) _rb2.style.display = 'none';
     var _cmp = document.getElementById('chatComposer'); if(_cmp) _cmp.hidden = false;
@@ -289,7 +333,9 @@ function _syncModelBtn(){
   var sm=_getSessionModel();
   if(sm){
     var mName=(typeof sm==='object'&&sm.model)?sm.model:sm;
-    bm.setAttribute('data-tip','本会话模型：'+mName+'（点击更换）'); bm.classList.add('active');
+    var _smProv = (typeof sm==='object' && sm.provider && typeof _cfgProvName==='function')
+      ? _cfgProvName(sm.provider, mName) : '';
+    bm.setAttribute('data-tip',(_smProv?_smProv+' · ':'')+mName); bm.classList.add('active');
     // 添加小徽章显示模型名
     var badge=document.createElement('span');
     badge.className='model-badge';
@@ -298,9 +344,17 @@ function _syncModelBtn(){
   } else {
     // 无会话级选择时，兜底显示全局默认模型（修复：切换 Provider/模型后首页与按钮无反映）
     var globalModel = _getActiveModelName();
-    var globalProv = _cfg.active_provider || '';
+    /* 2026-11-29 主人要求：这个气泡的内容必须和 miniPopup 里的 prov-tip 一致。
+       以前这里直接用 _cfg.active_provider 当名字（那个字段存显示名），
+       prov-tip 那边用 _cfg.primary.provider（内部 id）反查 —— 两个口径。
+       现在两边都走 _cfgProvName()，从同一个 primary.provider 出发。 */
+    var _gPrim = (_cfg && _cfg.primary) || {};
+    var globalProv = (typeof _cfgProvName === 'function')
+      ? _cfgProvName(_gPrim.provider || _cfg.active_provider || '', globalModel)
+      : (_cfg.active_provider || '');
     if(globalModel && globalModel !== '自动'){
-      bm.setAttribute('data-tip','默认模型：'+(globalProv?globalProv+' · ':'')+globalModel+'（点击更换）');
+      // 2026-11-29 主人要求：只写「来源 · 模型」，与 miniPopup 的 prov-tip 逐字一致
+      bm.setAttribute('data-tip',(globalProv?globalProv+' · ':'')+globalModel);
       bm.classList.add('active');
       var label = globalProv ? globalProv.slice(0,4)+'…' : globalModel;
       var badge2 = document.createElement('span');
@@ -321,8 +375,23 @@ function closeTab(sid) {
   if (currentSession === sid) saveDraft(sid, true);
   _openTabs.splice(i, 1); persistTabs();
   _domCacheDrop(sid);   /* 关掉就删缓存，别让没开的会话一直占内存 */
+  /* 2026-11-29：关掉的是渠道会话标签 —— 渠道视图痕迹要一起收，
+     否则返回按钮留着、输入栏还是隐藏的，切回面板会话也发不了消息。 */
+  var _closedChannel = _isChannelSid(sid);
+  if (_closedChannel) {
+    _channelSessionId = ''; _channelSessionTitle = '';
+    if (currentSession === sid) _channelViewActive = false;
+  }
   if (currentSession === sid) {
     currentSession = _openTabs.length ? _openTabs[Math.min(i, _openTabs.length - 1)] : '';
+    /* 落到渠道会话上（理论上不会）或没会话了，都要把输入栏放回来 */
+    if (_isChannelSid(currentSession)) {
+      renderRail(); renderSessionTabs(); updateHeader();
+      _syncModelBtn();
+      return;
+    }
+    var _cmpc2 = document.getElementById('chatComposer'); if (_cmpc2) _cmpc2.hidden = false;
+    var _rbc2 = document.getElementById('chReturnBtn'); if (_rbc2) _rbc2.style.display = 'none';
     if (currentSession) {
       renderRail(); updateHeader();
       restoreDraft(currentSession);
@@ -334,6 +403,10 @@ function closeTab(sid) {
       updateHeader();
       _syncModelBtn();
     }
+  } else if (_closedChannel) {
+    /* 关的是后台的渠道标签：当前面板会话不受影响，只把残留痕迹清掉 */
+    var _cmpc3 = document.getElementById('chatComposer'); if (_cmpc3) _cmpc3.hidden = false;
+    var _rbc3 = document.getElementById('chReturnBtn'); if (_rbc3) _rbc3.style.display = 'none';
   }
   renderSessionTabs(); renderRail();
 }
@@ -361,10 +434,12 @@ function newTabCore() {
 /* 与后端会话列表同步标签（删除会话后清理、首次加载默认打开一个） */
 function syncTabs() {
   var valid = _sessions.map(function (s) { return s.id; });
-  _openTabs = _openTabs.filter(function (sid) { return valid.indexOf(sid) !== -1; });
+  /* 2026-11-29：渠道会话（chan: 前缀）不在后端会话表里，不能被这里当"已删除"清掉，
+     否则打开渠道会话后只要一轮会话列表刷新，标签就自动消失了。 */
+  _openTabs = _openTabs.filter(function (sid) { return _isChannelSid(sid) || valid.indexOf(sid) !== -1; });
   if (!_openTabs.length && _sessions.length) { _openTabs.push(_sessions[0].id); }
   persistTabs();
-  if (currentSession && valid.indexOf(currentSession) === -1) {
+  if (currentSession && !_isChannelSid(currentSession) && valid.indexOf(currentSession) === -1) {
     currentSession = _openTabs.length ? _openTabs[0] : '';
   }
   renderSessionTabs();
@@ -478,6 +553,42 @@ function renderRail(){
 }
 /* 通道会话：独立容器，固定在侧栏底部，不随会话列表滚动 */
 function renderRailChannels(){
+  /* 渠道组图标：与文件夹组统一用内联 SVG（2026-11-29 主人指「图标和其他渠道会话图标风格不一样」）。
+     原来这里输出 def.icon || '📨' —— 线上 defs 全只有 name 没有 icon，所以整整一排渠道
+     全是同一个 📨 emoji，跟文件夹的彩色 SVG 底座、会话行的圆点三种风格糊在一起。
+     panel-tree.css:125 早就写过「治本是把图标全换成内联 SVG（已换）」，渠道这处漏了。
+     每个渠道给一个能认出来的形状；认不出的走 _default 的纸飞机，仍是同一套线条风格。 */
+  var CH_ICONS = (function(){
+    function svg(d){ return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + d + '</svg>'; }
+    return {
+      /* 纸飞机：通用/未知渠道 */
+      _default: svg('<path d="M21.5 3.5 2.5 10.6l6.4 2.4 2.4 6.4z"/><path d="M21.5 3.5 8.9 13"/>'),
+      telegram: svg('<path d="M21.5 3.5 2.5 10.6l6.4 2.4 2.4 6.4z"/><path d="M21.5 3.5 8.9 13"/>'),
+      discord: svg('<path d="M8 6.5C6 7 4.5 8 4.5 8 3 11 2.6 14 2.8 17c1.6 1.4 3.4 2.2 3.4 2.2l.9-1.6"/><path d="M16 6.5c2 .5 3.5 1.5 3.5 1.5 1.5 3 1.9 6 1.7 9-1.6 1.4-3.4 2.2-3.4 2.2l-.9-1.6"/><circle cx="9.5" cy="13" r="1.2" fill="currentColor" stroke="none"/><circle cx="14.5" cy="13" r="1.2" fill="currentColor" stroke="none"/>'),
+      slack: svg('<path d="M9 3.5v6M15 14.5v6M3.5 15h6M14.5 9h6"/><circle cx="9" cy="12" r="2.2"/><circle cx="15" cy="12" r="2.2"/>'),
+      whatsapp: svg('<path d="M3.5 20.5l1.4-4A8 8 0 1 1 8 19.2z"/><path d="M9 9.5c0 3 2.5 5.5 5.5 5.5"/>'),
+      matrix: svg('<path d="M5 3.5v17M19 3.5v17"/><path d="M8.5 8.5c.6-1 1.6-1.5 2.7-1.5 1 0 2 .6 2.8.6s1.7-.6 2.7-.6"/>'),
+      feishu: svg('<path d="M4 12c4-5 12-5 16 0-4 5-12 5-16 0z"/><path d="M8 12h8"/>'),
+      dingtalk: svg('<path d="M19.5 4.5C13 5 7 9 5 15c2.5-1 4.5-1.5 6-1.5-1 1.5-2 3-3 5 3-2.5 6-4 9-4 1.5 0 2.5-.5 2.5-2 0-2.5 0-5.5 0-8z"/>'),
+      qqbot: svg('<path d="M12 3.5c-3 0-4.5 2.4-4.5 5 0 1-.5 1.8-1.2 2.6C5.4 12 5 13 5 14c0 1.5 2 2.5 3.5 2.5h7c1.5 0 3.5-1 3.5-2.5 0-1-.4-2-1.3-2.9-.7-.8-1.2-1.6-1.2-2.6 0-2.6-1.5-5-4.5-5z"/><circle cx="10" cy="10" r=".9" fill="currentColor" stroke="none"/><circle cx="14" cy="10" r=".9" fill="currentColor" stroke="none"/>'),
+      weixin: svg('<path d="M9 4.5c-3.6 0-6.5 2.2-6.5 5 0 1.6 1 3 2.5 3.9L4.3 15.5l2.4-1.2c.7.2 1.5.3 2.3.3"/><path d="M21.5 13.2c0-2.5-2.5-4.5-5.5-4.5s-5.5 2-5.5 4.5 2.5 4.5 5.5 4.5c.7 0 1.4-.1 2-.3l2 1-.6-1.8c1.3-.8 2.1-2 2.1-3.4z"/>'),
+      wecom: svg('<path d="M8 4.5c-3 0-5.5 1.9-5.5 4.3 0 1.4.9 2.6 2.2 3.4l-.5 1.7 2-1c.6.2 1.2.2 1.8.2"/><path d="M21.5 13.5c0-2.4-2.3-4.3-5-4.3s-5 1.9-5 4.3 2.3 4.3 5 4.3c.6 0 1.2-.1 1.7-.2l1.9.9-.5-1.6c1.2-.8 1.9-2 1.9-3.4z"/>'),
+      signal: svg('<path d="M12 3.5l7 3.5v5c0 4-3 7.5-7 8.5-4-1-7-4.5-7-8.5v-5z"/><path d="M9 12l2 2 4-4"/>'),
+      yuanbao: svg('<circle cx="12" cy="12" r="8"/><path d="M8.5 14c1 1.3 2 2 3.5 2s2.5-.7 3.5-2"/><circle cx="9.5" cy="10" r=".9" fill="currentColor" stroke="none"/><circle cx="14.5" cy="10" r=".9" fill="currentColor" stroke="none"/>'),
+      bluebubbles: svg('<path d="M21 11.5c0 4-4 7-9 7-1 0-2-.1-2.9-.4L4 20l1.2-3.3C3.8 15.4 3 13.6 3 11.5c0-4 4-7 9-7s9 3 9 7z"/>'),
+      google_chat: svg('<path d="M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17z"/><path d="M8 12h8"/><path d="M12 8v8"/>'),
+      sms: svg('<path d="M3.5 7.5h17v11h-17z"/><path d="M3.5 8.5l8.5 6 8.5-6"/>'),
+      email: svg('<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M3.5 7l8.5 6 8.5-6"/>'),
+      mattermost: svg('<path d="M4 10v4M20 10v4"/><path d="M7 7.5h10M7 16.5h10"/>'),
+      teams: svg('<rect x="9.5" y="7.5" width="10" height="9" rx="1.5"/><path d="M9.5 10.5H4.5v4h2"/><circle cx="7" cy="6.5" r="2"/><circle cx="16.5" cy="5.5" r="1.8"/>'),
+      homeassistant: svg('<path d="M4 10.5L12 4l8 6.5V20h-6v-5H10v5H4z"/>'),
+      webhook: svg('<path d="M9.5 8.5a3.5 3.5 0 1 1 0 7"/><path d="M14.5 15.5a3.5 3.5 0 1 1 0-7"/><path d="M12 12h.01"/>'),
+      /* 定时任务不是真渠道：后端 monitor.js:8142 把它塞进 defs（{name:'定时任务运行记录', icon:'⏰'}），
+         所以它会出现在渠道列表里。给它一个钟表图标，别再回落成纸飞机。 */
+      cron: svg('<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>')
+    };
+  })();
+
   var box = document.getElementById('railChannels');
   if(!box) return;
   var chGroups = _channelSessions || {};
@@ -489,7 +600,7 @@ function renderRailChannels(){
     var def = (_chState.defs && _chState.defs[chId]) || {};
     var lbl = (_chGroupLabels && _chGroupLabels[chId]) || {};
     var chName = def.name || lbl.name || chId;
-    var chIcon = def.icon || lbl.icon || '📨';
+    var chIcon = CH_ICONS[chId] || CH_ICONS._default;
     // 树目录统一模板：与文件夹组共用同一套箭头/动画/热区/缩进/记忆
     var kids = sessions.length ? sessions.slice(0,20).map(function(s){
       var title = (s.title && s.title!=='未命名会话') ? s.title : '新会话';
@@ -499,7 +610,8 @@ function renderRailChannels(){
         '<span class="si-body"><span class="title">'+esc(title)+'</span>'+(meta?'<span class="meta">'+meta+'</span>':'')+'</span>'+
         '<span class="del" title="删除该通道会话" onclick="delChannelSession(\''+esc(chId)+'\',\''+esc(s.id)+'\',event)">×</span></div>';
     }).join('') : '<div class="empty-sess">暂无会话</div>';
-    html += PwTree.node({ key:'ch:'+chId, def:false, icon:esc(chIcon), label:chName,
+    /* 不转义：icon 是内联 SVG，esc 会把尖括号转成文本照样显示出来（文件夹那边也一样直接传）。 */
+    html += PwTree.node({ key:'ch:'+chId, def:false, icon:chIcon, label:chName,
       meta:sessions.length+' 个', body:kids });
   });
   box.innerHTML = html;
@@ -587,10 +699,31 @@ function railGlobalSearchGo(){
   if(window.pwSearch) window.pwSearch(v);
 }
 var _channelViewActive = false;   // 通道会话只读视图状态（聊天页标题显示返回按钮，切页自动退出）
+/* 2026-11-29：渠道会话现在是一个「真会话」——占自己的多会话标签位、有自己的标题，
+   不再借用当前面板会话的壳子去覆写 chatBody。
+   id 用 `chan:<session_id>` 前缀，和面板会话 id 不可能撞；_sessions 里当然没有它，
+   所以 updateHeader / renderSessionTabs 都得认这个前缀，否则标题会被冲掉、标签不出现。 */
+var _channelSessionId = '';       // 当前只读预览的渠道会话 id，形如 chan:xxx
+var _channelSessionTitle = '';    // 它的显示标题（后端没收录时用它兜标题）
+/* 每个渠道标签各自的标题：只用一个 _channelSessionTitle 的话，同时开两个渠道会话时
+   标签栏里两个都显示最后打开那个的名字。键是 chan:<id>，值是标题。 */
+var _channelTabTitles = (function(){ try{ return JSON.parse(localStorage.getItem('hermes_chan_tab_titles')||'{}')||{}; }catch(e){ return {}; } })();
+function _saveChannelTabTitles(){ try{ localStorage.setItem('hermes_chan_tab_titles', JSON.stringify(_channelTabTitles)); }catch(e){} }
+function _isChannelSid(sid){ return typeof sid === 'string' && sid.indexOf('chan:') === 0; }
+function _channelRealSid(sid){ return _isChannelSid(sid) ? sid.slice(5) : sid; }
 function exitChannelView(){
+  /* 2026-11-29：渠道会话现在是真标签，返回 = 切回最近一个面板会话，
+     而不是把正文刷成一句提示（那样会留下一个空壳，用户以为会话被覆盖了）。 */
+  var back = '';
+  for (var i = 0; i < _openTabs.length; i++) {
+    if (!_isChannelSid(_openTabs[i])) { back = _openTabs[i]; break; }
+  }
+  if (!back) back = (_sessions && _sessions.length) ? _sessions[0].id : '';
+  if (back) { switchTab(back); return; }
+  /* 一个面板会话都没有：退回空态 */
   _channelViewActive = false;
+  _channelSessionId = ''; _channelSessionTitle = '';
   window.dispatchEvent(new Event('panel-session-changed'));
-  /* 退出渠道预览要把输入框放回来——以前这一步是 panel-workspace 覆盖这里补的 */
   var composer = document.getElementById('chatComposer'); if(composer) composer.hidden = false;
   var rb = document.getElementById('chReturnBtn'); if(rb) rb.style.display='none';
   var body = document.getElementById('chatBody');
@@ -609,50 +742,108 @@ function toggleChannelGroup(chId){
   var btn = document.querySelector('.pw-tree-node[data-tree-key="ch:'+chId+'"] .pw-tree-toggle');
   if(btn) PwTree.toggle(btn);
 }
+/* 2026-11-29 主人报「微信渠道会话里有大量空白气泡」。
+   实测那条会话 56 条消息：20 条 assistant 的 content 是空串（真正的内容在
+   tool_calls 里），23 条 role='tool' 是工具返回。以前只把 role/content 丢给
+   msgHTML —— tool_calls 被扔掉，于是空正文画成一个 28×24 的空气泡；
+   tool 返回没有对应角色分支，被当成「你」的紫色气泡甩出来。
+   正确做法：把「空正文 + tool_calls」的 assistant 和它后面的 tool 返回配成一组，
+   交给 ToolCard.groupHTML 渲染成可折叠的工具卡片，和活会话里长得一样。 */
+function _chToolArgs(tc){
+  try {
+    var a = (tc.function && tc.function.arguments) || tc.arguments || '';
+    if (typeof a === 'string') { var o = JSON.parse(a); return o; }
+    return a || {};
+  } catch (e) { return {}; }
+}
+function _chToolLabel(name, args){
+  if (!args) return '';
+  if (typeof args === 'string') return args;
+  return args.command || args.path || args.query || args.pattern ||
+         args.text || args.code || args.url || '';
+}
+function channelMessagesHTML(msgs){
+  msgs = msgs || [];
+  var out = [];
+  var batch = [];                 /* 待合并的工具调用 + 结果 */
+  var batchBox = '';
+  function flush(){
+    if (!batch.length) return;
+    var html = (window.ToolCard && ToolCard.groupHTML)
+      ? ToolCard.groupHTML(batch, true, batchBox, '')
+      : '';
+    if (html) out.push(html);
+    batch = []; batchBox = '';
+  }
+  for (var i = 0; i < msgs.length; i++) {
+    var m = msgs[i] || {};
+    var role = m.role || '';
+    var text = (m.content || '');
+    var hasText = !!String(text).trim();
+    /* 工具返回：配到上一组里，不单独出气泡 */
+    if (role === 'tool') {
+      var pend = batch.filter(function (t) { return !t.result; });
+      var target = pend.length ? pend[pend.length - 1] : batch[batch.length - 1];
+      if (target) { target.result = String(text).slice(0, 4000); target.status = 'done'; }
+      continue;
+    }
+    var tcs = m.tool_calls || [];
+    /* assistant 只带 tool_calls、正文为空 → 收进工具组，绝不出空气泡 */
+    if (role === 'assistant' && !hasText && tcs.length) {
+      if (!batchBox) batchBox = 'ch' + i + '_' + Math.random().toString(36).slice(2, 8);
+      tcs.forEach(function (tc) {
+        var fn = (tc.function || {});
+        var args = _chToolArgs(tc);
+        batch.push({
+          tool: fn.name || 'tool',
+          toolCallId: tc.id || tc.call_id || '',
+          label: _chToolLabel(fn.name, args),
+          args: args,
+          status: 'running'
+        });
+      });
+      continue;
+    }
+    /* 有正文的 assistant：先把攒着的工具组吐出来，保持时间顺序 */
+    if (role === 'assistant') {
+      flush();
+      if (!hasText) continue;     /* 既没正文也没工具调用：真·空消息，不出气泡 */
+      var d = document.createElement('div');
+      d.innerHTML = msgHTML({ role: 'assistant', content: text, ts: (m.timestamp || 0) * 1000 });
+      out.push(d.innerHTML);
+      continue;
+    }
+    /* user 等其它角色 */
+    flush();
+    if (!hasText) continue;
+    var du = document.createElement('div');
+    du.innerHTML = msgHTML({ role: role, content: text, ts: (m.timestamp || 0) * 1000 });
+    out.push(du.innerHTML);
+  }
+  flush();
+  return out.join('');
+}
 function openChannelSession(chId, sessionId){
-  scrollChatToBottom();
-  // 通道会话：直接在 WEBUI 聊天窗口加载消息（从 Dashboard API 拉取）
+  /* 2026-11-29 主人报「要点两次才打开、标题不变、不进标签栏、还把当前会话覆盖掉」。
+     根因：这里以前自己改 chatBody.innerHTML 和 chatTitle，完全绕过 openTab ——
+     于是不进多会话、标题被下一次 updateHeader 冲掉、还把面板会话的 DOM 覆写掉。
+     switchTabCore 里 chan: 分支（标签/标题/隐藏输入栏/只读正文/缓存）早就写全了，
+     只是一直没人调用。这里只负责把标题记下来，剩下交给统一入口。 */
+  var key = 'chan:' + sessionId;
   var def = (_chState.defs && _chState.defs[chId]) || {};
-  var chName = def.name || chId;
-  _channelViewActive = true;
-  window.dispatchEvent(new Event('panel-session-changed'));
-  var rb = document.getElementById('chReturnBtn'); if(rb) rb.style.display='inline-flex';
-  // 切换到聊天页
+  var lbl = (_chGroupLabels && _chGroupLabels[chId]) || {};
+  var chName = def.name || lbl.name || chId;
+  var s = null;
+  try {
+    var arr = (_channelSessions && _channelSessions[chId]) || [];
+    for (var i = 0; i < arr.length; i++) { if (arr[i] && arr[i].id === sessionId) { s = arr[i]; break; } }
+  } catch (e) {}
+  var title = (s && s.title && s.title !== '未命名会话') ? s.title : '新会话';
+  _channelTabTitles[key] = title;
+  _saveChannelTabTitles();
   switchPage('chat');
   closeRailIfMobile();
-  // 更新标题
-  var titleEl = document.getElementById('chatTitle');
-  var subEl = document.getElementById('chatSubtitle');
-  if(titleEl) titleEl.textContent = chName + ' 通道会话';
-  if(subEl) subEl.textContent = '加载中…';
-  // 显示 loading
-  var body = document.getElementById('chatBody');
-  if(body) body.innerHTML = '<div class="system-tip">正在加载 '+esc(chName)+' 通道会话消息…</div>';
-  // 拉取消息
-  apiGet('/api/channel-sessions/'+encodeURIComponent(sessionId)+'/messages').then(function(res){
-    if(!res || !res.ok || !res.messages || !res.messages.length){
-      if(body) body.innerHTML = '<div class="system-tip">该通道会话暂无消息记录'+(res&&res.error&&!/fetch|Failed/i.test(res.error)?' ('+esc(res.error)+')':'')+'</div>';
-      if(subEl) subEl.textContent = chName + ' · 0 条消息';
-      return;
-    }
-    var msgs = res.messages;
-    if(subEl) subEl.textContent = chName + ' · ' + msgs.length + ' 条消息' + (res.title ? ' · ' + res.title : '');
-    // 渲染消息到聊天区域
-    var html = '<div class="system-tip" style="background:var(--accent);color:#fff;opacity:.9">📨 '+esc(chName)+' 通道会话（只读） · '+msgs.length+' 条消息</div>';
-    msgs.forEach(function(m){
-      var isUser = (m.role === 'user' || m.role === 'human');
-      var cls = isUser ? 'user' : 'assistant';
-      var label = isUser ? '你' : ('Hermes' + (m.model ? ' · '+m.model : ''));
-      var time = m.timestamp ? fmtDateTime(m.timestamp) : '';
-      var content = m.content || '';
-      // 简单 Markdown 渲染（代码块 + 换行）
-      var rendered = esc(content).replace(/```([\s\S]*?)```/g, '<pre><code>$1</code></pre>').replace(/\n/g, '<br>');
-      html += '<div class="msg '+cls+'"><div class="msg-bubble"><div class="md-text">'+rendered+'</div></div><div class="msg-meta">'+esc(label)+' · '+esc(time)+'</div></div>';
-    });
-    if(body){ body.innerHTML = html; followChatBottom(); }
-  }).catch(function(e){
-    if(body) body.innerHTML = '<div class="system-tip">通道会话服务暂不可用（网关/仪表盘未就绪），请稍后刷新重试</div>';
-  });
+  openTab(key);
 }
 function toggleAgent(id){
   currentAgent = id;
@@ -778,7 +969,17 @@ function captureScrollAnchor(body){
       if(r.bottom > bt+1){
         /* 键用「内容前 48 字」，不用索引：折叠「查看更早 N 条」会让 .msg 数量从 4 变 80，
            索引一换就锚到别的消息上（实测偏 123px）。 */
-        return { txt:(els[i].textContent||'').trim().slice(0,48), off:Math.round(r.top-bt), h:Math.round(r.height), idx:i };
+        /* 【2026-11-29】再补一个「离底部多少像素」的兜底键。正文前 48 字在下面两种
+           情况下会失效：①流式回复中助手气泡内容每秒都在变，48 字对不上；②工具卡/
+           思考块折展开导致同一段文字出现两次。对不上就走 fallbackTop（4 秒前的旧数字），
+           那是把用户送到旧位置，画面来回跳。存一份 fromBottom，内容变了也还认得。 */
+        return {
+          txt:(els[i].textContent||'').trim().slice(0,48),
+          off:Math.round(r.top-bt),
+          h:Math.round(r.height),
+          idx:i,
+          fromBottom:Math.round(body.scrollHeight - body.scrollTop)
+        };
       }
     }
   }catch(e){}
@@ -805,7 +1006,22 @@ function restoreScrollAnchor(body, a, fallbackTop){
       }
     }catch(e){}
   }
-  if(!done) body.scrollTop=fallbackTop;
+  /* 【2026-11-29 修「回复中偶发跳到最顶部」】
+     整片重绘（body.innerHTML = newHtml）那一刻容器高度归零，浏览器会把 scrollTop
+     钳到 0；紧接着 condenseChatBody 又把顶部若干条塞进折叠，高度再变一次。
+     这段时间里如果走 body.scrollTop = fallbackTop，而 fallbackTop 是「重绘开始前
+     记下的旧数字」，它对应的画面早就不是原来那段了 —— 内容比那时长（流式回复就是
+     一直在变长），同一个旧数字就落到很靠上的位置，看上去就是「一下跳到最顶部」。
+     文本锚点对不上时（流式正文每次都在变，必然对不上），改用「离底部多少像素」
+     还原：用户的阅读位置相对底部的距离，在内容只追加的情况下是不变量。 */
+  if(!done){
+    var _fb = Number(a && a.fromBottom);
+    if(isFinite(_fb) && _fb >= 0){
+      body.scrollTop = Math.max(0, body.scrollHeight - _fb);
+    } else {
+      body.scrollTop = fallbackTop;
+    }
+  }
   _chatScroll.lastTop=body.scrollTop;
 }
 
@@ -1241,7 +1457,10 @@ function pollSessionSync(){
       if(newCount === prevCount){
         patchLastMessage(sid);
       } else {
-        loadSessionMessages(sid, false, true, true);   // 拉最新消息，只追加新气泡，保持阅读位置
+        /* 2026-11-29 修：这里是 4 秒轮询，不是用户动作，必须走 silent。
+           上一版传 false 会在用户打字时弹出「正在读取会话」蒙版，把输入区顶掉。
+           违反 tabs.js:853 自己写的「轮询（silent）不挡」。 */
+        loadSessionMessages(sid, true, true, true);   // 拉最新消息，只追加新气泡，保持阅读位置
       }
       // 另一窗口刚发来新用户消息且回复尚未落盘 → 显示「正在回复」提示
       var body = document.getElementById('chatBody');
@@ -1325,13 +1544,16 @@ function splitContent(content){
        播放器和文件名本身就在附件区。
    剥完真的一无所有时退回原文，宁可难看也别把用户的话吞了。 */
 function stripInjections(t){
-  var s = String(t || '');
+  var orig = String(t || '');
+  var s = orig;
   // 尾部能力清单：从【本轮参考上下文】一直到结尾
   s = s.replace(/【本轮参考上下文】[\s\S]*$/, '');
   // 有的版本没带小标题，直接是这一行
   s = s.replace(/本轮可用的本机能力：[\s\S]*$/, '');
-  // 画板生图指令段：到下一个小标题或结尾
-  s = s.replace(/【画板生图】[\s\S]*?(?=\n\s*【|$)/g, '');
+  /* 画板生图指令段（2026-11-29 修空气泡）：整段删掉会让纯画板消息剥成空，
+     气泡只剩 28×24 空壳。改为保留「提示词：」后面的正文 —— 那才是用户
+     在画板里真正想画的那句话，本来就该出现在气泡里。 */
+  s = s.replace(/【画板生图】[\s\S]*?提示词：/g, '');
   // 语音转写失败提示（全角/半角括号都算）
   s = s.replace(/[（(]语音消息，转写没成功，请直接听附件[）)]/g, '');
   /* 长期目标（2026-11-19）：sendRaw 把 localStorage 里的目标拼在正文末尾，
@@ -1339,7 +1561,9 @@ function stripInjections(t){
      这段就整段露出来。扫 96 个会话确认有 2 条真被用户看见过。 */
   s = s.replace(/\n+【长期目标】[\s\S]*$/, '');
   s = s.replace(/\n{3,}/g, '\n\n').trim();
-  return s || '';
+  /* 全剥光时退回原文（2026-11-29 落实上面注释；以前 return s || '' 会把画板消息
+     剥成空串，气泡只剩 28×24 空壳。宁可难看也别把用户的话吞了。） */
+  return s || orig.trim();
 }
 function toggleCronLead(btn){
   var box = btn.closest('.msg.cron-lead');
@@ -1518,8 +1742,17 @@ function fmtDurMs(ms){
 }
 function _sbTickNow(bar){
   if(!bar || bar.hidden) return;
+  /* 【2026-11-29 修「本轮已结束，计时器还在走」】
+     1s 心跳只认 data-start，不看这条生命是不是已经终结。收尾路径（clearBubbleStatus
+     淡出 190ms 期间、或状态条被切成 sb-done 之后）只要 data-start 还在，心跳就一直
+     往里写新耗时 —— 用户看到的正是「气泡任务早结束了，右边计时器还在跳」。
+     终态一律停止计时并把耗时定格在结束时那一刻（data-end-ms 由收尾方写入）。 */
+  if(bar.classList.contains('sb-done')) return;
   var st = Number(bar.getAttribute('data-start')||0); if(!st) return;
-  var t = bar.querySelector('.sb-time'); if(t) t.textContent = '🕒 '+_sbElapsed(st);
+  var t = bar.querySelector('.sb-time'); if(!t) return;
+  var _end = Number(bar.getAttribute('data-end-ms')||0);
+  if(_end > 0){ t.textContent = '🕒 '+fmtDurMs(_end); return; }
+  t.textContent = '🕒 '+_sbElapsed(st);
 }
 /* 状态条落位（2026-11-13 用户第 40 条）：气泡正文之下、工具调用之上。
    历史/流式/durable 三条渲染路径的模板都已按这个顺序拼节点，这里再兜一次——
@@ -1600,6 +1833,23 @@ function clearBubbleStatus(root, delay){
   if(!root) return;
   var bar = root.querySelector('.msg-statusbar');
   if(!bar || bar.hidden) return;
+  /* 【2026-11-29】sb-done 是「这一轮怎么结束的」定格卡（✅ 完成 🕒12s / ⏹ 已停止），
+     属于历史内容，只能由重绘替换，不能被「收掉实时状态」的逻辑清掉。
+     上一版 refreshQueue 的兜底不问类型一律 clear，把已经跑完的结束卡全抹了 ——
+     主人看到的就是「气泡最后没有完成状态卡」。 */
+  if(bar.classList.contains('sb-done')) return;
+  /* 收尾时把耗时定格：1s 心跳会一直往 .sb-time 里写，
+     不在这里把终点钉住，淡出那 190ms 里数字还在涨，用户看到的就是
+     「明明已经结束了，计时器还在走」。定格值写进 data-end-ms，_sbTickNow 认它。 */
+  try{
+    var _st0 = Number(bar.getAttribute('data-start')||0);
+    if(_st0 > 0 && !Number(bar.getAttribute('data-end-ms')||0)){
+      var _ms0 = Math.max(0, Date.now() - _st0);
+      bar.setAttribute('data-end-ms', String(_ms0));
+      var _t0 = bar.querySelector('.sb-time');
+      if(_t0) _t0.textContent = '🕒 ' + fmtDurMs(_ms0);
+    }
+  }catch(_){}
   /* 代次令牌：淡出过程中来了新动作，旧定时器必须自己作废。
      没有这道闸，clear(190ms) 与 set 相邻触发时会出现「新文案刚出来就被隐藏、
      下一个事件又点亮」的闪动（2026-11-14 实测量到 clear 后 5ms 又来一次 clear）。 */

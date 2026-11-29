@@ -2362,6 +2362,7 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
                   const _lbl = toolEvent.label || toolEvent.command || toolEvent.summary;
                   if (_lbl) _ex.label = _lbl;
                   if (toolEvent.toolZh) _ex.toolZh = toolEvent.toolZh;
+                  if (toolEvent.args && !_ex.args) _ex.args = toolEvent.args;
                 } else {
                   responseTools.push({
                     tool: toolEvent.tool,
@@ -2370,6 +2371,7 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
                     emoji: toolEvent.emoji || "",
                     label: toolEvent.label || toolEvent.command || toolEvent.summary || "",
                     toolZh: toolEvent.toolZh || toolEvent.tool || "工具",
+                    args: toolEvent.args || null,
                     result: (toolEvent.result || "").slice(0, 4000),
                   });
                 }
@@ -2750,6 +2752,35 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
     }, 1000);
 
     let timedOutByTimer = false;
+    /* 【2026-11-29 修复】工具执行期间网关不吐任何事件：tool.started 发一次，
+       跑完才有 tool.completed，中间几十分钟全是静默。而 armTimeout 只在收到上游
+       事件时重置 —— 一个跑超过 5 分钟的工具（execute_code 长脚本、大文件下载），
+       必然被判「模型 5 分钟没有返回任何数据（超时中断）」，明明模型没超时，
+       是工具在干活。气泡那边同理：一个字节没收到，状态栏就一直挂在「正在执行」，
+       看起来像死循环计时。
+       修法：记下当前在跑的工具集合，空闲计时器到期时先看它们 ——
+       还有工具在跑就顺延，不判超时。工具跑完（tool.completed）把窗口收紧回正常值。
+       activityRef 由各 provider 循环外的统一入口 maintain，避免每轮重建。 */
+    const runningTools = new Set();
+    let toolsInFlightSince = 0;
+    const _armTimeoutRef = { fn: null };
+    /* 【2026-11-29】工具执行期心跳：网关在工具跑的时候一个字节都不吐，
+       前端状态栏只能干等，6 分钟后就只能判定「连接超时」。这里每 20 秒往
+       连接里塞一条 keepalive，告诉前端「我还活着、正在跑 xx 工具」。
+       只发 keepalive 标记，不掺业务字段，不影响消息内容。 */
+    let toolHeartbeatTimer = null;
+    const _startToolHeartbeat = () => {
+      if (toolHeartbeatTimer) return;
+      toolHeartbeatTimer = setInterval(() => {
+        if (!runningTools.size) { clearInterval(toolHeartbeatTimer); toolHeartbeatTimer = null; return; }
+        try {
+          sendJSON({ keepalive: true, tool_running: Array.from(runningTools).join(',') });
+        } catch (e) { /* 连接已断：不用管，外层会收尾 */ }
+      }, 20000);
+    };
+    const _stopToolHeartbeat = () => {
+      if (toolHeartbeatTimer) { clearInterval(toolHeartbeatTimer); toolHeartbeatTimer = null; }
+    };
     for (let i = 0; i < allProviders.length; i++) {
       if (stopCtrl.signal.aborted) break;
       const provider = allProviders[i];
@@ -2770,19 +2801,54 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
           if (timeoutTimer) clearTimeout(timeoutTimer);
           timeoutTimer = setTimeout(() => { timedOutByTimer = true; timeoutController.abort(); }, ms || PROVIDER_TIMEOUT_MS);
         };
-        armTimeout();
+        /* 【2026-11-29】带工具感知的重新计时：工具在跑就按 TOOL_WAIT 的粒度
+           续命，别在工具执行中途关掉上游。工具全跑完才回到标称窗口。 */
+        const armTimeoutToolAware = (ms) => {
+          if (timeoutTimer) clearTimeout(timeoutTimer);
+          const base = ms || PROVIDER_TIMEOUT_MS;
+          const wait = runningTools.size ? Math.min(base, 60000) : base;
+          timeoutTimer = setTimeout(() => {
+            if (runningTools.size) {
+              /* 还有工具在跑：模型没超时，是工具在干活。顺延再等，并把
+                 「最后活动时间」推到现在，让上层的心跳/日志别把它当卡死。 */
+              toolsInFlightSince = toolsInFlightSince || Date.now();
+              log(`[Chat] 工具执行中(${Array.from(runningTools).join(',')})，空闲计时顺延 ${Math.round(wait / 1000)}s session=${sessionId}`);
+              armTimeoutToolAware(ms);
+              return;
+            }
+            timedOutByTimer = true;
+            timeoutController.abort();
+          }, wait);
+        };
+        _armTimeoutRef.fn = armTimeoutToolAware;
+        armTimeoutToolAware();
         const signal = combineSignals([timeoutController.signal, stopCtrl.signal]);
 
         const upstream = await chatRequest(provider, normalizedMessage, history, signal, sessionId);
             {const linked=getSession(sessionId);if(linked&&recordGatewaySession(linked,upstream,{streamId}))saveSession(linked);}
 
         const localParser = createSSEParser(
-          (delta) => { armTimeout(); fullReply += delta; sendJSON({ delta }); cacheEntry.reply = fullReply; },
+          (delta) => { armTimeoutToolAware(); fullReply += delta; sendJSON({ delta }); cacheEntry.reply = fullReply; },
           () => {},
           (err) => { requestError = err; sendJSON({ error: err }); cacheEntry.error = err; },
           (toolEvent) => {
-            armTimeout();
+            armTimeoutToolAware();
             hadToolCalls = true;
+            /* 【2026-11-29】把工具生命周期记进 runningTools：
+               started/执行中 → 加；completed/done/error → 删。
+               它是「模型没超时、是工具在干活」的唯一判据。 */
+            try {
+              const _tid0 = toolEvent.toolCallId || toolEvent.tool || "tool";
+              const _st0 = String(toolEvent.status || "").toLowerCase();
+              const _isEnd = /^(done|completed|complete|success|error|failed|interrupted|cancelled)$/.test(_st0);
+              if (_isEnd) {
+                runningTools.delete(_tid0);
+                if (!runningTools.size) { toolsInFlightSince = 0; _stopToolHeartbeat(); }
+              } else {
+                runningTools.add(_tid0);
+                _startToolHeartbeat();
+              }
+            } catch (e) {}
             sendJSON({ tool_progress: toolEvent });
             const _tid = toolEvent.toolCallId || toolEvent.tool || "tool";
             const _ex = responseTools.find(t => (t.toolCallId || t.tool) === _tid);
@@ -2793,6 +2859,7 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
               const _lbl = toolEvent.label || toolEvent.command || toolEvent.summary;
               if (_lbl) _ex.label = _lbl;
               if (toolEvent.toolZh) _ex.toolZh = toolEvent.toolZh;
+              if (toolEvent.args && !_ex.args) _ex.args = toolEvent.args;
             } else {
               responseTools.push({
                 tool: toolEvent.tool,
@@ -2801,6 +2868,7 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
                 emoji: toolEvent.emoji || "",
                 label: toolEvent.label || toolEvent.command || toolEvent.summary || "",
                 toolZh: toolEvent.toolZh || toolEvent.tool || "工具",
+                args: toolEvent.args || null,
                 result: (toolEvent.result || "").slice(0, 4000),
               });
             }
@@ -2818,14 +2886,14 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
             } catch {}
             sendJSON({ usage });
           },
-          (r) => { armTimeout(); sendJSON({ reasoning: r }); },
+          (r) => { armTimeoutToolAware(); sendJSON({ reasoning: r }); },
           (clarifyEvent) => {
             /* 2026-11-12：clarify 是「等人点按钮」，不是「模型卡住」。
              * 以前这里沿用 300s 空闲超时，用户没在 5 分钟内点选，整轮直接被判
              * 「模型 5 分钟没有返回任何数据」中断（14:22 那次就是这么死的，
              * clarify 自己配的是 600s，压根等不到）。等待窗口按 clarify_timeout
              * 放宽，回答后正常的工具事件会把计时器重新收紧回 300s。 */
-            armTimeout(clarifyWaitMs());
+            armTimeoutToolAware(clarifyWaitMs());
             sendJSON({ clarify: clarifyEvent });
             log(`[Clarify] request pushed session=${sessionId} id=${clarifyEvent && clarifyEvent.clarify_id} wait=${Math.round(clarifyWaitMs() / 1000)}s`);
           },
@@ -2859,6 +2927,7 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
         if (fullReply || hadToolCalls || stopCtrl.signal.aborted) break;
       } finally {
         clearTimeout(timeoutTimer);
+        _stopToolHeartbeat();
       }
     }
 
@@ -4418,12 +4487,12 @@ const handleMaintenance = createMaintenanceHandler({checkToken, repositories: [
     /* 只读查分支 head 用；token 从环境变量拿，不写进代码。
        没有 token 时 ls-remote 那条本来就会失败，此时退化成"未确认"而不是报错。 */
     api: (process.env.GITEA_URL || '').replace(/\/+$/, ''),
-    owner: 'hermes-study', repo: 'fnos-hermes-agent', branch: 'main',
+    owner: 'hermes-study', repo: 'chates-dev', branch: 'main',
     token: process.env.GITEA_TOKEN || '',
     envFile: join(DATA_DIR, '.env'),
     /* 点开跳 Gitea 提交页。这里只填相对段，giteaRelease() 会用 .env 里的
        GITEA_URL 兜底拼成绝对地址；两边都拿不到就不给链接，别给个 404。 */
-    webUrlPath: '/hermes-study/fnos-hermes-agent/commits/main'},
+    webUrlPath: '/hermes-study/chates-dev/commits/main'},
   github: {owner: 'vector9584', repo: 'chates'},
 }});
 const handleUsage = createUsageHandler({python: join(VENV_BIN, PY_BIN), serverRoot: join(APP_DIR, 'server'), dataRoot: DATA_DIR,panelRoot:join(VAR_DIR,'panel-state')});
@@ -4444,7 +4513,9 @@ const handleCronUpdate = createCronUpdateHandler({
   getHome: () => { const profile = _cronProfileName(); return profile && profile !== 'default' ? join(DATA_DIR, 'profiles', safeId(profile)) : DATA_DIR; },
 });
 
-/* 站内问题反馈：落 <DATA_DIR>/var/issues/issues.jsonl，不依赖 GitHub 账号。 */
+
+/* 站内问题反馈：落 <DATA_DIR>/var/issues/issues.jsonl，不依赖 GitHub 账号。
+   发布版必须有这条（普通用户提反馈的默认路径）；本机全量仓 2026-11-29 已改成只走 GitHub。 */
 const issueStore = createIssueStore({ home: DATA_DIR });
 const handleIssue = createIssueHandler({ store: issueStore, checkToken });
 
