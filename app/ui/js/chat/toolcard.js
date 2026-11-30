@@ -31,9 +31,25 @@ window.ToolCard = (function(){
      2026-11-13 那句「默认全部关闭」只针对 collapsed；当时把 expanded 缩成
      「仅执行中的卡自动跟开」，结果三个选项里两个在历史里毫无区别，
      名字也叫人看不懂 —— 这次改回「所见即所得」。 */
-  function autoOpen(){ return !!(window.panelToolsMode && panelToolsMode()==='expanded'); }
+  function autoOpen(){ return cfg().expanded; }
   /* 盒子（「已调用 N 个工具」那一层）要不要默认摊开 */
-  function boxOpen(){ return !!(window.panelToolsMode && panelToolsMode()==='expanded'); }
+  function boxOpen(){ return cfg().expanded; }
+
+  /* 显示参数的唯一入口（2026-11-30 专题整合）。
+     设置面板里「工具调用」那一行写什么，全站就只从这一处读：
+       mode    collapsed | expanded | hidden
+       maxH    展开区高度上限（px）—— 超出在框里滚，不再出现第二层「展开全部」
+     以前 mode 从 localStorage 读、每条渲染路径自己判一遍、高度写死在 CSS 340px，
+     于是「设置成展开、流式里却收着」「历史 340px、别处另一副样子」这类事反复出现。 */
+  function cfg(){
+    var chat = {};
+    try{ chat = (window.PV && PV.Store && PV.Store.load().chat) || {}; }catch(_){}
+    var mode = (window.panelToolsMode && panelToolsMode()) ||
+               (chat.tools_hidden ? 'hidden' : (chat.tools_collapse===false ? 'expanded' : 'collapsed'));
+    var h = parseInt(chat.tools_max_h, 10);
+    if(!(h>=120 && h<=1200)) h = 340;
+    return { mode:mode, expanded:mode==='expanded', hidden:mode==='hidden', maxH:h };
+  }
 
   function e(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
   function keyCard(el){ return el.getAttribute('data-tk') || el.getAttribute('data-tid') || ''; }
@@ -158,20 +174,23 @@ window.ToolCard = (function(){
   function isPlainObj(v){ return v && typeof v==='object' && !Array.isArray(v); }
   function lines(s){ return String(s==null?'':s).split('\n'); }
 
-  /* 长文本块：超过 14 行或 1600 字就折起来，折叠本体交给原生 <details>，不写 JS 状态 */
-  function blockText(s, cls){
+  /* 长文本块：不折叠、不截断（2026-11-30 主人原话：「本来工具就折叠，展开工具实际
+     情况又折叠，结果你又来一个折叠，我不是给你控制了上下的高度吗，滚动就行了」）。
+     本体只有 <pre>，高度上限由 CSS var(--tool-out-h) 控制，超出在框里滚。
+     lang 给了就上语法高亮（CodeHL，见 highlight.js）；没给就纯转义。 */
+  function blockText(s, cls, lang, key){
     var t = String(s==null?'':s).replace(ANSI,'').replace(/\s+$/,'');
-    var ls = lines(t), n = ls.length;
-    var head = ls.slice(0,14).join('\n');
-    if(head.length>1600) head = head.slice(0,1600)+'\n…';
-    var short = (n<=14 && t.length<=1600);
-    if(short) return '<pre class="tool-code '+(cls||'')+'">'+e(t)+'</pre>';
-    return '<div class="tool-clip"><pre class="tool-code '+(cls||'')+'">'+e(head)+'</pre>'+
-           '<details class="tool-more"><summary>展开全部 · '+n+' 行 / '+t.length+' 字</summary>'+
-           '<pre class="tool-code '+(cls||'')+'">'+e(t)+'</pre></details></div>';
+    if(!t.trim()) return '';
+    var HL = window.CodeHL;
+    var lg = lang || (HL ? HL.langFor(key||'', t) : '');
+    var paint = function(txt){
+      return (HL && lg && lg!=='text') ? HL.html(txt, lg) : e(txt);
+    };
+    var clsAll = 'tool-code ' + (cls||'') + (lg && lg!=='text' ? (' hl-'+lg) : '');
+    return '<pre class="'+clsAll.trim()+'">'+paint(t)+'</pre>';
   }
 
-  function valHTML(v, depth){
+  function valHTML(v, depth, keyHint){
     depth = depth||0;
     /* 太深就别再往下拆了，否则一张 3 层嵌套的 JSON 会把卡撑成一棵树 */
     if(depth>=3 && (typeof v==='object' && v!==null)) return blockText(JSON.stringify(v,null,2));
@@ -200,13 +219,13 @@ window.ToolCard = (function(){
       if(scalars) return '<div class="tool-rows">'+v.map(function(x){
         return '<div class="tool-row"><span class="tool-v-str">'+e(String(x).replace(ANSI,''))+'</span></div>';
       }).join('')+'</div>';
-      /* 对象数组：每项一行小卡，depth 限一层，再深就交给折叠 */
+      /* 对象数组：每项一行小卡；嵌套数组不再套「N 项」折叠，交给高度上限滚 */
       var rows = v.map(function(x,i){
         if(isPlainObj(x)) return '<div class="tool-item"><span class="tool-item-idx">'+(i+1)+'</span>'+
           '<div class="tool-item-body">'+kvList(x, depth+1)+'</div></div>';
         return '<div class="tool-item"><span class="tool-item-idx">'+(i+1)+'</span><div class="tool-item-body">'+valHTML(x,depth+1)+'</div></div>';
       }).join('');
-      if(depth>=1) return '<details class="tool-more"><summary>'+v.length+' 项</summary>'+rows+'</details>';
+      if(depth>=1) return '<div class="tool-items tool-scroll">'+rows+'</div>';
       return '<div class="tool-items">'+rows+'</div>';
     }
     if(isPlainObj(v)) return kvList(v, depth+1);
@@ -235,6 +254,12 @@ window.ToolCard = (function(){
     return isPlainObj(v);
   }
 
+  /* 字段名里这几个词是「这值属于哪一类」的标签，不是数据：主人点名不要显示
+     （command / code / analysis）。值本身已经把话说完，标题留着只是噪音。 */
+  function isTypeKey(k){
+    return /^(command|cmd|code|script|source|analysis|args?|input|params?)$/i.test(String(k||'').trim());
+  }
+
   /* 字段列表：短值一行（键左值右），块值竖排（键当小标题，块占满整宽）。
      两列 grid 不行 —— 块级内容一进右列就变成窄条黑窗。 */
   function kvList(obj, depth){
@@ -242,9 +267,10 @@ window.ToolCard = (function(){
     if(!ks.length) return '<span class="tool-v-null">空</span>';
     var rows = ks.map(function(k){
       var v = obj[k], blk = isBlockVal(v);
-      return '<div class="tool-f'+(blk?' is-block':'')+'">'+
-               '<span class="tool-f-k">'+e(k)+'</span>'+
-               '<div class="tool-f-v">'+valHTML(v, depth||0)+'</div>'+
+      var hideK = isTypeKey(k) && blk;      // 类型词 + 块级值 → 标题省掉
+      return '<div class="tool-f'+(blk?' is-block':'')+(hideK?' no-k':'')+'">'+
+               (hideK ? '' : '<span class="tool-f-k">'+e(k)+'</span>')+
+               '<div class="tool-f-v">'+valHTML(v, depth||0, k)+'</div>'+
              '</div>';
     }).join('');
     return '<div class="tool-fields'+(depth>1?' is-nested':'')+'">'+rows+'</div>';
@@ -254,7 +280,7 @@ window.ToolCard = (function(){
   function cmdHTML(cmd){
     var t = String(cmd||'').replace(ANSI,'').replace(/\s+$/,'');
     if(!t) return '';
-    return '<div class="tool-cmd is-cmd">'+blockText(t,'is-shell')+'</div>';
+    return '<div class="tool-cmd is-cmd">'+blockText(t,'is-shell','shell')+'</div>';
   }
 
   /* diff：+ 绿 / - 红 / @@ 主题色，别的保持灰 —— 一眼看出改了哪几行 */
@@ -312,7 +338,7 @@ window.ToolCard = (function(){
     });
     var h = '';
     if(hasRest) h += kvList(rest,1);
-    if(bodyKey) h += '<div class="tool-sub">'+blockText(obj[bodyKey], err?'is-err':'')+'</div>';
+    if(bodyKey) h += '<div class="tool-sub">'+blockText(obj[bodyKey], err?'is-err':'', null, bodyKey)+'</div>';
     return wrap(h || valHTML(obj,0));
   }
 
@@ -328,16 +354,45 @@ window.ToolCard = (function(){
     return '<div class="tool-cmd is-args"><span class="tool-cmd-label">参数</span>'+valHTML(obj,0)+'</div>';
   }
 
+  /* 同一段话被画两遍（2026-11-30 主人点名「执行代码」处上下两个同构元素）。
+     来源：label/command 是服务端从参数里摘出来的预览，args 里本来就有原文。
+     判据不是「结构像」，是「文字是不是同一段」：拿预览去 args 各值里找，
+     找到就认定重复，保留下面那份（带完整参数与高亮的那份）。 */
+  function labelDupes(label, obj){
+    var t = String(label==null?'':label).trim().replace(/…$/,'');
+    if(t.length < 8) return false;               // 太短的词容易误伤
+    var hit = false;
+    (function walk(o){
+      if(hit || !o || typeof o!=='object') return;
+      Object.keys(o).forEach(function(k){
+        if(hit) return;
+        var v = o[k];
+        if(typeof v==='string'){
+          var s = v.trim();
+          if(s.indexOf(t) === 0 || s.indexOf(t) >= 0) hit = true;
+        } else if(v && typeof v==='object') walk(v);
+      });
+    })(obj);
+    return hit;
+  }
+
   function bodyHTML(tp, S){
     var label = tp.label || tp.command || tp.summary || '';
     var raw = String(label||'');
     var h = '';
     var isTodo = (tp.tool === 'todo' || tp.tool === 'todo_tool' || tp.tool === 'todos');
     var th = isTodo ? todoHTML(tp) : '';
+    var argsObj = isTodo ? null : parseAny(tp.args);
     if(th) h += th;
     /* todo 的英文摘要（"planning 3 task(s)"）有清单时就是噪音，不印 */
-    if(tp.command && !th){ h += cmdHTML(tp.command); }
-    else if(raw.trim() && !th){ h += '<div class="tool-cmd is-line">'+e(raw)+'</div>'; }
+    if(tp.command && !th){
+      /* 命令行若是从参数里摘出来的预览，参数区已经会画出原文 → 不再重复一遍 */
+      if(!labelDupes(tp.command, argsObj)) h += cmdHTML(tp.command);
+    }
+    else if(raw.trim() && !th && !isTypeKey(raw) && !labelDupes(raw, argsObj)){
+      /* isTypeKey：command/code/analysis 是「这值属于哪一类」的标签，不是内容，不印 */
+      h += '<div class="tool-cmd is-line">'+e(raw)+'</div>';
+    }
     if(!isTodo) h += argsHTML(tp, raw);
     if(!isTodo) h += resultHTML(tp.result, S);
     return h;
@@ -385,9 +440,20 @@ window.ToolCard = (function(){
     return out;
   }
 
+  /* 盒子标题（「已调用 N 个工具 · 1 个执行中」）—— 全站唯一一份。
+     以前流式（compose.js updateToolSummary）和历史（groupHTML）各写各的：
+     流式先显示「工具调用」再改成「已调用 N 个工具」，历史一上来就是后者；
+     流式还从不写「执行中」，于是同一轮在跑和跑完长得不一样。 */
+  function boxText(list, runningCount){
+    var n = (typeof list==='number') ? list : (list||[]).length;
+    var r = (typeof runningCount==='number') ? runningCount
+          : (list||[]).filter(function(t){ return statusOf(t,false).running; }).length;
+    return '已调用 '+n+' 个工具' + (r>0 ? (' · '+r+' 个执行中') : '');
+  }
+
   function groupHTML(tools, hist, boxId, turn){
     if(!tools || !tools.length) return '';
-    if(window.panelToolsMode && panelToolsMode()==='hidden') return '';
+    if(cfg().hidden) return '';
     var list = merge(tools);
     var box = boxId || ('b'+Math.random().toString(36).slice(2,9));
     /* 用户手动点过就照用户的（st.box 有值即为准），没点过才看设置：
@@ -395,7 +461,7 @@ window.ToolCard = (function(){
     var open = (st.box[box]===true) || (st.box[box]!==false && boxOpen());
     return '<details class="tool-calls" data-box="'+e(box)+'"'+(open?' open':'')+'>'+
              '<summary class="tool-summary"><span class="tc-ico">🛠</span>'+
-             '<span class="tc-text">已调用 '+list.length+' 个工具</span>'+CHEV+'</summary>'+
+             '<span class="tc-text">'+e(boxText(list))+'</span>'+CHEV+'</summary>'+
              '<div class="tool-list">'+list.map(function(t,i){ return cardHTML(t,hist,turn,i===list.length-1); }).join('')+'</div>'+
            '</details>';
   }
@@ -417,6 +483,8 @@ window.ToolCard = (function(){
     if(head) head.innerHTML = headHTML(merged, S);
     var body = cardEl.querySelector('.tool-body');
     if(body) body.innerHTML = bodyHTML(merged, S);
+    /* 完成事件才带 toolCallId 的情况：补上 data-tid，历史/流式两边的键才对得上 */
+    if(tp.toolCallId && !cardEl.getAttribute('data-tid')) cardEl.setAttribute('data-tid', tp.toolCallId);
     if(st.card[keyCard(cardEl)]===undefined){        // 用户没点过才跟状态走
       if(S.running && autoOpen()) cardEl.open = true;
     }
@@ -446,5 +514,9 @@ window.ToolCard = (function(){
 
   bind();
   return { summaryHTML:summaryHTML, cardHTML:cardHTML, groupHTML:groupHTML, upsert:upsert, paint:paint, bind:bind, state:st,
+           cfg:cfg, boxText:boxText, setHeight:function(px){
+             var h=parseInt(px,10); if(!(h>=120&&h<=1200)) return;
+             document.documentElement.style.setProperty('--tool-out-h', h+'px');
+           },
            openOf:function(k){ return st.card[k]; } };
 })();

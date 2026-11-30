@@ -23,7 +23,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="小肥鱼">
-  <link rel="stylesheet" href="css/base.css?v=ad6352bb07">
+  <link rel="stylesheet" href="css/base.css?v=eab9cb78a7">
   <link rel="stylesheet" href="css/ui-components.css?v=9ca04aa02d">
 <script src="scripts/marked.min.js?v=606c428a1a"></script>
 <script src="scripts/purify.min.js?v=fd4f07a2e5"></script>
@@ -694,6 +694,7 @@
               <div class="setting-row"><div><div class="label">名称与头像</div><div class="desc">设置你的署名与默认助手身份，历史消息保留原署名。</div></div><button class="btn" onclick="pwIdentity()">编辑身份</button></div>
               <div class="setting-row"><div><div class="label">朗读声音</div><div class="desc">选择 Windows 语音、系统回退与音色，并试听实际合成。</div></div><button class="btn" onclick="openVoiceSettings()">设置声音</button></div>
               <div class="setting-row"><div><label class="label" for="settingsToolsMode">工具调用怎么显示</label><div class="desc" id="settingsToolsModeDesc">收成一行，点一下看明细。</div></div><select id="settingsToolsMode" disabled><option value="collapsed">摘要折叠</option><option value="expanded">全部展开</option><option value="hidden">完全隐藏</option></select></div>
+            <div class="setting-row"><div><label class="label" for="settingsToolsMaxH">展开区高度（px）</label><div class="desc">工具输出超过这个高度就在框里滚动，不会再套一层「展开全部」。</div></div><input id="settingsToolsMaxH" type="number" min="120" max="1200" step="20" value="340" disabled style="width:96px"></div>
               <div class="setting-row"><div><div class="label">启用长期记忆</div><div class="desc">跨会话保留关键上下文</div></div><button type="button" class="toggle" id="memToggle" role="switch" aria-checked="false" aria-label="启用长期记忆" onclick="toggleMemory()"></button></div>
               <div class="setting-row"><div><div class="label">记忆字符上限</div><div class="desc">超过上限自动压缩旧记忆</div></div><div class="mem-limit-ctl"><input type="range" id="memLimit" min="500" max="8000" step="100" value="2200" oninput="updateMemLimit(this.value)" aria-label="记忆字符上限" aria-valuetext="2200 字符"><span id="memLimitVal">2200</span></div></div>
             </div>
@@ -761,14 +762,15 @@
 <script src="js/core/ui-kit.js?v=2756c6cf72"></script>
 <script src="js/core/api.js?v=8e7dd4b558"></script>
 <script src="js/core/markdown.js?v=08fc3991bf"></script>
-<script src="js/chat/toolcard.js?v=6e2c23196d"></script>
-<script src="js/chat/tabs.js?v=b693ca4c33"></script>
+<script src="js/chat/highlight.js?v=59e1cfd878"></script>
+<script src="js/chat/toolcard.js?v=b61013eec4"></script>
+<script src="js/chat/tabs.js?v=6cfa6d458d"></script>
 <script src="js/panels/workspace.js?v=c460ef2b8c"></script>
 <script src="js/panels/terminal.js?v=3d002036ff"></script>
 <script src="js/chat/message-ops.js?v=ee9737528c"></script>
 <script src="js/chat/roundtable.js?v=71e58827da"></script>
 <script src="js/chat/new-dialog.js?v=ed8ca9d028"></script>
-<script src="js/chat/compose.js?v=9f88047d64"></script>
+<script src="js/chat/compose.js?v=7d025a483d"></script>
 <script src="js/chat/canvas.js?v=8c78f3a06f"></script>
 <script src="js/core/think-intensity.js?v=f00c2b2301"></script>
 <script src="js/core/mini-popup.js?v=3a1c46bcb9"></script>
@@ -796,7 +798,7 @@
 <script src="js/panel-compress-ui.js?v=ed61d9c5d3"></script>
 <script src="js/panel-slash.js?v=c162e6e9de"></script>
 <link rel="stylesheet" href="css/panel-durable.css?v=f64412dbba">
-<script src="js/panel-durable.js?v=145f47ae98"></script>
+<script src="js/panel-durable.js?v=b620adad92"></script>
 <script src="js/panel-tooltip.js?v=21a598a9e9"></script>
 <script src="js/panel-cron-editor.js?v=742c2739cb"></script>
 <script src="js/panel-cron-hooks-ui.js?v=bed7905cb4"></script>
@@ -828,7 +830,7 @@
 <script src="js/panel-channel-pairing-ui.js?v=41bbe1cb0e"></script>
 <script src="js/panel-channels-ui.js?v=79ed9a6973"></script>
 <script src="js/panel-typing-ui.js?v=f308c7637c"></script>
-<script src="js/panel-settings.js?v=708555b954"></script>
+<script src="js/panel-settings.js?v=53afb04e83"></script>
 <script src="js/panel-maintenance-ui.js?v=giteacard1211"></script>
 <script src="js/panel-config-recovery-ui.js?v=c8f1726853"></script>
 <script src="js/panel-plans-ui.js?v=d1ddc290cb"></script>

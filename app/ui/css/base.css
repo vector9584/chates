@@ -2,6 +2,7 @@
 /* ===== inlined styles.css (V17) ===== */
 
     :root{
+  --tool-out-h:340px;   /* 工具展开区高度上限：设置面板「工具调用」那一行可调 */
       --bg0:#eef0f4; --bg1:#f4f5f7; --bg2:#ffffff; --bg3:#e8eaed;
       --card:#ffffff; --muted:#6b7280;
       --border:#d0d4da; --border2:#9ca3af;
@@ -2041,8 +2042,8 @@ body.bp-restoring #chatBody{opacity:0}
 
 /* 命令行区块 */
 .tool-code{margin:0;padding:9px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
-  font-size:12px;line-height:1.6;color:var(--text);background:var(--bg3);border:1px solid var(--border);
-  border-radius:var(--radius-sm);white-space:pre-wrap;word-break:break-word;max-height:340px;overflow:auto;tab-size:2}
+  font-size:12px;line-height:1.6;color:var(--text);background:var(--bg3);border:0;
+  border-radius:6px;white-space:pre-wrap;word-break:break-word;max-height:var(--tool-out-h,340px);overflow:auto;tab-size:2}
 body.theme-dark .tool-code{background:var(--bg1);border-color:var(--border2)}
 .tool-code.is-shell{border-left:3px solid var(--accent);color:var(--text)}
 /* 只有工具卡、没有正文的消息：气泡是 justify-self:start（shrink-to-fit），
@@ -2053,7 +2054,7 @@ body.theme-dark .tool-code{background:var(--bg1);border-color:var(--border2)}
    white-space / background / border —— 实测 computed white-space 变成 pre，
    长命令就横向滚出卡片（主人看到的「右边被挤掉」）。这里加一级作用域翻过来。 */
 .msg-bubble .tool-code{white-space:pre-wrap;overflow-wrap:anywhere;overflow-x:hidden;
-  background:var(--bg3);border-color:var(--border);max-height:340px;overflow-y:auto}
+  background:var(--bg3);border:0;max-height:var(--tool-out-h,340px);overflow-y:auto}
 body.theme-dark .msg-bubble .tool-code{background:var(--bg1);border-color:var(--border2)}
 .msg-bubble .tool-code.is-err{background:var(--red-bg);border-left:3px solid var(--danger)}
 .tool-code.is-err{border-left:3px solid var(--danger);background:var(--red-bg)}
@@ -2062,10 +2063,14 @@ body.theme-dark .msg-bubble .tool-code{background:var(--bg1);border-color:var(--
 /* 字段列表：短值一行（键左值右），块值竖排（键当小标题，块占满整宽）。
    2026-11-30 第二版：不再用两列 grid —— 块级内容落进右列就成了窄条黑窗，
    左列只剩一个键名，看着像「黑窗口被挤到右边，左边一撮莫名的字」。 */
+/* 键值行不再是「两列表格」也不再是「键列宽 82px」：
+   短值走一行 `键: 值`（冒号由 CSS 补，块级标题不加），块值竖排整宽。
+   当初设固定键列是为了对齐，结果是短键后面空一大截、参数区和结果区列宽还不一样。 */
 .tool-fields{display:flex;flex-direction:column;gap:4px;margin:0;font-size:12px;line-height:1.6}
-.tool-f{display:flex;align-items:baseline;gap:12px;min-width:0}
-.tool-f-k{flex:0 0 82px;color:var(--text3);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-  font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tool-f{display:flex;align-items:baseline;gap:6px;min-width:0}
+.tool-f-k{flex:0 0 auto;color:var(--text3);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:11.5px;letter-spacing:.02em;white-space:nowrap}
+.tool-f:not(.is-block)>.tool-f-k::after{content:':';margin-left:1px;opacity:.55}
 .tool-f-v{flex:1 1 auto;min-width:0;word-break:break-word}
 .tool-f.is-block{display:block}
 .tool-f.is-block>.tool-f-k{display:block;flex:none;width:auto;margin:2px 0 3px}
@@ -2088,12 +2093,8 @@ body.theme-dark .tool-chip{background:var(--bg3);border-color:var(--border2);col
 .tool-rows{display:flex;flex-direction:column;gap:2px}
 
 /* 折叠「展开全部」 */
-.tool-more{margin-top:4px}
-.tool-more>summary{cursor:pointer;list-style:none;font-size:11px;color:var(--accent);padding:3px 0;user-select:none}
-.tool-more>summary::-webkit-details-marker{display:none}
-.tool-more>summary::before{content:'▸ ';display:inline-block;transition:transform .15s ease}
-.tool-more[open]>summary::before{content:'▾ '}
-.tool-more>summary:hover{text-decoration:underline}
+/* .tool-more 已移除（2026-11-30）：工具卡里不再有第二层「展开全部」折叠，
+   超长内容统一由 .tool-code / .tool-scroll 的高度上限 + 框内滚动承担。 */
 .tool-sub{margin-top:6px}
 
 /* 失败/错误 */
@@ -2110,3 +2111,39 @@ body.theme-dark .tool-diff{background:var(--bg1);border-color:var(--border2)}
 .tool-diff-line.is-del{background:var(--red-bg);color:var(--danger)}
 .tool-diff-line.is-hunk{color:var(--accent)}
 .tool-diff-line.is-meta{color:var(--text3)}
+
+/* ── 工具卡语法高亮（2026-11-30）───────────────────────────────
+   配色照 VSCode：浅色取 Light+、深色取 One Dark。只认 CSS 变量，
+   换主题不用改 JS；highlight.js 只负责吐 span.hl-*。 */
+:root{
+  --hl-kw:#a626a4; --hl-str:#50a14f; --hl-num:#986801; --hl-com:#a0a1a7;
+  --hl-fn:#4078f2; --hl-bi:#c18401; --hl-var:#e45649; --hl-flag:#4078f2;
+  --hl-key:#0451a5; --hl-mod:#4078f2; --hl-dec:#986801;
+}
+body.theme-dark{
+  --hl-kw:#c678dd; --hl-str:#98c379; --hl-num:#d19a66; --hl-com:#7f848e;
+  --hl-fn:#61afef; --hl-bi:#e5c07b; --hl-var:#e06c75; --hl-flag:#56b6c2;
+  --hl-key:#9cdcfe; --hl-mod:#61afef; --hl-dec:#e5c07b;
+}
+/* 嵌套数组等「一块内容」的滚动盒：与外层 <pre> 同一套高度上限 */
+.tool-scroll{max-height:var(--tool-out-h,340px);overflow:auto;overscroll-behavior:contain}
+/* 工具输出框的滚动条：细、常驻、不占位跳动（2026-11-30）。
+   「滚动就行了」的前提是看得见能滚 —— 细滚动条只在悬停才显形，人会以为内容被切掉了。 */
+.tool-code,.tool-scroll{scrollbar-width:thin;scrollbar-color:var(--border2) transparent;scrollbar-gutter:stable}
+.tool-code::-webkit-scrollbar,.tool-scroll::-webkit-scrollbar{width:8px;height:8px}
+.tool-code::-webkit-scrollbar-thumb,.tool-scroll::-webkit-scrollbar-thumb{background:var(--border2);border-radius:4px}
+.tool-code::-webkit-scrollbar-thumb:hover,.tool-scroll::-webkit-scrollbar-thumb:hover{background:var(--text3)}
+.tool-code::-webkit-scrollbar-track,.tool-scroll::-webkit-scrollbar-track{background:transparent}
+.tool-code .hl-kw{color:var(--hl-kw)}
+.tool-code .hl-str{color:var(--hl-str)}
+.tool-code .hl-num{color:var(--hl-num)}
+.tool-code .hl-com{color:var(--hl-com);font-style:italic}
+.tool-code .hl-fn{color:var(--hl-fn)}
+.tool-code .hl-bi{color:var(--hl-bi)}
+.tool-code .hl-var{color:var(--hl-var)}
+.tool-code .hl-flag{color:var(--hl-flag)}
+.tool-code .hl-key{color:var(--hl-key)}
+.tool-code .hl-mod{color:var(--hl-mod)}
+.tool-code .hl-dec{color:var(--hl-dec)}
+/* 类型词标题省掉后，块值不必再留上方空隙 */
+.tool-f.no-k > .tool-f-v{margin-top:0}

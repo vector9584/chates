@@ -732,93 +732,28 @@
   // 会错位；盒子的折叠态还只写 aria-expanded，而 CSS 根本不看这个属性。
   function patchToolBox(area,tools,viewId){
     if(!area)return;
-    const tpl=document.createElement('div');tpl.innerHTML=toolCallsHTML(tools);
+    const tpl=document.createElement('div');tpl.innerHTML=toolCallsHTML(tools,true,null,'view-'+viewId);
     const fresh=tpl.firstElementChild;
-    /* 【2026-11-29】只有「设置成隐藏」或「这一轮确实一个工具都没调」才清空。
-       以前无脑 replaceChildren()，一轮回复的重绘只要赶上 tools 还没下发，
-       整块工具区就被抹掉、且 toolSignature 已记成新值，之后不再补 —— 表现就是
-       「刚才还在的运行状态，刷一下就没了」。 */
-    const _hiddenMode=(window.panelToolsMode && panelToolsMode()==='hidden');
+    /* 2026-11-30 专题整合：这里原本是 90 行手写的增量对账 —— 补 summary、补 .tool-list、
+       按 data-tk 插卡、摘掉本轮不再存在的卡、逐张 replaceWith。四条渲染路径
+       (流式 compose / 历史 msgHTML / 渠道频道 / 这里) 各写一份对账，就是
+       「运行中的气泡和跑完的气泡长得不一样」的来源。现在只有一份真源
+       ToolCard.groupHTML：整盒重建，开合意愿存在 ToolCard.state、按 data-box 还原。 */
     if(!fresh){
-      /* 隐藏模式：设置说不要，那就清干净。
-         空 tools：分不清「这轮真没调工具」还是「数据还没下发」，所以只在盒子里
-         本来就没东西时清；有内容就留着，等下一次带数据来更新——宁可多显示一会儿，
-         不能把已经在看的运行状态抹掉（这就是「有时有有时没有」的那一半）。 */
-      if(_hiddenMode) area.replaceChildren();
-      else if(!area.firstElementChild) area.replaceChildren();
+      const _hiddenMode=(window.ToolCard ? ToolCard.cfg().hidden : (window.panelToolsMode && panelToolsMode()==='hidden'));
+      /* 隐藏模式：设置说不要就清空。空 tools：只在本来就没内容时清 —— 分不清
+         「这轮真没调工具」还是「数据还没下发」，宁可多显示一会儿，也不抹掉在看的状态。 */
+      if(_hiddenMode || !area.firstElementChild) area.replaceChildren();
       return;
     }
-    let box=area.firstElementChild;
-    if(!box||!box.classList.contains('tool-calls')){
-      /* 重建盒体：把原来的 data-box 键带过去，否则 ToolCard 认不出「这个盒子用户开过」 */
-      const oldBox=box&&box.getAttribute('data-box');
-      if(oldBox)fresh.setAttribute('data-box',oldBox);
-      area.replaceChildren(fresh);box=fresh;
+    const oldBox=area.firstElementChild && area.firstElementChild.classList && area.firstElementChild.classList.contains('tool-calls') ? area.firstElementChild : null;
+    if(oldBox){
+      const k=oldBox.getAttribute('data-box');
+      if(k) fresh.setAttribute('data-box',k);
+      if(oldBox.open) fresh.open=true;      /* 他当场点开过，重建时别收回去 */
     }
-    else{
-      /* 【2026-11-29 修「工具运行状态有的时候有有的时候没有」】
-         这段以前只做两件事：改 .tc-text 的数字、按索引把新卡塞进去。
-         两个坑：
-         ① 盒子是「只有 summary 没有 .tool-list」的半截结构时（上一次渲染只成了标题、
-            或 .tool-list 被外层清掉），list 是 null，新卡被静默丢弃 —— 标题写着
-            「已调用 N 个工具」，点开里头空的。
-         ② summary 本身丢了（.tc-text 找不到）时，这段什么都不补，标题永久消失，
-            只剩一列卡挂在那儿，看起来就是「运行状态有时候有、有时候没有」。
-         这里改成「缺什么补什么」：summary 缺就重建、.tool-list 缺就补、卡按 data-tk 对齐，
-         对不上的直接重建整个盒体，绝不静默丢卡。 */
-      const freshCount=fresh.querySelector('.tc-text'),countEl=box.querySelector('.tc-text');
-      if(!countEl){
-        /* 标题整块丢了：直接换新盒体，折叠意愿按 data-box 带过去 */
-        const oldBox=box.getAttribute&&box.getAttribute('data-box');
-        if(oldBox)fresh.setAttribute('data-box',oldBox);
-        area.replaceChildren(fresh);
-        if(window.ToolUI)window.ToolUI.paint(fresh);
-        return;
-      }
-      if(freshCount&&countEl.textContent!==freshCount.textContent)countEl.textContent=freshCount.textContent;
-      let list=box.querySelector('.tool-list');
-      if(!list){
-        /* 有标题没列表：把列表建出来，否则后面的卡全丢 */
-        list=document.createElement('div');
-        list.className='tool-list';
-        box.appendChild(list);
-      }
-      /* 按 data-tk 对齐，不再靠下标 —— 下标在卡片增删后必错位（同一张卡被当成
-         另一张 replaceWith，折叠态和内容一起错乱）。 */
-      const curCards=[...box.querySelectorAll('.tool-call')];
-      const freshCards=[...fresh.querySelectorAll('.tool-call')];
-      const byTk={};
-      curCards.forEach(c=>{ const k=c.getAttribute&&c.getAttribute('data-tk'); if(k) byTk[k]=c; });
-      const keep=new Set();
-      freshCards.forEach((el,i)=>{
-        const tk=el.getAttribute&&el.getAttribute('data-tk');
-        const cur=tk&&byTk[tk] ? byTk[tk] : null;
-        if(!cur){
-          /* 新的这张老列表里没有：插到「下一张已存在的卡」前面，保持顺序；
-             都没有就追加到末尾。以前按 curCards[i] 硬对位，中间插一张就把
-             相邻的老卡 replaceWith 掉，尾巴那张永久丢失（2026-11-29 实测）。 */
-          let next=null;
-          for(let k=i+1;k<freshCards.length;k++){
-            const nk=freshCards[k].getAttribute&&freshCards[k].getAttribute('data-tk');
-            if(nk&&byTk[nk]){ next=byTk[nk]; break; }
-          }
-          if(next) list.insertBefore(el,next); else list.appendChild(el);
-          if(tk) byTk[tk]=el;
-          keep.add(tk||('#'+i));
-          return;
-        }
-        keep.add(tk);
-        if(cur.className===el.className&&cur.innerHTML===el.innerHTML) return;
-        cur.replaceWith(el);   /* 开合状态由 ToolCard.paint 按 data-tk 还原 */
-        if(tk) byTk[tk]=el;
-      });
-      /* 老盒子里多出来的卡（这一轮已不存在的工具）要摘掉，否则越积越多 */
-      curCards.forEach(c=>{
-        const k=c.getAttribute&&c.getAttribute('data-tk');
-        if(c.parentNode&&!keep.has(k)) c.remove();
-      });
-    }
-    if(window.ToolUI)window.ToolUI.paint(box);   // 折叠态唯一出口
+    area.replaceChildren(fresh);
+    if(window.ToolUI)window.ToolUI.paint(fresh);
   }
   // 兼容旧调用点：折叠状态已由 ToolUI 自己维护，这里不再收集第二份。
   window.__durableToolState={save(){}};

@@ -2264,10 +2264,10 @@ function toolCardHTML(tp, hist){
      这里只做转发，「历史」与「流式」从此共用一份实现。 */
   return (window.ToolCard ? ToolCard.cardHTML(tp, hist) : '');
 }
-function toolCallsHTML(tools, hist, turn){
+function toolCallsHTML(tools, hist, turn, boxId){
   if(!tools || !tools.length) return '';
-  if(window.panelToolsMode && panelToolsMode()==='hidden') return '';   // 设置：隐藏工具调用区
-  return (window.ToolCard ? ToolCard.groupHTML(tools, hist, null, turn) : '');
+  if(window.ToolCard && ToolCard.cfg().hidden) return '';   // 设置：隐藏工具调用区
+  return (window.ToolCard ? ToolCard.groupHTML(tools, hist, boxId||null, turn) : '');
 }
 function toggleToolCalls(box){ if(window.ToolUI) ToolUI.toggleBox(box); }
 /* 单张工具卡的开关（2026-11-13 重写）

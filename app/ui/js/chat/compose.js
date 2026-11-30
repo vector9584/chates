@@ -468,7 +468,7 @@ function sendRaw(text){
       '<div class="md-text"><span class="cursor-blink">|</span></div>'+
       /* 状态条：正文之下、工具调用之上（2026-11-13 第 40 条） */
       '<div class="msg-statusbar" hidden></div>'+
-      '<details class="tool-calls" data-box="live-'+Date.now().toString(36)+'"'+_tcStyle+'>'+
+      '<details class="tool-calls" data-box="live-'+Date.now().toString(36)+'"'+(_tcStyle?'' : ((window.ToolCard && ToolCard.cfg().expanded) ? ' open':''))+_tcStyle+'>'+
         (window.ToolCard ? ToolCard.summaryHTML('工具调用')
                          : '<summary class="tool-summary"><span class="tc-ico">🛠</span><span class="tc-text">工具调用</span></summary>')+
         '<div class="tool-list"></div></details>'+
@@ -491,7 +491,13 @@ function sendRaw(text){
   function updateToolSummary(){
     if(!toolSummary) return;
     var txt = toolSummary.querySelector('.tc-text');
-    if(txt) txt.textContent = '已调用 '+toolCount+' 个工具';
+    /* 标题文字全站只用 ToolCard.boxText：历史、流式、durable 增量同一个句式，
+       「已调用 N 个工具 · k 个执行中」。以前这里自己拼，和历史对不上。 */
+    if(txt){
+      var running = 0;
+      for(var k in _genToolRunningIds){ if(_genToolRunningIds[k]) running++; }
+      txt.textContent = (window.ToolCard ? ToolCard.boxText(toolCount, running) : ('已调用 '+toolCount+' 个工具'));
+    }
     /* 开合状态完全交给 <details>（2026-11-13 第 39 条），这里不再维护第二份 */
   }
 
