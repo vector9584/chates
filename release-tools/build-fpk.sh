@@ -185,6 +185,28 @@ PY
 else
   warn "未给 CHATES_REPORT_URL，本包不上报（只写本地收件箱）"
 fi
+
+# 中转端地址注入（同上报表同一套）：源码用 __CHATES_OAUTH_RELAY__ 占位符，
+# 打包时换成 env CHATES_OAUTH_RELAY（只写 host，脚本自己拼 /oauth）。
+# 公开仓里不能出现私有域名，脱敏闸按值反搜会拦。
+RELAY_HOST_INJ="${CHATES_OAUTH_RELAY:-}"
+if [ -z "$RELAY_HOST_INJ" ] && [ -f release-tools/.oauth-relay ]; then
+  RELAY_HOST_INJ=$(tr -d '\r\n ' < release-tools/.oauth-relay)
+fi
+OJS="$STAGE/app/server/github-oauth.js"
+if [ -n "$RELAY_HOST_INJ" ] && [ -f "$OJS" ]; then
+  python3 - "$OJS" "$RELAY_HOST_INJ" <<'PY'
+import sys
+p, host = sys.argv[1], sys.argv[2].rstrip('/')
+s = open(p, encoding='utf-8').read()
+n = s.count('__CHATES_OAUTH_RELAY__')
+open(p, 'w', encoding='utf-8').write(s.replace('__CHATES_OAUTH_RELAY__', host))
+print(f"  中转端地址写入 {n} 处")
+PY
+  ok "中转端地址已注入"
+else
+  warn "未给 CHATES_OAUTH_RELAY，包里登录退回本地换 token（需 secret）"
+fi
 # 内核 hermes-src 不在 app/ 下，在 electron 组装产物里（88MB，61.8MB 压缩后）。
 # 它是整个包体积的主体；漏了这层，产物 8.9MB vs 应有的 68MB —— 一眼能看出不对。
 SRC_CANDIDATES="electron/resources/chates/app/hermes-src app/hermes-src"

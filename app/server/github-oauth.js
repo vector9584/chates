@@ -18,11 +18,21 @@ const AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
  * 中转服务（2026-11-30 接上）。
  * 为什么必须有它：exe 里只有 client_id，没有 client_secret —— secret 若打进安装包，
  * 任何人解包就拿到，等于把 OAuth App 公开。所以回调不能落在客户端本机，
- * 而是落在 agent.ruibing.wang 这台服务器上，由它用 secret 换 token，
+ * 而是落在一台中转服务器上，由它用 secret 换 token，
  * 客户端再用 state 轮询取走（一次性，取走即焚）。
  * 服务端代码 /opt/agent-site/oauth/app.py，端点 /github/{start,callback,poll}。
  */
-const RELAY_BASE = 'https://agent.ruibing.wang/oauth';
+/* 中转端地址：仓库里只放占位符，打包时由 release-tools 从 env CHATES_OAUTH_RELAY 注入。
+   本机实例走 .env 的 GITHUB_OAUTH_RELAY_BASE（非机密，属应用配置）。
+   取不到就当没开中转，退回本地换 token（那条路要 secret）。 */
+const RELAY_DEFAULT = '__CHATES_OAUTH_RELAY__'; // 打包时被 replace 成真实 host
+function relayBaseOf(raw) {
+  const h = String(raw || '').trim() || process.env.GITHUB_OAUTH_RELAY_BASE || RELAY_DEFAULT;
+  // 未被替换的占位符（本机源码直跑、或没给 CHATES_OAUTH_RELAY 的包）→ 视为没开中转。
+  if (!h || h.indexOf('__') === 0) return '';
+  return h.replace(/\/+$/, '') + '/oauth';
+}
+const RELAY_BASE = relayBaseOf('');
 const TOKEN_URL = 'https://github.com/login/oauth/access_token';
 const API_BASE = 'https://api.github.com';
 
@@ -49,7 +59,9 @@ export function oauthConfig(envPath) {
     'GITHUB_OAUTH_CLIENT_SECRET',
     'GITHUB_OAUTH_REDIRECT',
     'GITHUB_OAUTH_RELAY',
+    'GITHUB_OAUTH_RELAY_BASE',
   ]);
+  const relayBase = relayBaseOf(c.GITHUB_OAUTH_RELAY_BASE) || RELAY_BASE;
   return {
     clientId: c.GITHUB_OAUTH_CLIENT_ID,
     clientSecret: c.GITHUB_OAUTH_CLIENT_SECRET,
@@ -57,11 +69,13 @@ export function oauthConfig(envPath) {
     // relay 开着（默认开）就只认 client_id：没有 secret 也能登录。
     // 关掉（GITHUB_OAUTH_RELAY=0）才走老的本地换 token，那条路要求本机有 secret。
     relay: (c.GITHUB_OAUTH_RELAY || '1') !== '0',
+    relayBase,
+    // 中转模式只要求中转地址：client_id/secret 都在服务器上，客户端不碰。
+    // 老路才要求 client_id + secret + redirect。
     ready: Boolean(
-      c.GITHUB_OAUTH_CLIENT_ID &&
-      ((c.GITHUB_OAUTH_RELAY || '1') !== '0'
-        ? RELAY_BASE
-        : c.GITHUB_OAUTH_CLIENT_SECRET && c.GITHUB_OAUTH_REDIRECT)
+      (c.GITHUB_OAUTH_RELAY || '1') !== '0'
+        ? relayBase
+        : c.GITHUB_OAUTH_CLIENT_ID && c.GITHUB_OAUTH_CLIENT_SECRET && c.GITHUB_OAUTH_REDIRECT
     ),
   };
 }
@@ -89,13 +103,17 @@ export function startAuth(envPath, { returnTo = '' } = {}) {
   const state = randState();
   stateStore.set(state, { exp: now + STATE_TTL_MS, returnTo: String(returnTo || '').slice(0, 300) });
 
-  // 走中转：授权页的 redirect_uri 是服务器地址，不是本机地址。
-  // 本机连不上也没关系——token 是客户端主动去服务器取的。
-  const redirectUri = cfg.relay ? RELAY_BASE + '/github/callback' : cfg.redirectUri;
+  // 走中转：先把 state 交给中转登记，再让浏览器去 GitHub。
+  // 中转用服务器上的 secret 建授权地址并保管 token，本机既不存 secret 也不当回调。
+  // 这样 state 在两边一致，poll 一开始就是 pending，而不是「expired」喊 120 秒。
+  if (cfg.relay) {
+    return { ok: true, url: cfg.relayBase + '/github/start?state=' + encodeURIComponent(state), state };
+  }
 
+  // 老路（GITHUB_OAUTH_RELAY=0）：本机直连，需要 client_secret。
   const u = new URL(AUTHORIZE_URL);
   u.searchParams.set('client_id', cfg.clientId);
-  u.searchParams.set('redirect_uri', redirectUri);
+  u.searchParams.set('redirect_uri', cfg.redirectUri);
   // 权限只要两项，都是最小可用：
   //   public_repo —— 在公开仓建 issue（问题反馈）
   //   gist        —— 建秘密 Gist 存同步数据（配置/档案/知识库）
@@ -170,7 +188,7 @@ async function fetchUser(token) {
  */
 export async function pollRelayToken(envPath, state, { timeoutMs = 120000, intervalMs = 1500 } = {}) {
   const cfg = oauthConfig(envPath);
-  const url = RELAY_BASE + '/github/poll?state=' + encodeURIComponent(String(state || ''));
+  const url = cfg.relayBase + '/github/poll?state=' + encodeURIComponent(String(state || ''));
   const deadline = Date.now() + timeoutMs;
   let last = '等待授权';
   while (Date.now() < deadline) {

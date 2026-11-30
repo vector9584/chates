@@ -10,7 +10,7 @@
   "server/expert-catalog.json": "6cccfbced5710ca718b619fe195af049f5ebbd1e609dbddc145726924749aa12",
   "server/experts-data.js": "8ad0eb6c83dd4969fbc7be225297668cf9bb956ec6751cd581f6790c08bf0f07",
   "server/gh-session.js": "e5e9aaa95daaaaac5d7de6d789484b81ff7ae51c749de471a2a3acc58d1135be",
-  "server/github-oauth.js": "6e3ba28b9ca245144b842aa2cd268152209465cbeaddc0d9df23170fd277eed8",
+  "server/github-oauth.js": "c35c37cb4ca383014dfbc92f3ab9916a62e784b71c9711d8efee40d6695ce262",
   "server/github-sync.js": "afb1626b01884a2684b0a5b1a72d981b200e09608a8cf3d1e7510b481db71aa6",
   "server/hermes-web-patch/index-hermes-0.19.0-patched.js": "0fa48e554b6811fc28a6aed3c1495da2b6266765d5b5b080c7b2ef5b7180875d",
   "server/market-data.js": "fd1965f9f3f3821df1089240eb14d17ff807396cebf890a4e77e8c3e1c30b194",
@@ -311,6 +311,6 @@
   "ui/scripts/qrcode.min.js": "4a31bdf3e32772d5a3cfefd581a35f9bd8efe2ec6c50e194fc037e88f060d0e8",
   "ui/sw.js": "8a3d2166b04a6ba510dc4abd03ee2863466e12ba152a91f90811b724ea9e951a"
  },
- "fullHead": "50af3b6a9da6baf21876ec6c7e7f117cb9ef33a8",
- "generatedAt": "2026-11-30T17:21:52"
+ "fullHead": "da5c23d366ae9db89bad09af4ec2c9085b6acbcd",
+ "generatedAt": "2026-11-30T17:54:18"
 }

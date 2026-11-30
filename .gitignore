@@ -38,3 +38,4 @@ __pycache__/
 
 # 本机构建用的上报地址（真域名不进公开仓）
 release-tools/.report-url
+release-tools/.oauth-relay

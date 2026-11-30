@@ -147,6 +147,28 @@ print(f"  上报地址写入 {n} 处")
 PY
   ok "上报地址已注入"
 fi
+
+# 中转端地址注入（同上报表同一套）：源码用 __CHATES_OAUTH_RELAY__ 占位符，
+# 打包时换成 env CHATES_OAUTH_RELAY（只写 host，脚本自己拼 /oauth）。
+# 公开仓里不能出现私有域名，脱敏闸按值反搜会拦。
+RELAY_HOST_INJ="${CHATES_OAUTH_RELAY:-}"
+if [ -z "$RELAY_HOST_INJ" ] && [ -f release-tools/.oauth-relay ]; then
+  RELAY_HOST_INJ=$(tr -d '\r\n ' < release-tools/.oauth-relay)
+fi
+OJS="$RES/app/server/github-oauth.js"
+if [ -n "$RELAY_HOST_INJ" ] && [ -f "$OJS" ]; then
+  $PYEXE - "$OJS" "$RELAY_HOST_INJ" <<'PY'
+import sys
+p, host = sys.argv[1], sys.argv[2].rstrip('/')
+s = open(p, encoding='utf-8').read()
+n = s.count('__CHATES_OAUTH_RELAY__')
+open(p, 'w', encoding='utf-8').write(s.replace('__CHATES_OAUTH_RELAY__', host))
+print(f"  中转端地址写入 {n} 处")
+PY
+  ok "中转端地址已注入"
+else
+  warn "未给 CHATES_OAUTH_RELAY，包里登录退回本地换 token（需 secret）"
+fi
 # panel/server 用 ESM（import ... from），Node 靠这个 package.json 的 type:module 才认；
 # 漏了它 Windows 侧 monitor.js 会以 CJS 解析而报 "Cannot use import statement outside a module"。
 [ -f app/package.json ] && cp -a app/package.json "$RES/app/" || die "缺 app/package.json（ESM 需要 type:module）"

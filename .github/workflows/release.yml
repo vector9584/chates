@@ -164,6 +164,7 @@ jobs:
           # 公开仓不能带私有域名：源码里是 __CHATES_REPORT_URL__ 占位符，
           # 打包时用仓库 secret 换成真地址。没配 secret 就打不出上报能力（只写本地收件箱）。
           CHATES_REPORT_URL: ${{ secrets.CHATES_REPORT_URL }}
+          CHATES_OAUTH_RELAY: ${{ secrets.CHATES_OAUTH_RELAY }}
         run: |
           set -euo pipefail
           bash release-tools/build-fpk.sh --tag "${{ needs.gate.outputs.tag }}"
@@ -227,6 +228,7 @@ jobs:
         env:
           PYTHONIOENCODING: utf-8
           CHATES_REPORT_URL: ${{ secrets.CHATES_REPORT_URL }}
+          CHATES_OAUTH_RELAY: ${{ secrets.CHATES_OAUTH_RELAY }}
         run: |
           set -euo pipefail
           bash release-tools/build-exe.sh --tag "${{ needs.gate.outputs.tag }}"
