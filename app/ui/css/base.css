@@ -1875,6 +1875,14 @@ body.theme-dark .boot-panel{box-shadow:0 2px 8px rgba(0,0,0,.2)}
 .bp-steps li.done{opacity:1;color:var(--text)}
 .bp-steps li.done i{border-color:transparent;background:var(--accent);color:var(--white)}
 .bp-steps li.done i::after{content:"✓"}
+/* 没能确认（接口报错 / 模块没加载）：灰杠，不算失败也不算通过，只是别撒谎说好了 */
+.bp-steps li.skip{opacity:1;color:var(--text2)}
+.bp-steps li.skip i{border-style:dashed}
+.bp-steps li.skip i::after{content:"–"}
+/* 窄屏只留一行：等哪一步 + 已经好了几格。步骤列表整个让位，进度条不清空 */
+.bp-cur{display:none;align-items:center;gap:6px;margin:0;font-size:12.5px;line-height:1.5;
+  color:var(--text2);font-variant-numeric:tabular-nums}
+.bp-cur:empty{display:none}
 .bp-bar{height:3px;border-radius:3px;overflow:hidden;background:color-mix(in srgb,var(--text3) 22%,transparent)}
 .bp-bar i{display:block;height:100%;width:0;border-radius:3px;background:var(--accent);transition:width .5s ease}
 /* 面板正文与按钮：启动面板不填这两块，重启面板填——同一个组件，两种填法，样式只此一处 */
@@ -1905,12 +1913,15 @@ body.theme-dark .boot-panel{box-shadow:0 2px 8px rgba(0,0,0,.2)}
 .boot-panel.stalled .bp-spin{animation:none;border-top-color:var(--warn,#e08a3c);opacity:.85}
 .boot-panel.compact{gap:7px;padding:12px 14px 10px}
 .boot-panel.compact .bp-steps{display:none}
+.boot-panel.compact .bp-cur{display:flex}
 @media (max-width:520px){
   .boot-panel{padding:12px 14px 10px;border-radius:18px;gap:7px}
   .boot-panel .bp-steps{display:none}
+  .boot-panel .bp-cur{display:flex}
 }
 @media (max-height:620px){
   .boot-panel .bp-steps{display:none}
+  .boot-panel .bp-cur{display:flex}
 }
 @media (prefers-reduced-motion:reduce){.bp-spin,.bp-steps li.active i{animation:none}}
 

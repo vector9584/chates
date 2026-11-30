@@ -983,12 +983,10 @@
   document.addEventListener('visibilitychange',()=>{if(document.hidden)captureDraft(currentSession,true);else{refreshQueue();resumeOutbox();}});
   async function init(){
     await fetchToken();
-    try{await refreshQueue();}catch(e){}
-    /* 蒙版第四格：队列回来了（气泡占位、跑马灯都按队列真源画完）再放行 */
-    try{window.bootMaskMark&&window.bootMaskMark('queue');}catch(e){}
-    try{restoreDraft(currentSession||'new');}catch(e){}
-    /* 蒙版第五格：草稿回填完，输入框不再是空的再显影 */
-    try{window.bootMaskMark&&window.bootMaskMark('draft');}catch(e){}
+    /* 2026-12-01：勾只在真拿到数据时打。拿不到就留给 boot-mask 的 6s 兜底画灰杠，
+       不许「试过了就绿」—— 主人原话：状态必须是真的。 */
+    try{await refreshQueue(); window.bootMaskMark&&window.bootMaskMark('queue');}catch(e){}
+    try{restoreDraft(currentSession||'new'); window.bootMaskMark&&window.bootMaskMark('draft');}catch(e){}
     resumeOutbox();
     queueTimer=setInterval(()=>{refreshQueue();if(navigator.onLine)resumeOutbox();},4000);
   }
