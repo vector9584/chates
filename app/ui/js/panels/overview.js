@@ -79,47 +79,85 @@ function bindCheckUpdate(el, tag, ev){
   });
 }
 
+/* 顶栏右标 = 当前安装版本号，光秃秃一个 1.20.9，不带前缀。
+   打开面板就查一次更新；不是最新整枚变红，红色状态下点它直接去下载页；
+   已是最新时点它 = 重新检查一次。 */
+var CHATES_SHARE_URL='https://share.fnnas.net/s/259f18fe60f242f0a0';
+function updTip(msg){
+  try{
+    if(window.__hzToast) window.__hzToast({key:'chk-upd',type:'info',duration:4000,title:'检查更新',message:msg});
+    else if(window.ui&&ui.toast) ui.toast(msg);
+  }catch(e){}
+}
 function applyPanelVerGh(d){
   var el=document.getElementById('brandVerGh'); if(!el) return;
-  if(!d||!d.tag){
-    /* 没有 GitHub 版本信息也保留药丸：桌面壳里它是「检查更新」的入口，
-       藏起来等于功能没了。文字退成提示语，点一下照样能用。 */
-    el.textContent='检查更新';
-    el.title='点击检查更新\nShift+点击复制版本号';
-    el.style.display='';
-    el.style.cursor='pointer';
-    el.onclick=function(ev){ bindCheckUpdate(el, '', ev); };
+  var cur=(d&&d.current)||'';
+  var out=!!(d&&d.outdated&&cur);
+  el.style.display='';
+  el.style.cursor='pointer';
+  el.textContent = cur || '检查更新';
+  if(out) el.classList.add('is-outdated'); else el.classList.remove('is-outdated');
+  var t = cur ? ('当前安装 v'+cur) : '点击检查更新';
+  if(d&&d.latest) t += '\n最新发布 v'+String(d.latest).replace(/^v/i,'');
+  t += out ? '\n有新版本，点击去下载' : (cur ? '\n已是最新，点击重新检查' : '');
+  el.title=t;
+  el.onclick=function(ev){
+    if(ev&&ev.shiftKey&&cur){ try{navigator.clipboard.writeText(cur); updTip('已复制 '+cur);}catch(e){} return; }
+    if(out){ try{ window.open(CHATES_SHARE_URL,'_blank','noopener'); }catch(e){ location.href=CHATES_SHARE_URL; } return; }
+    checkUpdatesNow(el);
+  };
+}
+function checkUpdatesNow(el){
+  if(el.dataset.checking==='1') return;
+  var prev=el.textContent;
+  el.dataset.checking='1';
+  el.textContent='检查中…';
+  var finish=function(j){
+    el.dataset.checking='';
+    if(j&&j.current){
+      applyPanelVerGh(j);
+      updTip(j.outdated ? ('发现新版本 '+String(j.latest||'').replace(/^v/i,'')+'，点红标去下载') : ('已是最新版本 '+j.current));
+    }else{
+      el.textContent=prev;
+      updTip('检查更新失败，稍后再试');
+    }
+  };
+  var shell=window.CHATES_SHELL;
+  if(shell&&typeof shell.checkUpdates==='function'){
+    shell.checkUpdates().then(function(r){
+      var st=r&&r.status;
+      if(st==='latest') finish({current:prev,latest:r.version||prev,outdated:false});
+      else if(st==='update') finish({current:prev,latest:r.version||'',outdated:true});
+      else if(st==='dev'){ el.dataset.checking=''; el.textContent=prev; updTip('开发模式下不检查更新'); }
+      else if(st==='timeout'){ el.dataset.checking=''; el.textContent=prev; updTip('连不上更新服务器（30 秒无响应），本地功能不受影响'); }
+      else { el.dataset.checking=''; el.textContent=prev; updTip((r&&r.message)||'检查更新失败'); }
+    }).catch(function(e){ el.dataset.checking=''; el.textContent=prev; updTip('检查更新失败：'+((e&&e.message)||e)); });
     return;
   }
-  /* 前面挂 "GH " 不是装饰：顶栏两个药丸一个讲本地代码、一个讲发布版，
-     光秃秃一个 1.20.10 会被当成"我现在装的版本"（主人就为此问过一次）。 */
-  el.textContent='GH '+d.tag;
-  var full='GitHub 发布版 '+d.tag;
-  if(d.date) full+='\n'+String(d.date).replace('T',' ').slice(0,16);
-  if(d.name) full+='\n'+d.name;
-  el.title=full;
-  el.style.display='';
-  el.onclick=function(ev){ bindCheckUpdate(el, d.tag||'', ev); };
+  fetch('api/update/check',{cache:'no-store'}).then(function(r){
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    return r.json();
+  }).then(function(j){ finish(j&&j.ok?j:null); })
+   .catch(function(e){ el.dataset.checking=''; el.textContent=prev; updTip('检查更新失败：'+((e&&e.message)||e)); });
 }
-/* GitHub 版标记：只有真的从 GitHub 发布版跑起来时才显示。
-   NAS 开发机上两个标都有（Gitea 提交号 + GitHub 版本），别人装 exe 只看到 GitHub 那个。
-   为什么不硬编码：同一个 index.html 要同时服务两边，写死了 NAS 上会显示假版本。 */
 function loadGitHubVersion(){
   var el=document.getElementById('brandVerGh'); if(!el) return;
-  fetch('api/update/current',{cache:'no-store'}).then(function(r){
+  /* 每次打开都查：一个接口同时给出「本地安装版本 / 最新版 / 是否过期」。 */
+  fetch('api/update/check',{cache:'no-store'}).then(function(r){
     if(!r.ok) throw new Error('HTTP '+r.status);
     return r.json();
   }).then(function(j){
-    if(!j||!j.ok||!j.tag) throw new Error('no tag');
-    applyPanelVerGh(j);
+    if(j&&j.ok&&j.current){ applyPanelVerGh(j); return; }
+    throw new Error('no current');
   }).catch(function(){
-    /* 拿不到 GitHub 版本不能让药丸消失 —— 它是检查更新的入口。
-       喂个空对象，落进 applyPanelVerGh 的「无版本号」分支。 */
-    applyPanelVerGh(null);
+    /* 查更新失败不能把标弄没了：退到只显示本地版本，不做过期判断 */
+    fetch('api/update/current',{cache:'no-store'}).then(function(r){ return r.ok?r.json():null; })
+      .then(function(j){ applyPanelVerGh(j&&j.tag?{current:j.tag}:null); })
+      .catch(function(){ applyPanelVerGh(null); });
   });
 }
-if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',function(){ setTimeout(loadGitHubVersion,1100); });
-else setTimeout(loadGitHubVersion,1100);
+if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',function(){ setTimeout(loadGitHubVersion,600); });
+else setTimeout(loadGitHubVersion,600);
 
 function applyPanelVer(d){
   var el=document.getElementById('brandVer'); if(!el) return;
