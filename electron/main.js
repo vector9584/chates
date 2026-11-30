@@ -59,7 +59,7 @@ let quitting = false;
 // 安装包里的运行时是单个 tar（见 assemble.sh 第 8 段）。
 // 安装器正常会解开它，但用户可能手工 copy 安装目录、或解压中途被打断，
 // 所以这里再兜一层：目录不在就自己解一次，而不是直接报"找不到 monitor.js"。
-function ensureRuntimeExtracted() {
+async function ensureRuntimeExtracted(onProgress = () => {}) {
   const target = path.join(RES, 'chates');
   const tarball = path.join(RES, 'chates.tgz');
   // 2026-11-27：以前只查 monitor.js 就判定"解压完成"，结果被 Windows 的
@@ -84,29 +84,27 @@ function ensureRuntimeExtracted() {
     runtimePresent(path.join('python', 'python.exe')) &&
     runtimePresent('node.exe');
 
-  if (intact()) return target;
+  if (intact()) { onProgress({ stage: 'ready', pct: 100 }); return target; }
   if (!fs.existsSync(tarball)) return null;
   try {
     // 残缺目录不能就地叠加解压：bsdtar 不会清掉旧根目录，缺的那份可能一直补不上。
     console.log('[chates] extracting runtime tarball -> ' + target);
     fs.rmSync(target, { recursive: true, force: true });
     fs.mkdirSync(target, { recursive: true });
-    const { spawnSync } = require('child_process');
-    // Windows 10 1803+ 自带 bsdtar，参数用 GNU 兼容写法。
-    // 2026-11-27：不能用 execFileSync —— bsdtar 解这个包时只要遇到一个它处理
-    // 不了的条目（186MB 里的 acl/xattr 之类）就返回 exit=1，而实际文件已经
-    // 全解出来了。execFileSync 一抛异常，下面的 intact() 根本没机会跑，
-    // 于是 ensureRuntimeExtracted 返回 null，应用空壳启动、三个端口都不监听。
-    // 实测：exit=1、19354 个文件、python.exe/node.exe/monitor.js 全在。
-    // 所以判据只认 intact()，tar 的退出码仅当日志。
-    const r = spawnSync('tar', ['-xzf', tarball, '-C', target], {
-      stdio: 'ignore', windowsHide: true, timeout: 10 * 60 * 1000,
-    });
-    if (r.status !== 0) {
-      console.warn('[chates] tar exit=' + r.status +
-        (r.signal ? ' signal=' + r.signal : '') + '（继续按文件判据校验）');
+
+    // 2026-11-30：解压从 spawnSync 改成 spawn + 逐行读。
+    // 同步版本锁死主进程，splash 窗口拿不到任何进度，用户看到的就是「窗口卡住一两分钟」。
+    // 现在先数条目（只读 tar 头，很快），解压时按已解条数报百分比 + 当前文件名。
+    onProgress({ stage: 'count', pct: null, file: '' });
+    const total = await tarCountEntries(tarball);
+    onProgress({ stage: 'extract', done: 0, total, pct: 0, file: '' });
+    const code = await tarExtract(tarball, target, total, onProgress);
+    // 2026-11-27 的结论保留：bsdtar 遇到处理不了的条目会 exit=1，但文件已经全解出来，
+    // 所以退出码只当日志，判据只认 intact()。
+    if (code !== 0) {
+      console.warn('[chates] tar exit=' + code + '（继续按文件判据校验）');
     }
-    if (intact()) return target;
+    if (intact()) { onProgress({ stage: 'ready', pct: 100 }); return target; }
     console.error('[chates] tar 解开后关键文件仍不全: ' +
       mustHave.filter((p) => !fs.existsSync(path.join(target, ...p))).map((p) => p.join('/')).join(', '));
   } catch (e) {
@@ -115,8 +113,59 @@ function ensureRuntimeExtracted() {
   return null;
 }
 
+// 数 tar 条目数（bsdtar -tzf 只读头，比解压快得多）
+function tarCountEntries(tarball) {
+  return new Promise((resolve) => {
+    const { spawn } = require('child_process');
+    let n = 0;
+    try {
+      const p = spawn('tar', ['-tzf', tarball], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+      p.stdout.on('data', (c) => { for (let i = 0; i < c.length; i++) if (c[i] === 10) n++; });
+      p.on('error', () => resolve(0));
+      p.on('close', () => resolve(n));
+    } catch { resolve(0); }
+  });
+}
+
+// 解压并流式报进度。bsdtar -v 每行一个路径，有的版本写 stdout 有的写 stderr，两个流都数。
+function tarExtract(tarball, target, total, onProgress) {
+  return new Promise((resolve) => {
+    const { spawn } = require('child_process');
+    let done = 0, lastName = '', lastPush = 0, lastPct = -1;
+    const tick = (chunk) => {
+      const s = chunk.toString('utf8');
+      for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) === 10) done++;
+      const line = s.split(/\r?\n/).filter(Boolean).pop();
+      if (line) lastName = line.trim();
+      const pct = total > 0 ? Math.min(99, Math.floor((done * 100) / total)) : null;
+      const now = Date.now();
+      // 百分比每 2% 推一次，或至少 400ms 一次 —— 小包别推成 2%→99% 两跳，
+      // 大包也别把 executeJavaScript 灌成几百次。
+      if (pct === null || lastPct < 0 || pct - lastPct >= 2 || now - lastPush >= 400) {
+        lastPush = now;
+        if (pct !== null) lastPct = pct;
+        onProgress({ stage: 'extract', done, total, pct, file: lastName });
+      }
+    };
+    try {
+      const p = spawn('tar', ['-xvzf', tarball, '-C', target], {
+        stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+      });
+      p.stdout.on('data', tick);
+      p.stderr.on('data', tick);
+      p.on('error', () => resolve(-1));
+      p.on('close', (code) => {
+        onProgress({ stage: 'extract', done: total || done, total, pct: 99, file: lastName });
+        resolve(code);
+      });
+    } catch { resolve(-1); }
+  });
+}
+
 function resolveRoots() {
-  ensureRuntimeExtracted();
+  // 2026-11-30：解压挪到 boot() 里 await（要带进度条），这里不再同步触发 ——
+  // 原来这一行会把主进程锁死，splash 连窗都出不来。没解压时下面的 existsSync
+  // 直接返回 null，boot() 会给出「安装不完整」的明确提示。
   const candidates = [
     path.join(RES, 'chates'),                    // 打包：resources/chates/
     path.join(__dirname, 'resources', 'chates'), // 开发
@@ -613,8 +662,41 @@ function buildMenu() {
 
 // ── 主流程 ─────────────────────────────────────────────────
 async function boot() {
+  // 2026-11-30：splash 必须在任何耗时操作之前出来。原来 resolveRoots() 里同步解压，
+  // 用户双击后先是几十秒毫无反应（连窗都没有），然后才看到 splash —— 那才是最吓人的。
+  createSplash();
+  const pushProgress = (p) => {
+    if (!splashWindow || splashWindow.isDestroyed()) return;
+    // splash 是 loadFile 且没有 preload，直接把进度注进页面里最省事
+    splashWindow.webContents
+      .executeJavaScript(`window.__chatesProgress && window.__chatesProgress(${JSON.stringify(p)})`)
+      .catch(() => {});
+  };
+
+  // 已经有一份在跑就直接复用（这时不用解压，省掉几十秒），用户双击两次不该起两个实例
+  const already = await probePort(PORT);
+  if (already) {
+    const r = await httpGetOk(`http://${HOST}:${PORT}/`);
+    if (r.ok) {
+      logLine('existing instance detected, reusing');
+      closeSplash();
+      createMainWindow();
+      mainWindow.loadURL(`http://${HOST}:${PORT}/`);
+      return;
+    }
+    closeSplash();
+    dialog.showErrorBox('端口被占用',
+      `端口 ${PORT} 被其他程序占用，CHATES 无法启动。\n\n请关闭占用该端口的程序后重试。`);
+    app.quit();
+    return;
+  }
+
+  // 首次安装 / 升级之后在这里展开运行环境，一个文件一个文件地报进度
+  await ensureRuntimeExtracted(pushProgress);
+
   const roots = resolveRoots();
   if (!roots) {
+    closeSplash();
     dialog.showErrorBox('安装不完整',
       '找不到面板文件（app/server/monitor.js）。\n\n请重新运行安装程序。');
     app.quit();
@@ -622,23 +704,6 @@ async function boot() {
   }
   logLine(`roots root=${roots.root}`);
 
-  // 已经有一份在跑就直接复用，用户双击两次不该起两个实例
-  const already = await probePort(PORT);
-  if (already) {
-    const r = await httpGetOk(`http://${HOST}:${PORT}/`);
-    if (r.ok) {
-      logLine('existing instance detected, reusing');
-      createMainWindow();
-      mainWindow.loadURL(`http://${HOST}:${PORT}/`);
-      return;
-    }
-    dialog.showErrorBox('端口被占用',
-      `端口 ${PORT} 被其他程序占用，CHATES 无法启动。\n\n请关闭占用该端口的程序后重试。`);
-    app.quit();
-    return;
-  }
-
-  createSplash();
   try {
     startBackend(roots);
   } catch (e) {

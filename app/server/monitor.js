@@ -9781,7 +9781,12 @@ function startServer() {
       }
       let cwd = WORKSPACE_DIR;
       const requestedCwd = url.searchParams.get("cwd");
-      if(requestedCwd){try{const ref=fileReference(requestedCwd+"/file-placeholder",{roots:panelFileRoots,data:DATA_DIR,varDir:VAR_DIR});cwd=dirname(ref.absolute);}catch{socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");socket.destroy();return;}}
+      // 2026-11-30：这里原来校验失败就 403 掐掉整个终端，Windows 上必然命中 ——
+      // fileReference() 第一行就拒含反斜杠的路径（`C:\Users\...` 全中），
+      // 而前端 _fmCwd 只要用户点过「文件」tab 就是 Windows 绝对路径。
+      // 于是 Windows 客户端开过文件面板之后，终端永远「连接失败」。
+      // 终端 cwd 只是初始目录，不值得为它把功能整个关掉：校验不过就降级到默认工作目录。
+      if(requestedCwd){try{const ref=fileReference(requestedCwd.replace(/\\/g,"/")+"/file-placeholder",{roots:panelFileRoots,data:DATA_DIR,varDir:VAR_DIR});cwd=dirname(ref.absolute);}catch(e){log(`[TERMINAL] cwd 不可用，降级到默认目录 requested=${requestedCwd} (${e?.message||e})`);cwd=WORKSPACE_DIR;}}
       wss.handleUpgrade(req, socket, head, (ws) => {
         const termCwd = existsSync(cwd) ? cwd : WORKSPACE_DIR;
         log(`[TERMINAL] new session cwd=${termCwd} mode=${IS_WIN ? "win-pipe" : "pty"}`);
@@ -9806,6 +9811,14 @@ function startServer() {
               env: { ...process.env, TERM: "xterm-256color", LANG: "C.UTF-8" },
               stdio: ["pipe", "pipe", "inherit"], // stderr 为 pty_bridge 日志，直接进 monitor 日志
             });
+        // 2026-11-30：Windows 管道模式下 cmd 不打印提示符（提示符只在交互式 TTY 出），
+        // 用户点「连接终端」后屏幕是全空的，跟没连上一样。先发一条 banner，再主动执行一次
+        // cd 把当前目录打出来 —— 「已连接」得有看得见的证据。
+        if (IS_WIN) {
+          const banner = `[chates] 终端已连接（Windows 管道模式）\r\n目录: ${termCwd}\r\n输入命令后按 Enter 执行。\r\n\r\n`;
+          try { ws.send(JSON.stringify({ type: "output", data: banner })); } catch {}
+          try { term.stdin.write("cd\r\n"); } catch {}
+        }
         // PTY 输出可能含二进制（颜色/全屏程序），以二进制帧下发，前端做流式 UTF-8 解码
         term.stdout.on("data", (d) => { try { ws.send(d); } catch {} });
         // Windows 管道模式下 stderr 是独立流，不接住 cmd 的报错就全丢了

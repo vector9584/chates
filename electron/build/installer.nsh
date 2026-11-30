@@ -75,21 +75,14 @@
 ; Windows 10 1803+ ships bsdtar, and bsdtar accepts -xzf / -C, so this stays
 ; portable without bundling anything.
 !macro customInstall
-  IfFileExists "$INSTDIR\resources\chates.tgz" 0 chates_no_tar
-    DetailPrint "Expanding runtime (this takes a minute)..."
-    ; 2026-11-27 fix: used to extract to $INSTDIR\resources (flat), which produced
-    ; resources\app + resources\runtime + resources\data, while main.js extracts
-    ; the SAME tarball to resources\chates\ and resolveRoots() only looks there.
-    ; Result: two parallel layouts, ~100 MB duplicated, and the runtime the shell
-    ; actually used (resources\chates\runtime) was a second copy. Extract to the
-    ; one place the code reads: resources\chates\.
-    CreateDirectory "$INSTDIR\resources\chates"
-    nsExec::ExecToLog 'tar -xzf "$INSTDIR\resources\chates.tgz" -C "$INSTDIR\resources\chates"'
-    Pop $0
-    ; 0 = success, 2 = partial. Anything else is worth surfacing in the log
-    ; but must not abort: main.js extracts again on first run as a fallback.
-    DetailPrint "runtime expand exit=$0"
-  chates_no_tar:
+  ; 2026-11-30：安装期不再解压 chates.tgz。
+  ; 原来这里跑 nsExec::ExecToLog 'tar -xzf'，两万个文件 + 杀软逐个扫描，会把安装界面
+  ; 死死钉在一个进度上 30 秒到 2 分钟，而下面那行 DetailPrint 小字根本顶不住
+  ; 「是不是卡死了」的怀疑 —— 用户看到的就是「进度条不动了，也不知道在干什么」。
+  ; 现在安装器只负责搬文件（NSIS 自己的文件进度连续准确），解压交给首次启动：
+  ; main.js 的 ensureRuntimeExtracted() 带真实百分比 + 当前文件名展开，只发生一次，
+  ; 目录完整时直接跳过（升级后不会重复解压）。
+  DetailPrint "运行环境将在首次启动时展开（带进度）"
 !macroend
 
 !macro customUnInstall
