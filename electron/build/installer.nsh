@@ -75,14 +75,21 @@
 ; Windows 10 1803+ ships bsdtar, and bsdtar accepts -xzf / -C, so this stays
 ; portable without bundling anything.
 !macro customInstall
-  ; 2026-11-30：安装期不再解压 chates.tgz。
-  ; 原来这里跑 nsExec::ExecToLog 'tar -xzf'，两万个文件 + 杀软逐个扫描，会把安装界面
-  ; 死死钉在一个进度上 30 秒到 2 分钟，而下面那行 DetailPrint 小字根本顶不住
-  ; 「是不是卡死了」的怀疑 —— 用户看到的就是「进度条不动了，也不知道在干什么」。
-  ; 现在安装器只负责搬文件（NSIS 自己的文件进度连续准确），解压交给首次启动：
-  ; main.js 的 ensureRuntimeExtracted() 带真实百分比 + 当前文件名展开，只发生一次，
-  ; 目录完整时直接跳过（升级后不会重复解压）。
-  DetailPrint "运行环境将在首次启动时展开（带进度）"
+  ; 2026-11-30: no longer extract chates.tgz during install.
+  ; It used to run nsExec::ExecToLog 'tar -xzf' here. ~20k files plus on-access
+  ; AV scanning pinned the UI on a single progress tick for 30s-2min; the
+  ; DetailPrint line below was too small to convince anyone it was not hung.
+  ; The installer now only copies files (NSIS file progress is continuous and
+  ; accurate); extraction moved to first launch, where main.js
+  ; ensureRuntimeExtracted() reports a real percentage and the current file
+  ; name. It runs once and is skipped when the directory is already complete.
+  ;
+  ; KEEP THIS MACRO ASCII-ONLY. An earlier version of this comment block was in
+  ; Chinese; NSIS parses the script in the system ANSI codepage, so those bytes
+  ; can eat the line break and corrupt the next statement -- and a non-ASCII
+  ; DetailPrint string renders as mojibake in the installer UI. CI now gates on
+  ; zero non-ASCII bytes in this file.
+  DetailPrint "Runtime will be unpacked on first launch (with progress)"
 !macroend
 
 !macro customUnInstall

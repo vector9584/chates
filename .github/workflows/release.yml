@@ -115,6 +115,21 @@ jobs:
           set -euo pipefail
           python3 release-tools/check-app-source-freshness.py
 
+      # NSIS 脚本 ASCII 闸（2026-11-30 立）：installer.nsh 里出现中文注释/字符串时，
+      # makensis 按系统 ANSI 码页解析，非 ASCII 字节会吞掉换行、把下一条语句吃掉，
+      # 或者让 DetailPrint 在安装界面上显示成乱码 —— 而编译照样成功，只是行为变了。
+      # 判据：整份 .nsh 的非 ASCII 字节数必须为 0（注释也一样，注释也过解析器）。
+      - name: NSIS 脚本 ASCII 闸
+        run: |
+          set -euo pipefail
+          bad=$(LC_ALL=C grep -c '[^ -~]' electron/build/installer.nsh || true)
+          echo "installer.nsh 非 ASCII 行数: ${bad}"
+          if [ "${bad}" != "0" ]; then
+            LC_ALL=C grep -n '[^ -~]' electron/build/installer.nsh || true
+            echo "::error::electron/build/installer.nsh 含非 ASCII 字节，NSIS 会解析出错"
+            exit 1
+          fi
+
       # 打包新鲜度基准（2026-11-29 事故后加）：把本 commit 的 app/ 逐文件 sha256
       # 记成 Release 资产 MANIFEST-<sha>.txt。谁都能事后核对某个包里到底是哪版代码，
       # 也不必信"看起来新"。publish 阶段还会拿包内清单跟它逐字节比。
