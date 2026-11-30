@@ -5,7 +5,7 @@ import {createServiceProcesses} from './panel-service-process.js';
 import {createRestartIngress} from './panel-restart-ingress.js';
 import {createChannelRuntime} from './panel-channel-runtime.js';
 import {inspectServicePortConflicts} from './panel-process-guard.js';
-import {createUpdateHandler} from './panel-update.js';
+import {createUpdateHandler,readInstalledVersion} from './panel-update.js';
 // Hermes Agent 监控服务 — 基于 Node.js 的 HTTP 服务（Unix Socket），WebSocket 由 ws 库提供
 import { spawn, spawnSync, execSync, execFile } from "child_process";
 import { createRequire } from "module";
@@ -3031,12 +3031,13 @@ const panelRoomRunner = new RoomRunner({store:panelRoomStore,reconcile:id=>{try{
 const handlePanelRooms=createRoomHandler({store:panelRoomStore,runner:panelRoomRunner,checkToken,modelCatalog:()=>panelModelChecks.source({action:"catalog"})});
 const panelFileRoots=createFileRoots({data:DATA_DIR,varDir:VAR_DIR,librarySources:createLibrarySources(DATA_DIR)});
 // 面板内「检查更新」：只读公开 Release 元数据，不用 token、不落盘。
-// currentVersion 优先读安装器写的 version.json（Windows 打包版没有 manifest）。
+// currentVersion 必须等于「应用面板显示的那个数」：
+// fnOS 注入的 TRIM_APPVER > /var/apps/<app>/manifest > version.json（Windows 包/开发检出）。
+// 只读 version.json 会把「代码同步过、包没重装」的机器报成已装新版（2026-11-30 被打回）。
 const handlePanelUpdate=createUpdateHandler({
   currentVersion:()=>{
-    for(const f of [join(APP_DIR,'version.json'), join(APP_DIR,'..','version.json')]){
-      try{ const j=JSON.parse(readFileSync(f,'utf8')); if(j&&j.version) return String(j.version).trim(); }catch{}
-    }
+    const inst=readInstalledVersion();
+    if(inst&&inst.tag) return inst.tag;
     return reloadAppVersion();
   },
   platform:process.platform,

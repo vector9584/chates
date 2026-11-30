@@ -31,11 +31,40 @@ function verParts(v) {
     .map(Number);
 }
 
-// 读本机已安装版本的元信息。
-// 发布版会在应用根目录带 version.json（我们打 exe/fpk 时写进去的），
-// 其内容形如 {"tag":"v0.20.0-win.9","date":"2026-11-25T...","name":"..."}。
-// 没有这个文件说明是开发检出，直接返回 null，面板就不显示 GitHub 版标记。
-function readInstalledVersion() {
+// 读本机「已安装」版本 —— 顺序不能反（2026-11-30 血）。
+//   1. TRIM_APPVER：fnOS 应用中心装 fpk 时注入的进程环境，应用面板显示的就是它，
+//      唯一等于「你装的是哪一版」的数。代码被就地更新过也不会变。
+//   2. /var/apps/<app>/manifest 的 version=：同一个数的落盘来源，进程环境丢了才轮到它。
+//   3. version.json：Windows 安装包 / 开发检出才走这条（没有 fnOS 清单）。
+// 之前只读 version.json，把「代码同步过、包没重装」的机器报成已装新版，
+// 和应用面板显示的 1.20.8 打架 —— 那是自欺欺人，不是显示 bug。
+function readInstallManifest() {
+  const cands = [
+    process.env.CHATES_INSTALL_MANIFEST,
+    process.env.TRIM_APPMANIFEST,
+    process.env.TRIM_APPDEST && join(process.env.TRIM_APPDEST, '..', 'manifest'),
+    process.env.CHATES_APP_ROOT && join(process.env.CHATES_APP_ROOT, 'manifest'),
+    '/var/apps/chates/manifest',
+  ].filter(Boolean);
+  for (const p of cands) {
+    try {
+      if (!existsSync(p)) continue;
+      const m = readFileSync(p, 'utf8').match(/^\s*version\s*=\s*(\S+)\s*$/m);
+      if (m && m[1]) return { tag: m[1].replace(/^v/i, ''), source: 'manifest', path: p };
+    } catch {
+      /* 换下一个候选 */
+    }
+  }
+  return null;
+}
+
+export function readInstalledVersion() {
+  const env = String(process.env.CHATES_APPVER || process.env.TRIM_APPVER || '').trim();
+  if (env) return { tag: env.replace(/^v/i, ''), date: '', name: '', source: 'env' };
+
+  const mf = readInstallManifest();
+  if (mf) return { tag: mf.tag, date: '', name: '', source: 'manifest' };
+
   const roots = [
     process.env.CHATES_APP_ROOT,
     fileURLToPath(new URL('..', import.meta.url)),
@@ -48,7 +77,7 @@ function readInstalledVersion() {
         const j = JSON.parse(readFileSync(p, 'utf8'));
         const tag = j.tag || j.version || '';
         if (!tag) continue;
-        return { tag, date: j.date || j.published || '', name: j.name || '' };
+        return { tag, date: j.date || j.published || '', name: j.name || '', source: 'version.json' };
       } catch {
         /* 换下一个候选 */
       }

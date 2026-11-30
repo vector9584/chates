@@ -14,7 +14,7 @@
   "server/github-sync.js": "afb1626b01884a2684b0a5b1a72d981b200e09608a8cf3d1e7510b481db71aa6",
   "server/hermes-web-patch/index-hermes-0.19.0-patched.js": "0fa48e554b6811fc28a6aed3c1495da2b6266765d5b5b080c7b2ef5b7180875d",
   "server/market-data.js": "fd1965f9f3f3821df1089240eb14d17ff807396cebf890a4e77e8c3e1c30b194",
-  "server/monitor.js": "0ef09757a4acc69ff58ce48ecf3c97c2ef711a77437a6fb0c3b1f45648b74464",
+  "server/monitor.js": "5483dc82f7e896c940ca8cd9ab2fe4209389d0a9e5c5740eff74cad8d01bbe24",
   "server/panel-archive.js": "f919ee65cbcc383e5550ae24aa7177f70dadba4c6c7e7e6591e07e73d7ccc433",
   "server/panel-auth.js": "400e35c1fca5bd569b0ad71567f9c360551a35bf49c1d6b9abc00f6881856cc0",
   "server/panel-auxiliary.js": "9c11f15087afff93778e49aaca10430ee00ea33117a3e6f5cd7d868dbc305083",
@@ -87,7 +87,7 @@
   "server/panel-state.js": "04887885b4163e39da1e18af90ddeef0b84f94c6b425f7693e1272e96714ef26",
   "server/panel-typing.js": "250a099986f851dec5f100e3bd4300b84c88bea71434d7c71ccb6851bea46af1",
   "server/panel-typing.py": "9172a0d4ccbff8538dae489b5559a78a91eda2a9ee4c9d378421508c6e6302fa",
-  "server/panel-update.js": "cc46820d8a8d853fba538fc062f2bd28bae9543cae0f9b10693d7e245da6ee21",
+  "server/panel-update.js": "4d8f37eb3a4ab6b637de8c5dac95efbd9a7c9021b4b8ce22b875ba60ba2c232f",
   "server/panel-usage-extra.js": "290401f3951b9992c51eebfa7d59c7386d22674900892258e07d34ac3409ee92",
   "server/panel-usage.js": "f64a1833a58e8450f28687ec55fd0bd3645e511bf3c80fed87baf7cf0f53a69e",
   "server/panel-usage.py": "5e527c6ac3ceac04d5d31829535ca16a6420ea404be6020b25bf1897fe45a0c9",
@@ -311,6 +311,6 @@
   "ui/scripts/qrcode.min.js": "4a31bdf3e32772d5a3cfefd581a35f9bd8efe2ec6c50e194fc037e88f060d0e8",
   "ui/sw.js": "8a3d2166b04a6ba510dc4abd03ee2863466e12ba152a91f90811b724ea9e951a"
  },
- "fullHead": "584fb43a72b1e179b36a50596a3dc6a093df10a6",
- "generatedAt": "2026-11-30T18:51:46"
+ "fullHead": "a9a7d5467f0c360076e42be5b0f93557b3c81f96",
+ "generatedAt": "2026-11-30T19:31:59"
 }
