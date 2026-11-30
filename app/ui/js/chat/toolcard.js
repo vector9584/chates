@@ -222,7 +222,13 @@ window.ToolCard = (function(){
       var s=v.replace(ANSI,'');
       if(!s.trim()) return '<span class="tool-v-null">空</span>';
       var inner = parseAny(s);
-      if(inner) return valHTML(inner, depth);          // 老会话里字符串套 JSON
+      if(inner) return valHTML(inner, depth, keyHint);  // 老会话里字符串套 JSON
+      /* 命令/代码类字段：单行也照样进代码块。以前只有多行/超 240 字才进
+         blockText，单行命令就退化成一串灰字，看着像普通文本。 */
+      if(isCmdKey(keyHint)){
+        var _sh = /^(command|cmd|shell)$/i.test(String(keyHint).trim());
+        return blockText(s, _sh ? 'is-shell' : 'is-code', null, keyHint);
+      }
       if(/\n/.test(s)) return blockText(s);
       if(s.length>240) return blockText(s);
       return '<span class="tool-v-str">'+e(s)+'</span>';
@@ -275,10 +281,15 @@ window.ToolCard = (function(){
     return isPlainObj(v);
   }
 
-  /* 字段名里这几个词是「这值属于哪一类」的标签，不是数据：主人点名不要显示
-     （command / code / analysis）。值本身已经把话说完，标题留着只是噪音。 */
+  /* 「这值属于哪一类」的标签，不是数据：主人点名不要显示
+     （command / code / analysis）。值本身已经把话说完，标题留着只是噪音。
+     2026-12-01 再收紧：命令类字段名无条件不显示 —— 以前只在值是块级时才藏，
+     单行命令仍会顶着「command：」露出来，然后右边跟着一行灰字。 */
+  function isCmdKey(k){
+    return /^(command|cmd|shell|code|script|source|analysis)$/i.test(String(k||'').trim());
+  }
   function isTypeKey(k){
-    return /^(command|cmd|code|script|source|analysis|args?|input|params?)$/i.test(String(k||'').trim());
+    return isCmdKey(k) || /^(args?|input|params?)$/i.test(String(k||'').trim());
   }
 
   /* 字段列表：短值一行（键左值右），块值竖排（键当小标题，块占满整宽）。
@@ -287,8 +298,10 @@ window.ToolCard = (function(){
     var ks = Object.keys(obj||{});
     if(!ks.length) return '<span class="tool-v-null">空</span>';
     var rows = ks.map(function(k){
-      var v = obj[k], blk = isBlockVal(v);
-      var hideK = isTypeKey(k) && blk;      // 类型词 + 块级值 → 标题省掉
+      var v = obj[k];
+      /* 命令类字段一律当块：单行命令也不跟键挤在一行（主人 2026-12-01） */
+      var blk = isBlockVal(v) || isCmdKey(k);
+      var hideK = isCmdKey(k) || (isTypeKey(k) && blk);   // 命令类无条件省标题
       return '<div class="tool-f'+(blk?' is-block':'')+(hideK?' no-k':'')+'">'+
                (hideK ? '' : '<span class="tool-f-k">'+e(k)+'</span>')+
                '<div class="tool-f-v">'+valHTML(v, depth||0, k)+'</div>'+
