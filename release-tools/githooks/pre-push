@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# 脱敏仓 pre-push：推之前验「脱敏仓没有落后于全量仓」。
+# 2026-11-30 立。起因：1.20.9 的 exe 里前端是 11-27 的旧快照，
+# 因为全量仓改完、脱敏仓漏一遍，而没有任何一道闸在推的时候挡一下。
+#
+# 比较对象是「全量仓工作区」对「脱敏仓索引」，不是对工作区——
+# 否则临时开分支、只推代码不推 workflow 这类操作会被误拦。
+#
+# 路径全部由仓库自身推出来，不写死本机目录：换台机器 clone 下来照样能用。
+# 找不到同步脚本（没装 data/ 目录的开发机）就放行并提示，而不是把人卡死。
+#
+# 逃逸：ALLOW_STALE_PUB=1 git push ...（只该在确认差异无害时用）
+set -uo pipefail
+
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "[pre-push] 不在 git 仓库内，跳过"; exit 0; }
+DATA=$(cd "$ROOT/../.." && pwd)
+SYNC="$DATA/scripts/sync_full_to_pub.py"
+
+if [ "${ALLOW_STALE_PUB:-0}" = "1" ]; then
+  echo "[pre-push] ALLOW_STALE_PUB=1，跳过一致性检查"
+  exit 0
+fi
+if [ ! -f "$SYNC" ]; then
+  echo "[pre-push] 未找到 $SYNC —— 这台机器没有全量仓，跳过一致性检查"
+  exit 0
+fi
+
+OUT=$(SYNC_PUB_INDEX=1 python3 "$SYNC" --check 2>&1)
+RC=$?
+if [ $RC -ne 0 ]; then
+  echo "[pre-push] 拒绝推送：脱敏仓落后于全量仓"
+  echo "$OUT" | grep -E 'ONLY_FULL|DIFFER|脱敏不一致|结论' | head -20
+  echo
+  echo "先跑： python3 $SYNC --apply"
+  echo "     然后提交脱敏仓，再 push"
+  exit 1
+fi
+echo "[pre-push] 两仓一致，放行"
+exit 0
