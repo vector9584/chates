@@ -1565,12 +1565,10 @@ function stripInjections(t){
      剥成空串，气泡只剩 28×24 空壳。宁可难看也别把用户的话吞了。） */
   return s || orig.trim();
 }
-function toggleCronLead(btn){
-  var box = btn.closest('.msg.cron-lead');
-  if(!box) return;
-  var open = box.classList.toggle('open');
-  btn.textContent = open ? '收起' : ('展开全部 ' + (box.querySelector('.cron-lead-body') ? box.querySelector('.cron-lead-body').innerText.length : '') + ' 字');
-}
+/* 调度器注入的长文不再做第二层折叠（2026-12-01 主人第 1 条）：
+   以前是 max-height:96px + 「展开全部 N 字」按钮，展开后不限高、整段铺满一屏。
+   现在固定高度 + 框内细滚动，和工具输出同一套 —— 展开/收起按钮一并删掉。 */
+
 function _audioSrc(u){
   if(!u) return '';
   if(/^\/vol1\//.test(u)) u = _savedPathToUrl(u);
@@ -1872,6 +1870,18 @@ if(!window._sbTickTimer){
 function msgHTMLBase(m){
   var parts = splitContent(m.content);
   var text = parts.text, imgs = parts.images;
+  /* system / notice 类 role（2026-12-01 主人第 4 条）：以前只有「user」和「其余都算 assistant」
+     两条路，服务端塞进来的系统消息会被画成完整助手气泡 —— 有头像、有复制/播放/引用/Fork，
+     看着像鲸鱼娘本人说的话。现在单独一条窄幅提示行：灰字、无头像、无操作按钮。 */
+  var _role0 = String(m.role || '');
+  if(_role0 === 'system' || _role0 === 'notice' || _role0 === 'event' || m.kind === 'notice'){
+    var _nt = (splitSysMarkers(text).text || text || '').trim();
+    if(!_nt) return '';
+    return '<div class="msg notice" role="note" data-content="'+DOM.escAttr(_nt).replace(/\"/g,'&quot;')+'">'
+      + '<div class="notice-body"><span class="notice-ico" aria-hidden="true">ⓘ</span><span class="notice-text">'
+      + escapeHtml(_nt).replace(/\n/g,'<br>') + '</span></div>'
+      + '<div class="msg-meta">系统提示 · '+fmtDateTime(m.ts||m.created_at||Date.now())+'</div></div>';
+  }
   /* 引用消息在服务端存的是一整段「【引用上下文】…【用户追问】…」。
      历史渲染时拆回「引用卡片 + 用户原话」，否则刷新后气泡里会把引用全文再复述一遍。 */
   var quoteHtmlHist = '';
@@ -1895,7 +1905,7 @@ function msgHTMLBase(m){
        按普通气泡渲染就是整屏紫色、什么都看不见。折叠成灰色小字，点开才看全文。 */
     var _isCronLead = text.indexOf('[IMPORTANT: You are running as a scheduled cron job') === 0;
     if(_isCronLead){
-      return '<div class="msg user cron-lead" data-content="'+DOM.escAttr(text).replace(/\"/g,'&quot;').replace(/\n/g,'&#10;')+'"><div class="chat-sender">调度器注入</div><div class="msg-bubble"><div class="cron-lead-body">'+escapeHtml(text).replace(/\n/g,'<br>')+'</div><button class="cron-lead-toggle" onclick="toggleCronLead(this)">展开全部 '+text.length+' 字</button></div><div class="msg-actions"><button class="msg-act-btn" onclick="copyMsg(this)" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>复制</button></div><div class="msg-meta">定时任务注入 · '+fmtDateTime(m.ts||m.created_at||Date.now())+'</div></div>';
+      return '<div class="msg user cron-lead" data-content="'+DOM.escAttr(text).replace(/\"/g,'&quot;').replace(/\n/g,'&#10;')+'"><div class="chat-sender">调度器注入</div><div class="msg-bubble"><div class="cron-lead-body">'+escapeHtml(text).replace(/\n/g,'<br>')+'</div></div><div class="msg-actions"><button class="msg-act-btn" onclick="copyMsg(this)" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>复制</button></div><div class="msg-meta">定时任务注入 · '+fmtDateTime(m.ts||m.created_at||Date.now())+'</div></div>';
     }
     /* 2026-11-13：气泡必须带 request_id——跑马灯/呼吸灯/取消按钮全靠 data-request-id 定位，
        以前渲染时把它吞了，于是「排队中的那条」永远找不到自己的气泡。 */
@@ -2180,14 +2190,9 @@ var TOOL_EMOJI = {
   browser: '🌐', image_gen: '🎨', file_ops: '📂', memory: '🧠',
   shell: '💻', bash: '💻', cmd: '💻',
 };
-var TOOL_NAME_ZH = {
-  terminal: '终端命令', execute_code: '执行代码', run_code: '执行代码',
-  read_file: '读取文件', write_file: '写入文件', edit_file: '编辑文件',
-  search_files: '搜索文件', web: '网页搜索', web_search: '网页搜索', web_extract: '网页提取',
-  delegate_task: '委派任务', delegation: '委派任务', session_search: '会话搜索',
-  browser: '浏览器', image_gen: '图像生成', file_ops: '文件操作', memory: '记忆',
-  shell: '终端命令', bash: '终端命令', cmd: '终端命令',
-};
+/* 工具中文名：唯一一份在 js/shared/tool-names.js（2026-12-01），这里不再自建表。
+   以前这张表只有 15 条，和 toolcard.js 的 50 条、服务端 7 条三份并存。 */
+var TOOL_NAME_ZH = (typeof window !== 'undefined' && window.TOOL_NAME_ZH) || {};
 /* 工具类型 → 生成状态条（图标 mode / 文案）映射：对齐 hermes 0.20 全部内置工具
  * 规则按顺序匹配，先具体后宽泛；未知工具回退「正在调用 XX…」 */
 var GEN_TOOL_STATES = [
@@ -2213,7 +2218,7 @@ function genToolState(tool){
     var m = GEN_TOOL_STATES[i];
     if(m.re.test(t)) return m;
   }
-  return { icon:'tool', text:'正在调用 '+(TOOL_NAME_ZH[tool] || tool || '工具')+'…' };
+  return { icon:'tool', text:'正在调用 '+(TOOL_NAME_ZH[tool] || (window.ToolCard && ToolCard.nameOf ? ToolCard.nameOf(tool) : '') || tool || '工具')+'…' };
 }
 function isToolDone(status){
   return status==='done'||status==='completed'||status==='finish'||status==='finished';

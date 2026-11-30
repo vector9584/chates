@@ -70,6 +70,19 @@ import {LogClearStore} from './panel-log-clear.js';
 
 // 加载 vendor 目录内置的 ws 库（Node.js 无内置 WebSocket 服务器）
 const _require = createRequire(import.meta.url);
+// 与前端共用一张表：SSE 落盘 toolZh 用同一份中文名（浏览器读 window.TOOL_NAME_ZH）。
+// app/ 是 "type":"module"，不能 require 这个浏览器脚本；用 vm 跑一遍取它的全局。
+// 读不到就退回空表：toolZh 原样等于工具名，和加表之前的行为一致，不会崩。
+import vm from "vm";
+const TOOL_NAME_ZH = (() => {
+  try {
+    const src = readFileSync(new URL("../ui/js/shared/tool-names.js", import.meta.url), "utf8");
+    const box = { window: {} };
+    vm.createContext(box);
+    vm.runInContext(src, box);
+    return box.window.TOOL_NAME_ZH || {};
+  } catch (e) { console.warn("[tool-names] 读取共用工具名表失败：", e && e.message); return {}; }
+})();
 const wsLib = _require("./_vendor/ws/index.js");
 const { WebSocketServer, WebSocket } = wsLib;
 
@@ -1551,16 +1564,8 @@ function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReaso
   let toolData = {};
   let toolDispatched = false;
 
-  // 将 hermes.tool.progress 的字段名映射为中文显示名
-  const TOOL_NAME_ZH = {
-    execute_code: "执行代码",
-    read_file: "读取文件",
-    search_files: "搜索文件",
-    terminal: "终端命令",
-    web: "网页搜索",
-    delegate_task: "委派任务",
-    session_search: "会话搜索",
-  };
+  // 工具中文名：唯一一份在 app/ui/js/shared/tool-names.js（2026-12-01）
+  // 这里以前内联 7 条，前端 50 条，落盘的 toolZh 只有 7 个工具能翻。
 
   function tryToolEvent() {
     if (currentEvent === "hermes.tool.progress" && toolData.toolCallId && !toolDispatched) {

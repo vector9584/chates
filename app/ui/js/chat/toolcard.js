@@ -24,41 +24,24 @@ window.ToolCard = (function(){
   var st = { box:{}, card:{} };   // 用户意愿：data-box / data-tk → true=展开
   var bound = false;
 
-  /* 工具中文名全表（2026-11-30 补全）。
-     以前只有服务端 monitor.js 的 TOOL_NAME_ZH 七条（execute_code/read_file/
-     search_files/terminal/web/delegate_task/session_search），其余工具的历史记录
-     里 toolZh 是裸英文名 —— 于是同一屏里「终端命令」和「write_file」混着出现。
-     这里补一份前端的全表：服务端给了 toolZh 就先用它的（历史落盘的权威值），
-     没有再查这张表，最后才退回原始工具名。mcp__server__fn 按前缀拼成「MCP·server·fn」。
-     改这张表就够了 —— 面板设置、历史、流式、durable 都从 headHTML 走这一个名字。 */
-  var TOOL_ZH = {
-    terminal:'终端命令', execute_code:'执行代码', read_file:'读取文件', write_file:'写入文件',
-    patch:'修改文件', search_files:'搜索文件', list_dir:'列目录', glob:'查找文件',
-    web_search:'网页搜索', web_extract:'网页抓取', web:'网页搜索', browser:'浏览器',
-    computer_use:'操控桌面', vision_analyze:'看图', image_generate:'生成图片',
-    text_to_speech:'合成语音', voice:'语音', memory:'记忆', session_search:'会话搜索',
-    skill_view:'查看技能', skill_manage:'改技能', skills_list:'技能列表',
-    todo:'待办清单', todos:'待办清单', todo_tool:'待办清单',
-    clarify:'确认提问', delegate_task:'委派任务', subagent:'子代理',
-    cron:'定时任务', cron_create:'建定时任务', cron_list:'定时任务列表',
-    cron_delete:'删定时任务', cron_run:'跑定时任务',
-    process:'后台进程', taskq:'想法队列', send_message:'发消息', notify:'发通知',
-    mcp:'MCP 调用', search_files_tool:'搜索文件', grep:'内容搜索', find:'查找',
-    apply_patch:'应用补丁', file_read:'读取文件', file_write:'写入文件',
-    shell:'终端命令', bash:'终端命令', python:'执行代码', http:'发请求'
-  };
+  /* 工具中文名：只有一张表，在 js/shared/tool-names.js（2026-12-01 主人第 3 条）。
+     这里以前是私有 TOOL_ZH（约 50 条），tabs.js 另有一份 TOOL_NAME_ZH（15 条），
+     monitor.js 还有一份 7 条的服务端表 —— 三份各改各的，同一屏能混出两套名字。
+     现在统一查 window.TOOL_NAME_ZH；表里没有、也不是 mcp 前缀 → 返回空串，调用方退回原名。 */
+  function tn(){ return (typeof window !== 'undefined' && window.TOOL_NAME_ZH) || {}; }
   /* tp.toolZh（服务端给的）优先；表里没有、也不是 mcp 前缀 → 返回空串，由调用方退回原名 */
   function nameOf(tool){
     var t = tool == null ? '' : String(tool);
     if(!t) return '';
-    if(TOOL_ZH[t]) return TOOL_ZH[t];
+    var T = tn();
+    if(T[t]) return T[t];
     if(/^mcp__/.test(t)){
       var p = t.slice(5).split('__');
       var srv = p[0] || '', fn = p.slice(1).join('·');
       return 'MCP·' + srv + (fn ? ('·' + fn) : '');
     }
     if(/^mcp_/.test(t)) return 'MCP·' + t.replace(/^mcp_/, '').replace(/_/g, '·');
-    if(/_tool$/.test(t) && TOOL_ZH[t.replace(/_tool$/, '')]) return TOOL_ZH[t.replace(/_tool$/, '')];
+    if(/_tool$/.test(t) && T[t.replace(/_tool$/, '')]) return T[t.replace(/_tool$/, '')];
     return '';
   }
 
@@ -352,6 +335,47 @@ window.ToolCard = (function(){
   /* 结果对象里常见的「正文键」单独放大成块，剩下的当元数据 */
   var BODY_KEYS = ['stdout','stderr','output','content','text','result','body','diff','patch','message'];
 
+  /* 工具产物下载入口（2026-12-01 主人第 5 条：不要缩略图，留下载入口）。
+     ────────────────────────────────────────────────────────────────
+     以前工具落盘的文件（图片、表格、压缩包、exe）在卡里只剩一行路径文字，
+     用户要自己去文件面板里翻。现在扫结果里的绝对路径/URL，命中已知扩展名就在
+     结果底部列一排下载 chip —— 只列名字和 ⬇，不做预览图。
+     路径合法性与 403 判定交给服务端 /api/download（fileReference 会核 roots），
+     这里只负责不把明显不是文件的东西列出来。 */
+  var FILE_EXT = /^(png|jpe?g|gif|webp|bmp|svg|pdf|zip|7z|rar|t?gz|mp3|wav|m4a|flac|mp4|mov|webm|mkv|csv|xlsx|xls|docx|pptx|md|txt|json|log|fpk|exe|apk|ipynb)$/i;
+  function filesOf(obj){
+    var out = [], seen = {};
+    var push = function(v){
+      if(typeof v!=='string' || v.length<6 || v.length>400) return;
+      if(/\s/.test(v)) return;
+      var isUrl = /^https?:\/\//i.test(v);
+      if(!isUrl && !/^\/(vol\d|data|workspace|tmp|uploads)\//i.test(v)) return;
+      var base = v.split('?')[0].split('/').pop() || '';
+      var m = base.match(/\.([a-z0-9]{1,6})$/i);
+      if(!m || !FILE_EXT.test(m[1])) return;
+      if(seen[v]) return; seen[v]=1;
+      out.push({path:v, name:base, url:isUrl});
+    };
+    var walk = function(o, d){
+      if(d>3 || o==null) return;
+      if(typeof o==='string'){ push(o); return; }
+      if(Array.isArray(o)){ o.forEach(function(x){ walk(x, d+1); }); return; }
+      if(typeof o==='object'){ Object.keys(o).forEach(function(k){ walk(o[k], d+1); }); }
+    };
+    walk(obj,0);
+    return out.slice(0,6);
+  }
+  function filesHTML(res){
+    var obj = parseAny(res);
+    if(!obj) return '';
+    var list = filesOf(obj);
+    if(!list.length) return '';
+    return '<div class="tool-files"><span class="tool-cmd-label">产物</span>'+list.map(function(f){
+      var href = f.url ? f.path : apiUrl('/api/download?path='+encodeURIComponent(f.path));
+      return '<a class="tool-file" href="'+e(href)+'" target="_blank" rel="noopener" download title="'+e(f.path)+'"><span class="tool-file-name">'+e(f.name)+'</span><span class="tool-file-dl">⬇</span></a>';
+    }).join('')+'</div>';
+  }
+
   function resultHTML(res, S){
     if(res==null || res==='') return '';
     var obj = parseAny(res);
@@ -377,7 +401,7 @@ window.ToolCard = (function(){
     var h = '';
     if(hasRest) h += kvList(rest,1);
     if(bodyKey) h += '<div class="tool-sub">'+blockText(obj[bodyKey], err?'is-err':'', null, bodyKey)+'</div>';
-    return wrap(h || valHTML(obj,0));
+    return wrap((h || valHTML(obj,0)) + filesHTML(obj));
   }
 
   function argsHTML(tp, raw){
@@ -552,7 +576,7 @@ window.ToolCard = (function(){
 
   bind();
   return { summaryHTML:summaryHTML, cardHTML:cardHTML, groupHTML:groupHTML, upsert:upsert, paint:paint, bind:bind, state:st,
-           cfg:cfg, boxText:boxText, nameOf:nameOf, TOOL_ZH:TOOL_ZH, setHeight:function(px){
+           cfg:cfg, boxText:boxText, nameOf:nameOf, TOOL_ZH:tn(), setHeight:function(px){
              var h=parseInt(px,10); if(!(h>=120&&h<=1200)) return;
              document.documentElement.style.setProperty('--tool-out-h', h+'px');
            },
