@@ -100,6 +100,21 @@ def build_group(root, out, group, subdirs, want, arcprefix):
             "bytes": sum(s for _n, s in entries), "chunks": chunks}
 
 
+def bar_inline(pct):
+    """返回驱动安装页进度条的多行字符串。
+
+    故意内联、不抽 Function（2026-11-30 CI 第三次失败）：makensis 在 /WX 下把
+    "install function ... not referenced" 当错误，而成因是 electron-builder 的
+    模板里我们的函数体/插入点顺序不可控。内联没有引用计数问题。
+    """
+    return (
+        "FindWindow $1 \"#32770\" \"\" $HWNDPARENT\n"
+        "  GetDlgItem $2 $1 1006\n"
+        "  StrCmp $2 0 +2\n"
+        "    SendMessage $2 0x0402 %d 0" % pct
+    )
+
+
 def nsis_block(manifest):
     app = manifest[APP_GROUP]
     rt = manifest[RT_GROUP]
@@ -114,17 +129,6 @@ def nsis_block(manifest):
     a("; PBM_SETPOS is defined by WinMessages.nsh (pulled in by MUI2 later), so")
     a("; do not define it here -- a duplicate !define aborts the build.")
     a("")
-    a("Function chatesBar")
-    a("  ; $0 = percent, best effort: silent no-op when the control id differs")
-    a("  ; No LogicLib here on purpose: Macros are expanded when this include is")
-    a("  ; parsed, and electron-builder pulls LogicLib in later in the template,")
-    a("  ; so a LogicLib condition at top level dies with 'Invalid command'")
-    a("  ; (CI 2026-11-30).")
-    a('  FindWindow $1 "#32770" "" $HWNDPARENT')
-    a("  GetDlgItem $2 $1 1006")
-    a("  StrCmp $2 0 +2")
-    a("    SendMessage $2 0x0402 $0 0")
-    a("FunctionEnd")
     a("")
     a("!macro chatesUnpackPayload")
     a("  SetDetailsPrint both")
@@ -140,8 +144,7 @@ def nsis_block(manifest):
     for i, ch in enumerate(app["chunks"]):
         pct = 5 + int(round(20.0 * (i + 1) / app_total))
         a('  DetailPrint "Stage 2/4  program files %d/%d (%d%%)  %s"' % (i + 1, app_total, pct, ch["name"]))
-        a("  StrCpy $0 %d" % pct)
-        a("  Call chatesBar")
+        a("  " + bar_inline(pct))
         a("  nsExec::ExecToLog 'tar -xzf \"$INSTDIR\\resources\\%s\" -C \"${CHATES_PAYLOAD}\"'" % ch["name"])
         a("  Pop $3")
         a("  StrCmp $3 0 +3")
@@ -157,8 +160,7 @@ def nsis_block(manifest):
     for i, ch in enumerate(rt["chunks"]):
         pct = 25 + int(round(70.0 * (i + 1) / rt_total))
         a('  DetailPrint "Stage 3/4  runtime %d/%d (%d%%)  %s"' % (i + 1, rt_total, pct, ch["name"]))
-        a("  StrCpy $0 %d" % pct)
-        a("  Call chatesBar")
+        a("  " + bar_inline(pct))
         a("  nsExec::ExecToLog 'tar -xzf \"$INSTDIR\\resources\\%s\" -C \"${CHATES_PAYLOAD}\"'" % ch["name"])
         a("  Pop $3")
         a("  StrCmp $3 0 +3")
@@ -177,8 +179,7 @@ def nsis_block(manifest):
     a("  chates_rt_ready:")
     a("")
     a("  ; ---- stage 4/4 ----")
-    a("  StrCpy $0 100")
-    a("  Call chatesBar")
+    a("  " + bar_inline(100))
     a("  StrCmp $5 0 +2")
     a('    DetailPrint "Stage 4/4  WARNING: $5 chunk(s) failed - rerun the installer"')
     a("  DetailPrint \"Stage 4/4  done - payload ready\"")
