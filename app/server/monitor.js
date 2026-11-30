@@ -2361,6 +2361,11 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
                 const _tid = toolEvent.toolCallId || toolEvent.tool || "tool";
                 const _ex = responseTools.find(t => (t.toolCallId || t.tool) === _tid);
                 if (_ex) {
+                  /* 2026-12-01：耗时随卡片一起落盘。前端只把 _ms 记在内存里，刷新页面
+                     或换设备就没了（主人今天点的「工具上的时间也没有了」）。这里在卡片
+                     首次出现时打 started_at，终态事件到了折算 duration_ms，随后由
+                     checkpointAssistantMessage / finalize 写进会话 JSON。 */
+                  if (!_ex.started_at) _ex.started_at = Date.now();
                   if (toolEvent.status) _ex.status = toolEvent.status;
                   if (toolEvent.result) _ex.result = String(toolEvent.result).slice(0, 4000);
                   if (toolEvent.emoji) _ex.emoji = toolEvent.emoji;
@@ -2368,6 +2373,9 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
                   if (_lbl) _ex.label = _lbl;
                   if (toolEvent.toolZh) _ex.toolZh = toolEvent.toolZh;
                   if (toolEvent.args && !_ex.args) _ex.args = toolEvent.args;
+                  if (!_ex.duration_ms && /^(done|completed|complete|success|error|failed|interrupted|cancelled|canceled)$/i.test(String(_ex.status || ""))) {
+                    _ex.duration_ms = Math.max(0, Date.now() - _ex.started_at);
+                  }
                 } else {
                   responseTools.push({
                     tool: toolEvent.tool,
@@ -2378,6 +2386,7 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
                     toolZh: toolEvent.toolZh || toolEvent.tool || "工具",
                     args: toolEvent.args || null,
                     result: (toolEvent.result || "").slice(0, 4000),
+                    started_at: Date.now(),
                   });
                 }
                 checkpointAssistantMessage(sessionId, fullReply || "开始处理…", streamId, responseTools, replyIdentity);
@@ -2858,6 +2867,8 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
             const _tid = toolEvent.toolCallId || toolEvent.tool || "tool";
             const _ex = responseTools.find(t => (t.toolCallId || t.tool) === _tid);
             if (_ex) {
+              /* 同上（WS 路径）：耗时落盘，别只留内存 */
+              if (!_ex.started_at) _ex.started_at = Date.now();
               if (toolEvent.status) _ex.status = toolEvent.status;
               if (toolEvent.result) _ex.result = String(toolEvent.result).slice(0, 4000);
               if (toolEvent.emoji) _ex.emoji = toolEvent.emoji;
@@ -2865,6 +2876,9 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
               if (_lbl) _ex.label = _lbl;
               if (toolEvent.toolZh) _ex.toolZh = toolEvent.toolZh;
               if (toolEvent.args && !_ex.args) _ex.args = toolEvent.args;
+              if (!_ex.duration_ms && /^(done|completed|complete|success|error|failed|interrupted|cancelled|canceled)$/i.test(String(_ex.status || ""))) {
+                _ex.duration_ms = Math.max(0, Date.now() - _ex.started_at);
+              }
             } else {
               responseTools.push({
                 tool: toolEvent.tool,
@@ -2875,6 +2889,7 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
                 toolZh: toolEvent.toolZh || toolEvent.tool || "工具",
                 args: toolEvent.args || null,
                 result: (toolEvent.result || "").slice(0, 4000),
+                started_at: Date.now(),
               });
             }
             cacheEntry.tools = responseTools.slice();
@@ -9580,8 +9595,16 @@ function _saveChannelChanges(id, body){
     //   直连 8660          → 同一 base 也能命中（handleFetch 会剥前缀）
     try {
       const _baseHref = BASE_PATH ? BASE_PATH + "/" : "/";
-      const _html = readFileSync(`${STATIC_DIR}/index.html`, "utf8")
+      let _html = readFileSync(`${STATIC_DIR}/index.html`, "utf8")
         .replace(/<base\s+href="[^"]*"\s*\/?>/i, `<base href="${_baseHref}">`);
+      /* 2026-12-01：manifest 的 href 改成绝对路径。它原来是相对值，解析结果依赖
+         「文档 URL 是否以 / 结尾」——用 /app/chates（少一个尾斜杠）打开时，
+         它会落到 /app/manifest.webmanifest，被前置 nginx 的 404 页面接住；
+         浏览器拿到的是一页 <!DOCTYPE html>，于是报
+         「Manifest: Line: 1, column: 1, Syntax error」。
+         绝对路径没有这个歧义，两种入口拿到的是同一个文件。 */
+      _html = _html.replace(/href="(?:\.\/|\/)?manifest\.webmanifest"/i,
+        `href="${_baseHref}manifest.webmanifest"`);
       return new Response(_html, {
         status: 200,
         headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" },
@@ -9597,11 +9620,22 @@ function _saveChannelChanges(id, body){
   // 拦掉，PWA 就退回 Safari 模式 —— 顶部那条半透明地址栏正是用户说的「磨砂玻璃」，
   // 地址栏压下来还会让人觉得「页面滚到了下方」。
   // 只按确切文件名放行，不做前缀匹配，避免扩大暴露面。
-  if (path === "/manifest.webmanifest" || path === "/favicon.ico" || path === "/sw.js") {
+  if (/(^|\/)manifest\.webmanifest$/.test(path) || path === "/favicon.ico" || path === "/sw.js") {
+    /* manifest 不走 serveFile：它是「主屏幕图标/独立窗口」的开关，一旦被前置 nginx
+       的 404 HTML 顶掉，浏览器就报 Line 1 column 1 Syntax error（拿到的是一页 HTML）。
+       这里无论从哪个前缀进来、文件在不在，都回一份合法 JSON，并显式 no-store —— 免得
+       某个中间层把坏响应缓存下来，越修越坏。 */
+    if (/manifest\.webmanifest$/.test(path)) {
+      let body;
+      try { body = readFileSync(`${STATIC_DIR}/manifest.webmanifest`, "utf8"); }
+      catch { body = '{"name":"Hermes 面板","short_name":"Hermes","start_url":"./","display":"standalone"}'; }
+      return new Response(body, {
+        status: 200,
+        headers: { "content-type": "application/manifest+json; charset=utf-8", "cache-control": "no-store" },
+      });
+    }
     const fp = `${STATIC_DIR}${path}`;
-    const ct = path.endsWith(".webmanifest") ? "application/manifest+json"
-             : path === "/sw.js" ? "application/javascript"
-             : "image/x-icon";
+    const ct = path === "/sw.js" ? "application/javascript" : "image/x-icon";
     return serveFile(fp, ct, { req, cacheable: false });
   }
 

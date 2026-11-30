@@ -53,7 +53,8 @@
     if (!buf.length) return;
     var payload = { kind: 'kbprobe', ua: navigator.userAgent, ts: new Date().toISOString(), frames: buf.slice(-200) };
     buf = [];
-    fetch('/api/client-diag', {
+    var _u = (typeof window.apiUrl === 'function') ? window.apiUrl('/api/client-diag') : '/api/client-diag';
+    fetch(_u, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)

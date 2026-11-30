@@ -36,6 +36,15 @@ function balanceMarkdown(text){
 }
 function preprocessMarkdown(text){
   if(!text) return text;
+  /* 5) HTML 注释整段丢掉（2026-12-01，控制台 404 的根因）。
+     release 模板里有一句给人看的占位：
+       <!-- 界面有变化时，截图放这里：![界面说明](图片地址) -->
+     marked 不认 HTML 注释，把它当普通文本解析，里面的 ![]() 照样生成 <img>，
+     浏览器就去 GET 一个叫「图片地址」的相对路径 —— 于是 /app/chates/%E5%9B%BE%E7%89%87%E5%9C%B0%E5%9D%80 404。
+     只剥围栏代码块之外的注释，``` 里的 <!-- 是内容，原样保留。 */
+  text = text.split(/(```[\s\S]*?```)/).map(function(seg, i){
+    return (i % 2 === 1) ? seg : seg.replace(/<!--[\s\S]*?-->/g, '');
+  }).join('');
   // 网关/模型有时会返回「一行式 Markdown」：大段文字没有换行，列表也 inline。
   // 这里做保守预处理：在中文句末标点后插入段落换行，并把 "label：- item" 切为列表。
   // 1) 中文句末标点后接空格+中文，视为新段落开头

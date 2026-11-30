@@ -221,7 +221,7 @@ function switchTabCore(sid) {
         if (window.ToolUI) ToolUI.paintAll(_cb);
       } else {
         _cb.innerHTML = '<div class="system-tip">正在读取渠道会话…</div>';
-        fetch('/api/workspace-ui/channel-context?id=' + encodeURIComponent(_channelRealSid(sid)) + '&message=0', {
+        fetch(apiUrl('/api/workspace-ui/channel-context?id=' + encodeURIComponent(_channelRealSid(sid)) + '&message=0'), {
           headers: { 'X-Monitor-Token': (window.monitorToken || '') }
         }).then(function (r) { return r.json(); }).then(function (data) {
           if (currentSession !== sid) return;

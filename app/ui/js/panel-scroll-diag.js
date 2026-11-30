@@ -79,7 +79,8 @@
     };
     var token = '';
     try { token = localStorage.getItem('panel-device-token') || window.monitorToken || ''; } catch (e) {}
-    fetch('/api/client-diag', {
+    var _u = (typeof window.apiUrl === 'function') ? window.apiUrl('/api/client-diag') : '/api/client-diag';
+    fetch(_u, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Monitor-Token': token },
       body: JSON.stringify(payload),

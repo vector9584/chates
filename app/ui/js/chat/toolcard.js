@@ -114,7 +114,9 @@ window.ToolCard = (function(){
       var prog = todoProgress(tp);
       name = prog ? ('待办清单 ' + prog) : '待办清单';
     }
-    var ms = tp._ms;
+    /* 2026-12-01：历史消息里没有 _ms（它只活在流式内存里），但服务端从今天起会把
+       duration_ms 一起落盘 —— 两处都读，刷新/换设备后卡的右上角照样有耗时。 */
+    var ms = tp._ms || tp.duration_ms || 0;
     /* 完成态不再印「已完成 · 0.4s」那串绿字（第 43 条）：标题整行变绿就够了，
        耗时留成右侧一枚灰字，信息不丢、也不再多一列彩色标签。 */
     /* 第 47 条（用户原话）：「不要再写那三个字了，把标题的颜色改一下就行」。
@@ -389,6 +391,56 @@ window.ToolCard = (function(){
     }).join('')+'</div>';
   }
 
+  /* 结果里的元数据不再逐行铺开（2026-12-01 主人：「这一堆东西你应该控制到样式里面吧」）。
+     execute_code 的返回带 status / exit_code / tool_calls_made / duration_seconds /
+     stdout_bytes_captured / total / omitted / truncated —— 平铺就是九行灰字，
+     信息量其实只有一句「成功，用了 2 秒，输出 886 字节」。
+     收成一枚小字条（.tool-meta），剩下的键才进字段表。
+     只认「形状对得上」的：status 是字符串且属于已知状态集、字节数是数字……
+     形状不符就照旧进字段表，宁可多一行，也不吞掉不认识的字段。 */
+  var OK_SET = /^(success|ok|completed|done|finished|succeeded|passed|true)$/i;
+  var NG_SET = /^(error|failed|fail|failure|timeout|timed_out|cancelled|canceled|interrupted|false)$/i;
+  function isMeta(k, v){
+    if(typeof v==='boolean') return /^(success|ok|stdout_truncated|stderr_truncated)$/.test(k);
+    if(typeof v!=='number' && typeof v!=='string') return false;
+    if(k==='status') return typeof v==='string' && (OK_SET.test(v) || NG_SET.test(v));
+    if(k==='exit_code' || k==='returncode' || k==='tool_calls_made') return typeof v==='number';
+    if(/^(duration_seconds|duration_ms|elapsed_ms|stdout_bytes_captured|stdout_bytes_total|stdout_bytes_omitted|stderr_bytes_captured|stderr_bytes_total)$/.test(k)) return typeof v==='number';
+    return false;
+  }
+  function humanBytes(n){
+    n = +n || 0;
+    if(n < 1024) return n + ' B';
+    if(n < 1048576) return (n/1024).toFixed(1) + ' KB';
+    return (n/1048576).toFixed(1) + ' MB';
+  }
+  function metaOf(obj){
+    var chips = [], ok = null;
+    if(typeof obj.success === 'boolean') ok = obj.success;
+    else if(typeof obj.ok === 'boolean') ok = obj.ok;
+    else if(typeof obj.status === 'string'){
+      if(OK_SET.test(obj.status)) ok = true;
+      else if(NG_SET.test(obj.status)) ok = false;
+    }
+    if(ok !== null) chips.push(ok ? '成功' : '失败');
+    var ec = (typeof obj.exit_code==='number') ? obj.exit_code
+           : (typeof obj.returncode==='number') ? obj.returncode : null;
+    if(ec !== null) chips.push('退出码 ' + ec);
+    if(typeof obj.tool_calls_made==='number') chips.push('调用 ' + obj.tool_calls_made + ' 次');
+    var dur = null;
+    if(typeof obj.duration_ms==='number') dur = obj.duration_ms/1000;
+    else if(typeof obj.duration_seconds==='number') dur = obj.duration_seconds;
+    else if(typeof obj.elapsed_ms==='number') dur = obj.elapsed_ms/1000;
+    if(dur !== null && isFinite(dur)) chips.push(dur < 1 ? Math.round(dur*1000)+'ms' : dur.toFixed(1)+'s');
+    var bc = (typeof obj.stdout_bytes_captured==='number') ? obj.stdout_bytes_captured
+           : (typeof obj.stdout_bytes_total==='number') ? obj.stdout_bytes_total : null;
+    if(bc !== null) chips.push('输出 ' + humanBytes(bc));
+    if(typeof obj.stdout_bytes_omitted==='number' && obj.stdout_bytes_omitted>0) chips.push('省略 ' + humanBytes(obj.stdout_bytes_omitted));
+    if(obj.stdout_truncated === true) chips.push('已截断');
+    if(typeof obj.stderr_bytes_captured==='number' && obj.stderr_bytes_captured>0) chips.push('错误输出 ' + humanBytes(obj.stderr_bytes_captured));
+    return chips.length ? '<div class="tool-meta">'+chips.map(e).join('<i>·</i>')+'</div>' : '';
+  }
+
   function resultHTML(res, S){
     if(res==null || res==='') return '';
     var obj = parseAny(res);
@@ -409,9 +461,10 @@ window.ToolCard = (function(){
     Object.keys(obj).forEach(function(k){
       if(k===bodyKey) return;
       if(typeof obj[k]==='string' && obj[k]==='') return;   // 空的 stderr 之类不占位
+      if(isMeta(k, obj[k])) return;                        // 元数据进小字条，不再铺行
       rest[k]=obj[k]; hasRest=true;
     });
-    var h = '';
+    var h = metaOf(obj);
     if(hasRest) h += kvList(rest,1);
     if(bodyKey) h += '<div class="tool-sub">'+blockText(obj[bodyKey], err?'is-err':'', null, bodyKey)+'</div>';
     return wrap((h || valHTML(obj,0)) + filesHTML(obj));
@@ -460,13 +513,18 @@ window.ToolCard = (function(){
     var argsObj = isTodo ? null : parseAny(tp.args);
     if(th) h += th;
     /* todo 的英文摘要（"planning 3 task(s)"）有清单时就是噪音，不印 */
-    if(tp.command && !th){
-      /* 命令行若是从参数里摘出来的预览，参数区已经会画出原文 → 不再重复一遍 */
-      if(!labelDupes(tp.command, argsObj)) h += cmdHTML(tp.command);
-    }
-    else if(raw.trim() && !th && !isTypeKey(raw) && !labelDupes(raw, argsObj)){
-      /* isTypeKey：command/code/analysis 是「这值属于哪一类」的标签，不是内容，不印 */
-      h += '<div class="tool-cmd is-line">'+e(raw)+'</div>';
+    /* 2026-12-01 收紧：args 能解析成对象时，下面 argsHTML 一定会把原文画出来
+       （命令按 shell 块、其余按字段表），这里再画预览就是同内容的第二遍 ——
+       主人点名的那条 `is-line` 正是它：上面一行灰字代码，下面一整块高亮代码。
+       预览只保留给「没有 args / args 解析不出对象」的老会话。 */
+    if(!argsObj){
+      if(tp.command && !th){
+        if(!labelDupes(tp.command, argsObj)) h += cmdHTML(tp.command);
+      }
+      else if(raw.trim() && !th && !isTypeKey(raw) && !labelDupes(raw, argsObj)){
+        /* isTypeKey：command/code/analysis 是「这值属于哪一类」的标签，不是内容，不印 */
+        h += '<div class="tool-cmd is-line">'+e(raw)+'</div>';
+      }
     }
     if(!isTodo) h += argsHTML(tp, raw);
     if(!isTodo) h += resultHTML(tp.result, S);

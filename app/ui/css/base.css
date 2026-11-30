@@ -1999,6 +1999,14 @@ body.theme-dark .tool-call[data-state="failed"]>.tool-head .tool-name{color:#f87
 body.theme-dark .tool-todo .todo-row[data-status="in_progress"] .todo-mark{color:var(--warning)}
 .tool-head .tool-time{font-size:11px;line-height:1;color:var(--text3);margin-left:auto;flex:0 0 auto;font-variant-numeric:tabular-nums}
 .tool-head .tool-time+.tc-chev{margin-left:6px}
+/* 结果元数据条（2026-12-01 主人：「这一堆东西你应该控制到样式里面吧」）。
+   status/exit_code/耗时/字节数不再各占一行，压成一条小字，逗号分隔。
+   放在结果块顶部，比字段表更靠前 —— 先给结论，再给明细。 */
+.tool-meta{display:flex;flex-wrap:wrap;align-items:center;gap:2px;padding:6px 12px 0;
+  font-family:var(--font-ui,system-ui,sans-serif);font-size:11px;line-height:1.4;color:var(--text3);
+  font-variant-numeric:tabular-nums}
+.tool-meta i{font-style:normal;padding:0 4px;opacity:.45}
+.tool-meta .is-bad{color:var(--danger)}
 /* 子项与分组头同宽（2026-11-13 第 42 条，覆盖第 41 条）
    用户原话：「你不用左右缩小，很难看，左右一样宽就行，高窄一点就够了，现在这个高就行」。
    所以左右缩进全部取消：分组头、子卡、子卡正文的左右边界在同一条竖线上。
