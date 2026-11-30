@@ -1572,6 +1572,23 @@ async function handleCustomRouteScoped(req) {
   }
 
   if (path === "/api/auth/github/callback" && method === "GET") {
+    /**
+     * 中转模式下这个端点只有两件事要做：
+     *   ①带上 state 直接回首页（浏览器那一跳是服务器发起的，本机没 code）；
+     *   ②前端看到 gh_pending 就轮询 /api/auth/github/poll 拿结果。
+     * 老路径（本机 OAuth App 直连）保留：GITHUB_OAUTH_RELAY=0 时照旧用 code 换。
+     */
+    const relayMode = (process.env.GITHUB_OAUTH_RELAY || "1") !== "0";
+    if (relayMode && !url.searchParams.get("code")) {
+      const st = url.searchParams.get("state") || "";
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: `${BASE_PATH}/?gh_pending=${encodeURIComponent(st)}`,
+          "Cache-Control": "no-store",
+        },
+      });
+    }
     const code = url.searchParams.get("code") || "";
     const state = url.searchParams.get("state") || "";
     const ghErr = url.searchParams.get("error") || "";
@@ -1601,6 +1618,32 @@ async function handleCustomRouteScoped(req) {
       status: 302,
       headers: { Location: back, "Set-Cookie": cookie, "Cache-Control": "no-store" },
     });
+  }
+
+  /**
+   * 中转模式的结果端点：前端带着 state 来问「授权好了没」。
+   * 这个端点自己会等（最长 40 秒），所以前端只有一次请求，不用它自己轮询。
+   * 走的是 github-oauth 的同一套逻辑，token 从服务器取，本机不碰 secret。
+   */
+  if (path === "/api/auth/github/poll" && method === "GET") {
+    const st = url.searchParams.get("state") || "";
+    if (!st) {
+      return new Response(JSON.stringify({ ok: false, error: "缺少 state" }),
+        { status: 400, headers: jsonHeaders() });
+    }
+    const r = await handleCallback(`${DATA_DIR}/.env`, { code: "", state: st });
+    if (!r.ok) {
+      return new Response(JSON.stringify({ ok: false, error: r.error }),
+        { status: 200, headers: jsonHeaders({ "Cache-Control": "no-store" }) });
+    }
+    const cookie = ghSession.issue(
+      { login: r.login, name: r.name, avatar: r.avatar, token: r.token, scope: r.scope },
+      req
+    );
+    return new Response(
+      JSON.stringify({ ok: true, login: r.login, name: r.name, avatar: r.avatar }),
+      { headers: jsonHeaders({ "Set-Cookie": cookie, "Cache-Control": "no-store" }) }
+    );
   }
 
   // 4) POST /api/issue/github  以登录用户身份建 issue

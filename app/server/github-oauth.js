@@ -14,6 +14,15 @@
 import { readFileSync, existsSync } from 'node:fs';
 
 const AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
+/**
+ * 中转服务（2026-11-30 接上）。
+ * 为什么必须有它：exe 里只有 client_id，没有 client_secret —— secret 若打进安装包，
+ * 任何人解包就拿到，等于把 OAuth App 公开。所以回调不能落在客户端本机，
+ * 而是落在 agent.ruibing.wang 这台服务器上，由它用 secret 换 token，
+ * 客户端再用 state 轮询取走（一次性，取走即焚）。
+ * 服务端代码 /opt/agent-site/oauth/app.py，端点 /github/{start,callback,poll}。
+ */
+const RELAY_BASE = 'https://agent.ruibing.wang/oauth';
 const TOKEN_URL = 'https://github.com/login/oauth/access_token';
 const API_BASE = 'https://api.github.com';
 
@@ -39,13 +48,20 @@ export function oauthConfig(envPath) {
     'GITHUB_OAUTH_CLIENT_ID',
     'GITHUB_OAUTH_CLIENT_SECRET',
     'GITHUB_OAUTH_REDIRECT',
+    'GITHUB_OAUTH_RELAY',
   ]);
   return {
     clientId: c.GITHUB_OAUTH_CLIENT_ID,
     clientSecret: c.GITHUB_OAUTH_CLIENT_SECRET,
     redirectUri: c.GITHUB_OAUTH_REDIRECT,
+    // relay 开着（默认开）就只认 client_id：没有 secret 也能登录。
+    // 关掉（GITHUB_OAUTH_RELAY=0）才走老的本地换 token，那条路要求本机有 secret。
+    relay: (c.GITHUB_OAUTH_RELAY || '1') !== '0',
     ready: Boolean(
-      c.GITHUB_OAUTH_CLIENT_ID && c.GITHUB_OAUTH_CLIENT_SECRET && c.GITHUB_OAUTH_REDIRECT
+      c.GITHUB_OAUTH_CLIENT_ID &&
+      ((c.GITHUB_OAUTH_RELAY || '1') !== '0'
+        ? RELAY_BASE
+        : c.GITHUB_OAUTH_CLIENT_SECRET && c.GITHUB_OAUTH_REDIRECT)
     ),
   };
 }
@@ -73,9 +89,13 @@ export function startAuth(envPath, { returnTo = '' } = {}) {
   const state = randState();
   stateStore.set(state, { exp: now + STATE_TTL_MS, returnTo: String(returnTo || '').slice(0, 300) });
 
+  // 走中转：授权页的 redirect_uri 是服务器地址，不是本机地址。
+  // 本机连不上也没关系——token 是客户端主动去服务器取的。
+  const redirectUri = cfg.relay ? RELAY_BASE + '/github/callback' : cfg.redirectUri;
+
   const u = new URL(AUTHORIZE_URL);
   u.searchParams.set('client_id', cfg.clientId);
-  u.searchParams.set('redirect_uri', cfg.redirectUri);
+  u.searchParams.set('redirect_uri', redirectUri);
   // 权限只要两项，都是最小可用：
   //   public_repo —— 在公开仓建 issue（问题反馈）
   //   gist        —— 建秘密 Gist 存同步数据（配置/档案/知识库）
@@ -142,6 +162,43 @@ async function fetchUser(token) {
   return { ok: true, login: u.login, name: u.name || u.login, avatar: u.avatar_url || '' };
 }
 
+/* ── 中转模式：轮询服务器取 token ── */
+/**
+ * 本地换 token 要求本机有 client_secret；中转模式下本机没有 secret，
+ * 只能问服务器要：state 是自己生成的，服务器认这个 state 才给 token。
+ * 一次性：服务器交付即删，所以这里失败重试没意义 —— 直接如实报错。
+ */
+export async function pollRelayToken(envPath, state, { timeoutMs = 120000, intervalMs = 1500 } = {}) {
+  const cfg = oauthConfig(envPath);
+  const url = RELAY_BASE + '/github/poll?state=' + encodeURIComponent(String(state || ''));
+  const deadline = Date.now() + timeoutMs;
+  let last = '等待授权';
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      const data = await res.json().catch(() => ({}));
+      if (data && data.status === 'ok' && data.token) {
+        const usr = await fetchUser(data.token);
+        if (!usr.ok) return { ok: false, error: usr.error };
+        return {
+          ok: true,
+          login: usr.login,
+          name: usr.name,
+          avatar: usr.avatar,
+          token: data.token,
+          scope: data.scope || '',
+        };
+      }
+      if (data && data.status === 'error') return { ok: false, error: data.error || '授权失败' };
+      if (data && data.status) last = data.status;
+    } catch (e) {
+      last = '连不上中转服务：' + ((e && e.message) || e);
+    }
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  return { ok: false, error: '等待授权超时（' + last + '），请重新点击登录' };
+}
+
 /**
  * 回调处理：校验 state → 换 token → 取身份
  * 返回 { ok, login, name, avatar, token, returnTo } 或 { ok:false, error }
@@ -152,6 +209,13 @@ export async function handleCallback(envPath, { code, state }) {
 
   const saved = consumeState(state);
   if (!saved) return { ok: false, error: '登录已过期或被重复使用，请重新点击提交' };
+
+  // 中转模式下回调落在服务器上，本机根本没收到 code —— state 即凭据。
+  if (cfg.relay) {
+    const got = await pollRelayToken(envPath, state);
+    if (!got.ok) return { ok: false, error: got.error };
+    return { ...got, returnTo: saved.returnTo || '' };
+  }
 
   if (!code) return { ok: false, error: 'GitHub 未返回授权码（可能用户取消了授权）' };
 

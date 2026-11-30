@@ -644,14 +644,54 @@
     try { q = new URLSearchParams(window.location.search || ''); } catch (e) { return; }
     var ok = q.get('gh_ok');
     var err = q.get('gh_error');
-    if (!ok && !err) return;
+    var pending = q.get('gh_pending');
+    if (!ok && !err && !pending) return;
 
     try {
       var u = new URL(window.location.href);
       u.searchParams.delete('gh_ok');
       u.searchParams.delete('gh_error');
+      u.searchParams.delete('gh_pending');
       window.history.replaceState({}, '', u.pathname + (u.search ? u.search : '') + u.hash);
     } catch (e) {}
+
+    /*
+     * 中转模式：授权页在服务器上，服务器 302 回本机时只带 gh_pending=state，
+     * 本机没有 code 也就没有 gh_ok。这里拿 state 问一次后端，拿到 cookie 就等同于
+     * 成功；后端内部会在服务器上轮询，最长等 40 秒。
+     */
+    if (pending && !ok && !err) {
+      var ask = function () {
+        open();
+        var ov = document.querySelector('.pw-issue-ov');
+        var card = ov && ov.querySelector('.pw-issue-card');
+        if (card) showMsg(card, '正在确认 GitHub 授权…', '');
+        fetch(url('/api/auth/github/poll?state=' + encodeURIComponent(pending)), {
+          credentials: 'same-origin', cache: 'no-store'
+        }).then(function (r) { return r.json(); }).then(function (j) {
+          var c2 = document.querySelector('.pw-issue-card');
+          if (!c2) return;
+          if (j && j.ok) {
+            c2.dataset.ghReturn = '1';
+            if (!(TAXONOMY && restoreDraft(c2))) {
+              c2.dataset.ghReturn = '';
+              showMsg(c2, 'GitHub 授权已通过，可以提交了', 'ok');
+            }
+          } else {
+            showMsg(c2, 'GitHub 授权没有完成：' + ((j && j.error) || '未知原因'), 'err');
+          }
+        }).catch(function (e) {
+          var c3 = document.querySelector('.pw-issue-card');
+          if (c3) showMsg(c3, '确认授权失败：' + (e && e.message || e), 'err');
+        });
+      };
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', ask, { once: true });
+      } else {
+        ask();
+      }
+      return;
+    }
 
     var launch = function () {
       open();

@@ -193,7 +193,11 @@ export class PanelAuth{
   //    2026-11-29 实测：点登录后 callback 被同源拦截 403，永远回不来。
   // 安全性不靠这道门，靠 state：回调必须携带 /start 当场生成的一次性 state
   // （10 分钟过期、用即销毁），伪造的 callback 过不了 handleCallback 的校验。
-  if((path==='/api/auth/github/start'||path==='/api/auth/github/callback')&&req.method==='GET')return null;
+  if((path==='/api/auth/github/start'||path==='/api/auth/github/callback'||path==='/api/auth/github/poll')&&req.method==='GET')return null;
+  // ↑ poll 必须一起免设备：中转模式下 callback 落地后前端立刻要 poll，
+  //   那一刻 cookie 还没写进浏览器（授权是在另一个浏览器里点的，比如手机），
+  //   用设备鉴权拦下来会让「授权成功但登录不上」变成死循环。
+  //   poll 的安全性由 state 保证：state 只能由本机 startAuth 生成，一次性、10 分钟过期。
   // 带显式头凭证的请求不是 CSRF 载体（跨站无法设置自定义头，且预检不通过），
   // 因此不做同源拦截 —— 否则原生壳 WebView 里连发消息都会被 403 挡掉。
   if(!req.headers.get('x-monitor-token')&&!sameOrigin(req,context)){dbgAuth(req,context,403,'origin');return this.response({ok:false,error:'请从当前面板页面发起操作'},403);}
