@@ -213,22 +213,48 @@ window.ToolCard = (function(){
     return e(String(v));
   }
 
+  /* 这个值该不该独占一行。判据是「它画出来是不是一块」：
+     多行文本 / 超长文本 / 对象 / 对象数组 → 一块；标量、小数组 chips → 一行。
+     不这么分，代码块会被摆进两列布局的右列，左列只剩一个键名 —— 
+     就是主人说的「黑窗口被挤到右边，左边一撮莫名其妙的字」。 */
+  function isBlockVal(v){
+    if(v===null || v===undefined) return false;
+    if(typeof v==='string'){
+      var s = v.replace(ANSI,'');
+      if(!s.trim()) return false;
+      var inner = parseAny(s);
+      if(inner) return isBlockVal(inner);
+      return /\n/.test(s) || s.length>240;
+    }
+    if(typeof v==='boolean' || typeof v==='number') return false;
+    if(Array.isArray(v)){
+      if(!v.length) return false;
+      var scalars = v.every(function(x){ return x===null || typeof x!=='object'; });
+      return scalars ? v.length>12 : true;
+    }
+    return isPlainObj(v);
+  }
+
+  /* 字段列表：短值一行（键左值右），块值竖排（键当小标题，块占满整宽）。
+     两列 grid 不行 —— 块级内容一进右列就变成窄条黑窗。 */
   function kvList(obj, depth){
     var ks = Object.keys(obj||{});
     if(!ks.length) return '<span class="tool-v-null">空</span>';
     var rows = ks.map(function(k){
-      return '<dt>'+e(k)+'</dt><dd>'+valHTML(obj[k], depth||0)+'</dd>';
+      var v = obj[k], blk = isBlockVal(v);
+      return '<div class="tool-f'+(blk?' is-block':'')+'">'+
+               '<span class="tool-f-k">'+e(k)+'</span>'+
+               '<div class="tool-f-v">'+valHTML(v, depth||0)+'</div>'+
+             '</div>';
     }).join('');
-    return '<dl class="tool-kv'+(depth>1?' is-nested':'')+'">'+rows+'</dl>';
+    return '<div class="tool-fields'+(depth>1?' is-nested':'')+'">'+rows+'</div>';
   }
 
-  /* 命令行：等宽 + 行号，看得出这是要执行的原文，而不是正文段落 */
+  /* 命令行：整块等宽，不挂行号栏（行号和代码分两个滚动容器，滚起来必错位）*/
   function cmdHTML(cmd){
     var t = String(cmd||'').replace(ANSI,'').replace(/\s+$/,'');
     if(!t) return '';
-    var ls = t.split('\n');
-    var gutter = ls.length>1 ? '<span class="tool-code-gutter">'+ls.map(function(_,i){return i+1;}).join('\n')+'</span>' : '';
-    return '<div class="tool-cmd is-cmd">'+gutter+blockText(t,'is-shell')+'</div>';
+    return '<div class="tool-cmd is-cmd">'+blockText(t,'is-shell')+'</div>';
   }
 
   /* diff：+ 绿 / - 红 / @@ 主题色，别的保持灰 —— 一眼看出改了哪几行 */

@@ -2043,20 +2043,33 @@ body.bp-restoring #chatBody{opacity:0}
 .tool-code{margin:0;padding:9px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
   font-size:12px;line-height:1.6;color:var(--text);background:var(--bg3);border:1px solid var(--border);
   border-radius:var(--radius-sm);white-space:pre-wrap;word-break:break-word;max-height:340px;overflow:auto;tab-size:2}
-body.theme-dark .tool-code{background:var(--bg0);border-color:var(--border2)}
+body.theme-dark .tool-code{background:var(--bg1);border-color:var(--border2)}
 .tool-code.is-shell{border-left:3px solid var(--accent);color:var(--text)}
+/* 只有工具卡、没有正文的消息：气泡是 justify-self:start（shrink-to-fit），
+   max-content 由内部 div 决定 —— 实测只撑到 165px，卡里的键值表全挤爆、27 处横向溢出。
+   已有先例 .msg-bubble:has(.voice-player){min-width:...}，这里同法给工具卡定个下限。 */
+.chat-body .msg-bubble:has(.tool-calls){min-width:min(520px,92%)}
+/* `.msg-bubble pre`（正文代码块样式，specificity 0,1,1）会盖掉 .tool-code 的
+   white-space / background / border —— 实测 computed white-space 变成 pre，
+   长命令就横向滚出卡片（主人看到的「右边被挤掉」）。这里加一级作用域翻过来。 */
+.msg-bubble .tool-code{white-space:pre-wrap;overflow-wrap:anywhere;overflow-x:hidden;
+  background:var(--bg3);border-color:var(--border);max-height:340px;overflow-y:auto}
+body.theme-dark .msg-bubble .tool-code{background:var(--bg1);border-color:var(--border2)}
+.msg-bubble .tool-code.is-err{background:var(--red-bg);border-left:3px solid var(--danger)}
 .tool-code.is-err{border-left:3px solid var(--danger);background:var(--red-bg)}
-.tool-code-gutter{flex:0 0 auto;margin:0;padding:9px 6px 9px 10px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;
-  line-height:1.6;color:var(--text3);background:var(--bg3);border:1px solid var(--border);border-right:none;
-  border-radius:var(--radius-sm) 0 0 var(--radius-sm);text-align:right;white-space:pre;user-select:none;max-height:340px;overflow:hidden}
-.tool-cmd.is-cmd>.tool-code{border-radius:0 var(--radius-sm) var(--radius-sm) 0;flex:1 1 auto;min-width:0}
-body.theme-dark .tool-code-gutter{background:var(--bg0);border-color:var(--border2)}
+.tool-cmd.is-cmd>.tool-code{flex:1 1 auto;min-width:0}
 
-/* 键值表：参数与对象结果共用 */
-.tool-kv{display:grid;grid-template-columns:minmax(56px,max-content) 1fr;gap:5px 14px;margin:0;font-size:12px;line-height:1.6}
-.tool-kv dt{color:var(--text3);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:34vw}
-.tool-kv dd{margin:0;min-width:0;color:var(--text);word-break:break-word}
-.tool-kv.is-nested{padding-left:10px;border-left:1px dashed var(--border);margin:2px 0}
+/* 字段列表：短值一行（键左值右），块值竖排（键当小标题，块占满整宽）。
+   2026-11-30 第二版：不再用两列 grid —— 块级内容落进右列就成了窄条黑窗，
+   左列只剩一个键名，看着像「黑窗口被挤到右边，左边一撮莫名的字」。 */
+.tool-fields{display:flex;flex-direction:column;gap:4px;margin:0;font-size:12px;line-height:1.6}
+.tool-f{display:flex;align-items:baseline;gap:12px;min-width:0}
+.tool-f-k{flex:0 0 82px;color:var(--text3);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tool-f-v{flex:1 1 auto;min-width:0;word-break:break-word}
+.tool-f.is-block{display:block}
+.tool-f.is-block>.tool-f-k{display:block;flex:none;width:auto;margin:2px 0 3px}
+.tool-fields.is-nested{padding-left:10px;border-left:1px dashed var(--border);margin:3px 0}
 .tool-v-str{color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px}
 .tool-v-num{color:var(--blue);font-variant-numeric:tabular-nums}
 .tool-v-bool{color:var(--text3);font-weight:600}
@@ -2091,7 +2104,7 @@ body.theme-dark .tool-out.is-error{background:rgba(239,68,68,.10)}
 /* diff */
 .tool-diff{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.55;
   border-radius:var(--radius-sm);overflow:auto;max-height:340px;background:var(--bg3);border:1px solid var(--border)}
-body.theme-dark .tool-diff{background:var(--bg0);border-color:var(--border2)}
+body.theme-dark .tool-diff{background:var(--bg1);border-color:var(--border2)}
 .tool-diff-line{padding:0 10px;white-space:pre-wrap;word-break:break-word;color:var(--text2)}
 .tool-diff-line.is-add{background:var(--success-bg);color:var(--success-text)}
 .tool-diff-line.is-del{background:var(--red-bg);color:var(--danger)}

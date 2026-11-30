@@ -125,7 +125,7 @@
   "ui/README.md": "63b91b5a37a5eba9642dadc03df42c4fe6728b798a90ec40c5568ee879b8f4ec",
   "ui/config": "b7645b62a1fa1f49e6f3f1ffcc1c7f67cfb6d434527678a5885238564131bd09",
   "ui/css/archive.css": "dea490eddb915a745d683b1027ae1aacd4bec5bf7ccf00b41426cfd62179bd58",
-  "ui/css/base.css": "7859df8e3f69fa69b7a9946f3bf5da00c8271f1d56f00189fb6c34c515b13710",
+  "ui/css/base.css": "dbd25e3ee1555cb6ddf92acff22eb89547d3ce514468fa9d50c1ba0f708f83bd",
   "ui/css/boot-runtime.css": "6020ab2dd818d7c778676983de529a64c7e5b7b4938e0dd2e53dec223ab9706e",
   "ui/css/canvas.css": "e0d464b05dd8e50c339852d473f812a8d71a1f092b788264c18f2a322f393fa2",
   "ui/css/components.css": "e60435b7f106bd224d8e1104f6cae6c823ebe5e244c213fc3252b1dcbc1d9e30",
@@ -210,7 +210,7 @@
   "ui/images/logo-hermes-word-light.png": "2191c6703db4a20b81fb521a19dd4a47f765305b162bdb0855012e5b519d1d1c",
   "ui/images/wordmark-chates-dark.png": "1918100264e42c5b125b424df8321e541cfdbf6c8cd9afeffc129b85af9fc9df",
   "ui/images/wordmark-chates-light.png": "503a6917a757e54f2e4f55c320c5cd520556a0b6e538bfe18dab295a763281fb",
-  "ui/index.html": "b90a75942dd493e8c56c3ce2bf859a0d1f6669661cfd5ab1dbaa82ae3257648f",
+  "ui/index.html": "eda014ebd0d37eb6a9c4c3e8ddd33fb1a3b7de999bb253e9d1bcff579384791b",
   "ui/js/ao_workflow_presets.js": "ee9cf5189b8ecd1474455e69d1c02534777b4bd59c35fcd4e456a344869fecf2",
   "ui/js/archive/archive-arch.js": "a25bca8a1da3cf1a8b01509d87915e5532dc61005401c6359ea082da05d4ad85",
   "ui/js/archive/archive-boot.js": "96873bbc75f0cd55c4bcff2ac30677006a620580a4e7b54c775402a8c9a9f4ac",
@@ -230,7 +230,7 @@
   "ui/js/chat/new-dialog.js": "48e969a19ea06597de980dbddac228ba08137b564175aa70db99cb26324c3c2d",
   "ui/js/chat/roundtable.js": "552bf946ef76292e85accd68a0d3e330f2d3fa40873d642abb52b9fc450255c5",
   "ui/js/chat/tabs.js": "dd9387ca7bb57767b21ef379647f9bdc8fdf758287258878a949c293dd098afc",
-  "ui/js/chat/toolcard.js": "8040c7787a8235671084c47ea33a8427a50c3133c3137b99a9e7b51981e26833",
+  "ui/js/chat/toolcard.js": "09f075b1b967df33507dc4b49d071d508a222997c3799d7b604defdf1944fdf6",
   "ui/js/core/api.js": "d1eda949cfbdb0df9a449ffbe76b6e683098a56e2d86fd56e0fdad6bf813bde4",
   "ui/js/core/boot-mask.js": "0b1589210fe01138120925a027e2b8378d601e984a5c568e47cbda45d70a2338",
   "ui/js/core/data.js": "5ff7a68e31293888e5cde92f3b7882bca59b1910c6d6fc18006bd5bba709f359",
@@ -311,6 +311,6 @@
   "ui/scripts/qrcode.min.js": "4a31bdf3e32772d5a3cfefd581a35f9bd8efe2ec6c50e194fc037e88f060d0e8",
   "ui/sw.js": "8a3d2166b04a6ba510dc4abd03ee2863466e12ba152a91f90811b724ea9e951a"
  },
- "fullHead": "2e32ef3d1d0ae6f669a32c469b21d4e9b4d06a58",
- "generatedAt": "2026-11-30T22:15:41"
+ "fullHead": "e994327b1e1f9d50b0eb5fa14c9f72025065895d",
+ "generatedAt": "2026-11-30T22:31:00"
 }
