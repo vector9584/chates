@@ -37,7 +37,8 @@
   function version() {
     try {
       var el = document.getElementById('brandVerGh');
-      var t = el ? String(el.textContent || '').replace(/^v/i, '').trim() : '';
+      /* 药丸文字可能是 "GH 1.20.10"，上报只要版本号本身 */
+      var t = el ? String(el.textContent || '').replace(/^(?:GH\s*)?v/i, '').trim() : '';
       if (!t) { try { t = String(window.__APP_VER__ || '').trim(); } catch (e2) {} }
       return t;
     } catch (e) { return ''; }

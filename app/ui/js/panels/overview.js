@@ -91,7 +91,9 @@ function applyPanelVerGh(d){
     el.onclick=function(ev){ bindCheckUpdate(el, '', ev); };
     return;
   }
-  el.textContent=d.tag;
+  /* 前面挂 "GH " 不是装饰：顶栏两个药丸一个讲本地代码、一个讲发布版，
+     光秃秃一个 1.20.10 会被当成"我现在装的版本"（主人就为此问过一次）。 */
+  el.textContent='GH '+d.tag;
   var full='GitHub 发布版 '+d.tag;
   if(d.date) full+='\n'+String(d.date).replace('T',' ').slice(0,16);
   if(d.name) full+='\n'+d.name;
@@ -124,7 +126,7 @@ function applyPanelVer(d){
   /* 顶栏两个标各管一件事，别让它们显示同一个数：
      本地标 = 代码提交（sha），GitHub 标 = 发布版本号。
      两边都显示版本号时会出现"两个 1.20.8"，看着就像坏了。 */
-  var label=(d.sha||'--')+(d.changes?'*':'');
+  var label='Gitea '+(d.sha||'--')+(d.changes?'*':'');
   el.textContent=label;
   var full='本地代码提交 '+(d.full||d.sha||'');
   if(d.version) full+='\n仓库声明版本 v'+d.version;

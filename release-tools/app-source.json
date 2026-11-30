@@ -14,7 +14,7 @@
   "server/github-sync.js": "afb1626b01884a2684b0a5b1a72d981b200e09608a8cf3d1e7510b481db71aa6",
   "server/hermes-web-patch/index-hermes-0.19.0-patched.js": "0fa48e554b6811fc28a6aed3c1495da2b6266765d5b5b080c7b2ef5b7180875d",
   "server/market-data.js": "fd1965f9f3f3821df1089240eb14d17ff807396cebf890a4e77e8c3e1c30b194",
-  "server/monitor.js": "fc1483ec39b97766e87bca83bb02113cf644393782fe54ca3d341fda1643efbf",
+  "server/monitor.js": "0ef09757a4acc69ff58ce48ecf3c97c2ef711a77437a6fb0c3b1f45648b74464",
   "server/panel-archive.js": "f919ee65cbcc383e5550ae24aa7177f70dadba4c6c7e7e6591e07e73d7ccc433",
   "server/panel-auth.js": "400e35c1fca5bd569b0ad71567f9c360551a35bf49c1d6b9abc00f6881856cc0",
   "server/panel-auxiliary.js": "9c11f15087afff93778e49aaca10430ee00ea33117a3e6f5cd7d868dbc305083",
@@ -56,7 +56,7 @@
   "server/panel-library-sources.js": "16c4edf66f2967ac6d14f11c4721017356bdb498874f4635d680b42a2f2b3209",
   "server/panel-library.js": "cdcb4d8464ea29bc38f876f98470141cb3847a46aa84e25aefad9359309bbdea",
   "server/panel-log-clear.js": "a92a0b2ead29b2c2f1a89d6c93b149c6ebb87edb060e7932866a30c4966cbdcf",
-  "server/panel-maintenance.js": "2999641b51f70bc81d0a7642580e9d08963b177bc3640e567f04188746951476",
+  "server/panel-maintenance.js": "3ece2c036b6c949b4660bd17cbabff245a08678197a86a72a0c03f9b3a4383eb",
   "server/panel-mcp.js": "30eed2ce502de38684461dd125804414932b1e6dbe10e93e63aa725c47527a54",
   "server/panel-mcp.py": "953015ef47c0ef99a556d6a884c6578c74209356db1cee2edbb6e41c96f10978",
   "server/panel-model-checks.js": "687a211bcdf7a973f723d0048d00b937d29ce3a15ee4c1f50443f43e728f4dc5",
@@ -210,7 +210,7 @@
   "ui/images/logo-hermes-word-light.png": "2191c6703db4a20b81fb521a19dd4a47f765305b162bdb0855012e5b519d1d1c",
   "ui/images/wordmark-chates-dark.png": "1918100264e42c5b125b424df8321e541cfdbf6c8cd9afeffc129b85af9fc9df",
   "ui/images/wordmark-chates-light.png": "503a6917a757e54f2e4f55c320c5cd520556a0b6e538bfe18dab295a763281fb",
-  "ui/index.html": "cb8a952571ec6a306f6b82ed06e3ea19ac9862339f4e01f06029bc40a3e66566",
+  "ui/index.html": "301e5b21563b9f73119917d8104ae65a020c6f6b0cabac1b423a47e1b85be82e",
   "ui/js/ao_workflow_presets.js": "ee9cf5189b8ecd1474455e69d1c02534777b4bd59c35fcd4e456a344869fecf2",
   "ui/js/archive/archive-arch.js": "a25bca8a1da3cf1a8b01509d87915e5532dc61005401c6359ea082da05d4ad85",
   "ui/js/archive/archive-boot.js": "96873bbc75f0cd55c4bcff2ac30677006a620580a4e7b54c775402a8c9a9f4ac",
@@ -269,7 +269,7 @@
   "ui/js/panel-library-drafts.js": "7b2095e7b2b6ec0aa28d9f906f3041bb834ef116de80acc8ad637461fef033fe",
   "ui/js/panel-library-reviews-ui.js": "4d478e36808f810ae309112761347855be91b8aec025dfa6025023508c9d0989",
   "ui/js/panel-library-ui.js": "1145218667d87e3b152344fd5be462b579224274c53372022c88c509397957b1",
-  "ui/js/panel-maintenance-ui.js": "1a5fa3d4c8463030dd39a8c206613e370d2f46815e981bab63353fab9a973dd8",
+  "ui/js/panel-maintenance-ui.js": "ad6157a81797b945550646ecdbe0fa7f115945c5eddeacd4269e3246a1ecbb0b",
   "ui/js/panel-mcp-ui.js": "c847401070a3af89cdbdfdde43aa6c339e5cef180a00c5cb17632e482ba09b88",
   "ui/js/panel-model-caps-ui.js": "484318ce050d96517d982eabc35b56689e6faf4861c13adf9b3e2ce01d829152",
   "ui/js/panel-model-checks-ui.js": "a9428a9299e056336a2a90b5e833d4ea0bfac5183857f06aec456bced8d554c1",
@@ -299,7 +299,7 @@
   "ui/js/panels/learning.js": "3b15472ef734d01d41e3e38e02ec62111ed8a613d89aab9f0c0ccdf974f4bacc",
   "ui/js/panels/memory.js": "8fd0a00ded86129048ece2d2050e428f031bd1fdac7006e2b49567210040c022",
   "ui/js/panels/models.js": "3017998f79eb89bb5241206b25305e495455f05a4072444315c2307ca51ee80c",
-  "ui/js/panels/overview.js": "f557ab9a344736bfbcade23383747064770aa4653135128d413e0e1f695e9d53",
+  "ui/js/panels/overview.js": "62f624dea0245a9202a379b086d7497a3f336f5d0c1519e300f11e19225e76af",
   "ui/js/panels/terminal.js": "d60782acab8991d50a2add44eb9448dd241b1e7270a61dec4d2522cf84a9bba1",
   "ui/js/panels/tunnel.js": "4d5eb0469f50e79ab19b515de79b91285bceed91298e596448e02a1b71ad3152",
   "ui/js/panels/usage.js": "086ba3d1712b32f8ac6d6c3a0607b730047cc2a86a3b157c368a995196ed2ac6",
@@ -311,6 +311,6 @@
   "ui/scripts/qrcode.min.js": "4a31bdf3e32772d5a3cfefd581a35f9bd8efe2ec6c50e194fc037e88f060d0e8",
   "ui/sw.js": "8a3d2166b04a6ba510dc4abd03ee2863466e12ba152a91f90811b724ea9e951a"
  },
- "fullHead": "da5c23d366ae9db89bad09af4ec2c9085b6acbcd",
- "generatedAt": "2026-11-30T17:54:18"
+ "fullHead": "05e8e662fcadb63d780e85fa67d7c90fd0692492",
+ "generatedAt": "2026-11-30T18:17:12"
 }

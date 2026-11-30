@@ -85,7 +85,7 @@ const DATA_DIR       = process.env.DATA_DIR      || `${APP_DIR}/home/data`;
    维护页与 PanelRuntime 都读这里。必须声明在 DATA_DIR 之后、任何使用者之前——
    放到后面会形成 TDZ，monitor 启动即抛 ReferenceError 直接退出。 */
 const GITEA_REPO_DIR = process.env.GITEA_REPO_DIR
-  || '/vol1/@appdata/Gitea/data/gitea-repositories/hermes-study/fnos-hermes-agent.git';
+  || '/vol1/@appdata/Gitea/data/gitea-repositories/hermes-study/chates-dev.git';
 const VAR_DIR        = process.env.VAR_DIR       || `${APP_DIR}/var`;
 const LOG_FILE       = `${VAR_DIR}/hermes.log`;
 const panelLogClear=new LogClearStore({varDir:VAR_DIR,dataDir:DATA_DIR});

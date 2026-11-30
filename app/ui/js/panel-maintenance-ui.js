@@ -382,8 +382,13 @@
       var meta=el('div',undefined,'maintenance-release-meta');
       if(data.head)meta.append(el('code',String(data.head).slice(0,12)));
       if(data.date)meta.append(el('span',dayText(data.date)+' 提交'));
-      if(data.head)meta.append(el('em',data.synced?'已同步':'远端未对齐',
-        'maintenance-release-sync'+(data.synced?' is-ok':' is-warn')));
+      /* 三态：true/false/null。null = 本地裸仓库没读到、只拿到 API 值，
+         没有可比基准，这时写"已同步"或"未对齐"都是编的。 */
+      if(data.head){
+        var synced=data.synced;
+        meta.append(el('em',synced===true?'已同步':synced===false?'远端未对齐':'未确认',
+          'maintenance-release-sync'+(synced===true?' is-ok':' is-warn')));
+      }
       body.append(meta);
     }else{
       body.append(el('strong',data.tag||'暂无发布','maintenance-release-version'));

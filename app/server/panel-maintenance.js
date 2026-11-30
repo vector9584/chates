@@ -65,7 +65,10 @@ export function createMaintenanceHandler({repositories, checkToken, run = execFi
         Promise.resolve(cfg.versionFile || ''),
         giteaBranchHead(cfg),
       ]);
-      if (!head.trim()) return {available:false, error:'全量仓无法读取'};
+      /* 裸仓库读不到（体积卷没挂、权限断）时用 Gitea API 的 head 顶上；
+         两边都空才算真读不到——否则路径一挪维护页就整块消失。 */
+      const localHead = head.trim();
+      if (!localHead && !String(apiHead||'').trim()) return {available:false, error:'全量仓无法读取'};
       let version = '', built = '';
       if (file) {
         try {
@@ -82,9 +85,11 @@ export function createMaintenanceHandler({repositories, checkToken, run = execFi
           version = raw.version || ''; built = raw.built || '';
         } catch (_) {}
       }
-      const localShort = head.trim();
+      /* 本地读不到时 localShort 用 API 值只为了能显示提交号；
+         synced 必须留 null（没有本地可比的基准，说"已同步"就是编的）。 */
+      const localShort = localHead || String(apiHead || '').trim();
       const remoteHead = ((lsRemote.trim().split('\t')[0] || '') || String(apiHead || '').trim());
-      const synced = remoteHead ? remoteHead === localShort : null;
+      const synced = localHead && remoteHead ? remoteHead === localShort : null;
       /* 拼绝对地址只走 .env 的 GITEA_URL；拿不到就留空，前端自然不给链接。 */
       const envForUrl = readDotEnv(cfg.envFile);
       const base = String(cfg.api || envForUrl.GITEA_URL || '').replace(/\/+$/, '');
