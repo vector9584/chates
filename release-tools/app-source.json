@@ -210,7 +210,7 @@
   "ui/images/logo-hermes-word-light.png": "2191c6703db4a20b81fb521a19dd4a47f765305b162bdb0855012e5b519d1d1c",
   "ui/images/wordmark-chates-dark.png": "1918100264e42c5b125b424df8321e541cfdbf6c8cd9afeffc129b85af9fc9df",
   "ui/images/wordmark-chates-light.png": "503a6917a757e54f2e4f55c320c5cd520556a0b6e538bfe18dab295a763281fb",
-  "ui/index.html": "69bfb2a7b40f53ea589f368f09638d3ab7e84a5786ea4e75d86f2fe4446f4bd7",
+  "ui/index.html": "1abc6f6f55104d6a9a1d60a18380096a2d1aaf029700b78ceceb2e7fd9162f25",
   "ui/js/ao_workflow_presets.js": "ee9cf5189b8ecd1474455e69d1c02534777b4bd59c35fcd4e456a344869fecf2",
   "ui/js/archive/archive-arch.js": "a25bca8a1da3cf1a8b01509d87915e5532dc61005401c6359ea082da05d4ad85",
   "ui/js/archive/archive-boot.js": "96873bbc75f0cd55c4bcff2ac30677006a620580a4e7b54c775402a8c9a9f4ac",
@@ -314,6 +314,6 @@
   "ui/scripts/qrcode.min.js": "4a31bdf3e32772d5a3cfefd581a35f9bd8efe2ec6c50e194fc037e88f060d0e8",
   "ui/sw.js": "8a3d2166b04a6ba510dc4abd03ee2863466e12ba152a91f90811b724ea9e951a"
  },
- "fullHead": "e180d375ee2c4ae070dfb548a87219e96ca2d9f2",
- "generatedAt": "2026-12-01T01:25:53"
+ "fullHead": "af7267da9786558cd91bfad79cfd89ce790ad492",
+ "generatedAt": "2026-12-01T01:27:00"
 }
