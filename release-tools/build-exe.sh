@@ -180,6 +180,11 @@ for d in "$RES/app/hermes-src/app/ui" "$RES/app/hermes-src/ui"; do
   [ -d "$d" ] && rm -rf "$d" && warn "清掉内核里的前端死副本: ${d#$RES/}"
 done
 ok "app/       $(du -sh "$RES/app" 2>/dev/null | cut -f1)"
+# 构建新鲜度清单（2026-11-29 事故后加）：打进包内的 ui/ 与 server/ 逐文件 sha256
+# 连同本 commit 一起写进 app/BUILD-MANIFEST.txt，发布前由 verify-build-freshness.py 验。
+python3 "$ROOT/release-tools/verify-build-freshness.py" --emit "$RES/app/BUILD-MANIFEST.txt" \
+  --pkg-dir "$RES/app" --head "${GITHUB_SHA:-}" --commit-label "$TAG" \
+  || die "生成 BUILD-MANIFEST 失败"
 
 # 2) data —— 脱敏骨架（绝不拷本机 data）
 cp -a data-skeleton/. "$RES/data/"

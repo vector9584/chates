@@ -231,6 +231,12 @@ fi
 if [ -d app/python ];     then cp -a app/python     "$STAGE/app/"; fi
 if [ -d app/bin ];        then cp -a app/bin        "$STAGE/app/"; fi
 if [ -f app/package.json ]; then cp app/package.json "$STAGE/app/"; fi
+# 构建新鲜度清单（2026-11-29 事故后加）：把本次打进包的 ui/ 与 server/
+# 逐文件 sha256 + 本 commit 一起写进包内，verify-build-freshness.py 验它。
+# 没有这份清单 = 来源不可信，CI 会红。
+python3 "$ROOT/release-tools/verify-build-freshness.py" --emit "$STAGE/app/BUILD-MANIFEST.txt" \
+  --pkg-dir "$STAGE/app" --head "${GITHUB_SHA:-}" --commit-label "$TAG" \
+  || die "生成 BUILD-MANIFEST 失败"
 # echo-web 是 dashboard 前端，有就打
 if [ -d app/echo-web ];   then cp -a app/echo-web   "$STAGE/app/"; fi
 find "$STAGE/app" -name '*.log' -delete 2>/dev/null || true

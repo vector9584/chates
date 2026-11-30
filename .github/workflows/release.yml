@@ -106,6 +106,23 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 release-tools/audit_data_skeleton.py
 
+      # 打包新鲜度基准（2026-11-29 事故后加）：把本 commit 的 app/ 逐文件 sha256
+      # 记成 Release 资产 MANIFEST-<sha>.txt。谁都能事后核对某个包里到底是哪版代码，
+      # 也不必信"看起来新"。publish 阶段还会拿包内清单跟它逐字节比。
+      - name: 生成构建基准清单
+        run: |
+          set -euo pipefail
+          python3 release-tools/verify-build-freshness.py --emit "$RUNNER_TEMP/MANIFEST-${GITHUB_SHA}.txt" \
+            --pkg-dir app --head "$GITHUB_SHA"
+          cp "$RUNNER_TEMP/MANIFEST-${GITHUB_SHA}.txt" "MANIFEST-${GITHUB_SHA}.txt"
+          head -3 "MANIFEST-${GITHUB_SHA}.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manifest
+          path: MANIFEST-${{ github.sha }}.txt
+          if-no-files-found: error
+
   # fpk：在 Linux 上打 fnOS 包
   fpk:
     needs: gate
@@ -229,6 +246,25 @@ jobs:
         with:
           path: release
 
+      # 发布前的新鲜度闸（2026-11-29 事故后加，这是硬闸）
+      # 事故：1.20.9 的 exe 里前端是 11-27 的旧快照，能装能跑、版本号也对，
+      # 只因发布仓 app/ 漏了 11-29 那批前端改动。肉眼看不出，必须逐文件比哈希。
+      # 做法：把两个包各自解开，拿包内 BUILD-MANIFEST.txt 与本 commit 的清单对比。
+      # 任何一个文件哈希不符 / 包内缺清单 → exit 1，publish 直接红，资产不会传上去。
+      - name: 包内容新鲜度核对
+        run: |
+          set -euo pipefail
+          command -v 7z >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq p7zip-full; }
+          cd release
+          EXE=$(ls *.exe | head -1); FPK=$(ls *.fpk | head -1)
+          echo "待验包: $EXE  $FPK"
+          python3 ../release-tools/verify-build-freshness.py --emit /tmp/base.txt \
+            --pkg-dir ../app --head "$GITHUB_SHA"
+          bash ../release-tools/extract-pkg-app.sh "$EXE" /tmp/x-exe
+          bash ../release-tools/extract-pkg-app.sh "$FPK" /tmp/x-fpk
+          echo "=== exe ==="; python3 ../release-tools/verify-build-freshness.py --pkg-dir /tmp/x-exe/app --expect-manifest /tmp/base.txt --head "$GITHUB_SHA"
+          echo "=== fpk ==="; python3 ../release-tools/verify-build-freshness.py --pkg-dir /tmp/x-fpk/app --expect-manifest /tmp/base.txt --head "$GITHUB_SHA"
+
       - name: 摊平目录并生成校验
         run: |
           set -euo pipefail
@@ -238,6 +274,13 @@ jobs:
           cd release
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: 带上构建基准清单
+        run: |
+          set -euo pipefail
+          # 清单作为附件一起发：以后拿到任何一个包，都能反查它是哪个 commit 打的
+          find . -name "MANIFEST-*.txt" -exec cp {} release/ \;
+          ls -l release/MANIFEST-*.txt
 
       - name: 发布 Release
         env:
