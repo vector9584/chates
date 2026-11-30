@@ -9786,7 +9786,7 @@ function startServer() {
       // 而前端 _fmCwd 只要用户点过「文件」tab 就是 Windows 绝对路径。
       // 于是 Windows 客户端开过文件面板之后，终端永远「连接失败」。
       // 终端 cwd 只是初始目录，不值得为它把功能整个关掉：校验不过就降级到默认工作目录。
-      if(requestedCwd){try{const ref=fileReference(requestedCwd.replace(/\\/g,"/")+"/file-placeholder",{roots:panelFileRoots,data:DATA_DIR,varDir:VAR_DIR});cwd=dirname(ref.absolute);}catch(e){log(`[TERMINAL] cwd 不可用，降级到默认目录 requested=${requestedCwd} (${e?.message||e})`);cwd=WORKSPACE_DIR;}}
+      if(requestedCwd){try{const ref=fileReference(requestedCwd.replace(/\\/g,"/")+"/file-placeholder",{roots:panelFileRoots,data:DATA_DIR,varDir:VAR_DIR});cwd=dirname(ref.absolute);}catch(e){log(`[TERMINAL] cwd 不可用，降级到默认目录 requested=${requestedCwd} (${e?.message||e})`);cwd=WORKSPACE_DIR;}try{if(!statSync(cwd).isDirectory())cwd=WORKSPACE_DIR;}catch{cwd=WORKSPACE_DIR;}}
       wss.handleUpgrade(req, socket, head, (ws) => {
         const termCwd = existsSync(cwd) ? cwd : WORKSPACE_DIR;
         log(`[TERMINAL] new session cwd=${termCwd} mode=${IS_WIN ? "win-pipe" : "pty"}`);
