@@ -20,7 +20,11 @@
   /* 五格进度（2026-11-13 用户第 41 条）：面板 / 网关 / 渠道会话 / 会话队列 / 草稿箱。
      后两格以前不在蒙版里 —— 蒙版一撤它们才慢慢长出来，画面就一闪一闪。
      现在由 panel-durable 的 init 调 window.bootMaskMark('queue'|'draft') 报到。 */
-  var ORDER=['panel','gw','sess','queue','draft'], readyK={};
+  /* 2026-12-01 主人指「消息网关没好，其他都好了，这顺序对吗」：
+     原来的 panel 是第一帧无条件打勾（页面都看见了，等于废话），
+     queue/draft 是本地的、跟网关无关，却排在网关后面 —— 于是绿的跳着出现，看着像乱。
+     现在按真实依赖排：本地两格（草稿箱 → 消息队列）先报到，网关随后，渠道会话依赖网关所以最后。 */
+  var ORDER=['draft','queue','gw','sess'], readyK={};
   function sec(){ return Math.round((Date.now()-t0)/1000); }
   function fmtSec(s){
     if(s<60) return s+'s';
@@ -37,7 +41,8 @@
   }
   /* ── 输入区面板组件：启动和重启共用同一块 DOM、同一套样式（css/base.css 的 .boot-panel）。
      以后嫌丑只改这一处。调用方只填内容：标题、步骤、正文、按钮。 ── */
-  var STEPS=[['panel','面板服务'],['gw','消息网关'],['sess','渠道会话'],['queue','消息队列'],['draft','草稿箱']];
+  var STEPS=[['draft','草稿箱'],['queue','消息队列'],['gw','消息网关'],['sess','渠道会话']];
+  var LABEL={}; STEPS.forEach(function(x){ LABEL[x[0]]=x[1]; });
   function makePanel(){
     var el=document.createElement('div');
     el.className='boot-panel';
@@ -47,6 +52,7 @@
       +'<span class="bp-title"></span><span class="bp-sec"></span></div>'
       +'<ul class="bp-steps">'+STEPS.map(function(s){return '<li data-k="'+s[0]+'"><i></i>'+s[1]+'</li>';}).join('')+'</ul>'
       +'<p class="bp-msg"></p>'
+      +'<p class="bp-cur"></p>'
       +'<div class="bp-acts"></div>'
       +'<div class="bp-bar"><i></i></div>';
     return el;
@@ -140,7 +146,7 @@
   }
   function setStep(el,k,cls){
     var li=stepOf(el,k); if(!li) return;
-    li.classList.remove('active','done'); if(cls) li.classList.add(cls);
+    li.classList.remove('active','done','skip'); if(cls) li.classList.add(cls);
   }
   function stageAll(){
     var n=0; ORDER.forEach(function(k){ if(readyK[k]) n++; });
@@ -152,10 +158,13 @@
   }
   /* 唯一的「这一格好了」入口。五格全绿才收蒙版，少一格就一直挂着——
      挂死的风险由 probe() 里的 6s 兜底定时器兜住。 */
-  function mark(k){
-    if(done||readyK[k]||ORDER.indexOf(k)<0) return;
-    readyK[k]=true;
-    panels.forEach(function(o){ setStep(o.el,k,'done'); });
+  function mark(k,soft){
+    if(done||ORDER.indexOf(k)<0) return;
+    /* 先画灰杠、后真的回来了：允许从「没能确认」升级成真勾，不许反过来 */
+    if(readyK[k]){ if(readyK[k]!=='soft'||soft) return; }
+    readyK[k]=soft?'soft':'done';
+    /* soft=没能确认（接口报错/该模块没加载）：画成灰杠，不冒充绿勾 —— 状态必须真实 */
+    panels.forEach(function(o){ setStep(o.el,k,readyK[k]==='soft'?'skip':'done'); });
     stageAll();
     if(allDone()) ready();
   }
@@ -166,6 +175,13 @@
       var el=o.el;
       if(el.classList.contains('ready')) return;
       var secEl=el.querySelector('.bp-sec'); if(secEl) secEl.textContent=fmtSec(s);
+      var cur=el.querySelector('.bp-cur');
+      if(cur){
+        var n=0, pend='';
+        ORDER.forEach(function(k){ if(readyK[k]) n++; else if(!pend) pend=LABEL[k]||k; });
+        var txt=pend?('等待'+pend+' · '+n+'/'+ORDER.length):'';
+        if(cur.textContent!==txt) cur.textContent=txt;
+      }
     });
   }
   /* 2026-11-13 第 50 条（用户原话）：「我重新打开页面的时候，顶上的那个字母已经是橙色了，
@@ -194,12 +210,8 @@
       o.el.classList.add('show');
       o.outer.classList.add('bp-swapped');   /* 顶替，不是覆盖 */
       fit(o.el,o.hpx);
-      /* 这里必须走 mark 而不是裸 setStep：mark 才会把 readyK.panel 记上，
-         否则五格里永远差第一格，allDone() 假到底，蒙版只能靠 6s 兜底才撤
-         （2026-11-13 实测：健康的机器每次刷新都要被挡 6.7 秒）。 */
-      mark('panel');
-      setStep(o.el,'gw','active');
-      stage(o.el,1);
+      /* 2026-12-01：第一格「面板服务」删了 —— 页面能渲染出来它就已经成立，打勾不打勾一个意思。 */
+      stage(o.el,0);
     });
     /* 出现时机与顶栏同一套：蒙版在位 ⇔ 点不是绿的 */
     /* pending 不动徽标：静态 HTML 里本来就是 connecting/橙，这里再写一遍只是同一状态重复上报 */
@@ -227,7 +239,7 @@
       var n=0;
       if(d&&d.groups){ for(var k in d.groups){ if(d.groups[k]&&d.groups[k].length) n+=d.groups[k].length; } }
       finishSessions(n);
-    }).catch(function(){ finishSessions(); });
+    }).catch(function(){ mark('sess',true); });
   }
   var probeMiss=0;
   function probe(){
@@ -250,7 +262,8 @@
       panels.forEach(function(o){ if(!readyK.sess) setStep(o.el,'sess','active'); });
       /* 兜底：panel-durable 若没加载/报错，队列与草稿这两格永远报不到，
          蒙版就会一直挂着。6s 之后还没报的格子直接算过，宁可少盖一会儿也不能卡住。 */
-      setTimeout(function(){ if(!done){ mark('sess'); mark('queue'); mark('draft'); } }, 6000);
+      /* 兜底不再冒充绿勾：6s 还没报到的格画灰杠「没能确认」，既不放蒙版永远挂着，也不撒谎 */
+      setTimeout(function(){ if(!done){ ['draft','queue','sess'].forEach(function(k){ mark(k,true); }); } }, 6000);
       probeSessions();
     }).catch(function(){ if(++probeMiss>=3) anchor(); });
   }
@@ -266,6 +279,7 @@
       stage(el,ORDER.length);
       var t=el.querySelector('.bp-title'); if(t) t.textContent=T_READY;
       var secEl=el.querySelector('.bp-sec'); if(secEl) secEl.textContent='';
+      var curEl=el.querySelector('.bp-cur'); if(curEl) curEl.textContent='';
     });
     window.__gwPortOk=true;
     window.__bootMaskHold=false;   /* 从这一行起才允许亮绿：绿 = 真的能发消息 */
