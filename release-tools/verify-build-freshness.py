@@ -37,8 +37,12 @@ SCOPE_DIRS = ("ui", "server")
 EXCLUDE_PREFIX = ("server/_vendor/",)
 
 # 构建期会被注入改写的文件：不参与哈希比对（否则每次都红，变成噪音闸），
-# 改为专项断言。目前只有一处：panel-issues-ui.js 里的上报地址占位符。
+# 改为专项断言。目前两处：panel-issues-ui.js 的上报地址、github-oauth.js 的中转地址。
 INJECTED = {
+    "server/github-oauth.js": {
+        "placeholder": "__CHATES_OAUTH_RELAY__",
+        "why": "打包时用 CHATES_OAUTH_RELAY 换成中转 host（公开仓里是占位符）",
+    },
     "ui/js/panel-issues-ui.js": {
         "placeholder": "__CHATES_REPORT_URL__",
         "why": "打包时用 CHATES_REPORT_URL 换成真地址（公开仓里是占位符）",
