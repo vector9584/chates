@@ -125,7 +125,7 @@
   "ui/README.md": "63b91b5a37a5eba9642dadc03df42c4fe6728b798a90ec40c5568ee879b8f4ec",
   "ui/config": "651434d7f3bb36f1fdc5ea3c9357804952f9ec02f3a6b0fe81aa4eb8a507e332",
   "ui/css/archive.css": "dea490eddb915a745d683b1027ae1aacd4bec5bf7ccf00b41426cfd62179bd58",
-  "ui/css/base.css": "3f155b0b6aacd4042189641ce40f368823a5d7e876b6c563b7a1c58200485f2f",
+  "ui/css/base.css": "32dc08a1d46bd089efba6f20ac143ba4333f2aa93949b955b1d8e6acec3905eb",
   "ui/css/boot-runtime.css": "6020ab2dd818d7c778676983de529a64c7e5b7b4938e0dd2e53dec223ab9706e",
   "ui/css/canvas.css": "e0d464b05dd8e50c339852d473f812a8d71a1f092b788264c18f2a322f393fa2",
   "ui/css/components.css": "07071e6e29aa556de20596c601b82ba55d587fe6bfcd0d8897230e7e88fdfab9",
@@ -314,6 +314,6 @@
   "ui/scripts/qrcode.min.js": "4a31bdf3e32772d5a3cfefd581a35f9bd8efe2ec6c50e194fc037e88f060d0e8",
   "ui/sw.js": "8a3d2166b04a6ba510dc4abd03ee2863466e12ba152a91f90811b724ea9e951a"
  },
- "fullHead": "f0318e45c4cb071e13fa21639e6a8a21ee30cc1d",
- "generatedAt": "2026-12-01T01:22:19"
+ "fullHead": "e180d375ee2c4ae070dfb548a87219e96ca2d9f2",
+ "generatedAt": "2026-12-01T01:25:53"
 }

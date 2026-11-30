@@ -1994,7 +1994,7 @@ body.theme-dark .tool-call[data-state="interrupted"]>.tool-head .tool-name{color
 body.theme-dark .tool-call[data-state="failed"]>.tool-head .tool-name{color:#f87171}
 /* todo 清单（2026-11-29）：原本只有一坨 JSON，现在按行渲染，状态用符号+颜色区分。
    符号比颜色可靠——色弱和暗色主题下都还认得出勾和叉。 */
-.tool-todo{display:flex;flex-direction:column;gap:2px;padding:2px 0}
+.tool-todo{display:flex;flex-direction:column;gap:2px;padding:4px 12px}
 .tool-todo .tool-cmd-label{margin-bottom:4px}
 /* 状态文字删掉，只留图标 —— 但图标太小等于没有，所以字号压过正文一档。 */
 .tool-todo .todo-row{display:flex;align-items:flex-start;gap:8px;padding:4px 0;font-size:12px;line-height:1.5}
