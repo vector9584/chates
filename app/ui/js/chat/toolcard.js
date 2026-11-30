@@ -139,29 +139,181 @@ window.ToolCard = (function(){
     return '<div class="tool-todo">'+head+rows+'</div>';
   }
 
-  function bodyHTML(tp){
+  /* ── 结构化渲染（2026-11-30 主人：「所有工具调用都是 json 格式，就是一排字」）──
+     原来 args 一律 JSON.stringify(args,null,2)、result 一律原文倒进 .tool-cmd/.tool-out，
+     所以「参数」是一坨括号和引号。现在按值的形状分开画：
+       · 命令/脚本 → 单独一块等宽代码区（带行数、长内容折叠）
+       · 参数 → 键值表（键灰、值按类型上色：数字蓝、真值绿、数组成 chip、对象再降一层）
+       · 结果 → 能解析成对象就是键值表，纯文本就是代码块；diff 单独着色；失败整块染红
+     数据协议一个字没改：还是 tp.args / tp.result，只是不再原样输出。 */
+  var ANSI = /\u001b\[[0-9;]*m/g;
+
+  function parseAny(v){
+    if(v==null) return null;
+    if(typeof v!=='string') return v;
+    var s=v.replace(ANSI,'').trim();
+    if(!s || (s.charAt(0)!=='{' && s.charAt(0)!=='[')) return null;
+    try{ var o=JSON.parse(s); return (o && typeof o==='object') ? o : null; }catch(err){ return null; }
+  }
+  function isPlainObj(v){ return v && typeof v==='object' && !Array.isArray(v); }
+  function lines(s){ return String(s==null?'':s).split('\n'); }
+
+  /* 长文本块：超过 14 行或 1600 字就折起来，折叠本体交给原生 <details>，不写 JS 状态 */
+  function blockText(s, cls){
+    var t = String(s==null?'':s).replace(ANSI,'').replace(/\s+$/,'');
+    var ls = lines(t), n = ls.length;
+    var head = ls.slice(0,14).join('\n');
+    if(head.length>1600) head = head.slice(0,1600)+'\n…';
+    var short = (n<=14 && t.length<=1600);
+    if(short) return '<pre class="tool-code '+(cls||'')+'">'+e(t)+'</pre>';
+    return '<div class="tool-clip"><pre class="tool-code '+(cls||'')+'">'+e(head)+'</pre>'+
+           '<details class="tool-more"><summary>展开全部 · '+n+' 行 / '+t.length+' 字</summary>'+
+           '<pre class="tool-code '+(cls||'')+'">'+e(t)+'</pre></details></div>';
+  }
+
+  function valHTML(v, depth){
+    depth = depth||0;
+    /* 太深就别再往下拆了，否则一张 3 层嵌套的 JSON 会把卡撑成一棵树 */
+    if(depth>=3 && (typeof v==='object' && v!==null)) return blockText(JSON.stringify(v,null,2));
+    if(v===null || v===undefined) return '<span class="tool-v-null">空</span>';
+    if(typeof v==='boolean') return '<span class="tool-v-bool'+(v?' is-true':'')+'">'+(v?'真':'假')+'</span>';
+    if(typeof v==='number') return '<span class="tool-v-num">'+e(String(v))+'</span>';
+    if(typeof v==='string'){
+      var s=v.replace(ANSI,'');
+      if(!s.trim()) return '<span class="tool-v-null">空</span>';
+      var inner = parseAny(s);
+      if(inner) return valHTML(inner, depth);          // 老会话里字符串套 JSON
+      if(/\n/.test(s)) return blockText(s);
+      if(s.length>240) return blockText(s);
+      return '<span class="tool-v-str">'+e(s)+'</span>';
+    }
+    if(Array.isArray(v)){
+      if(!v.length) return '<span class="tool-v-null">空列表</span>';
+      var scalars = v.every(function(x){ return x===null || typeof x!=='object'; });
+      if(scalars && v.length<=12){
+        return '<span class="tool-chips">'+v.map(function(x){
+          var t = (x===null)? '空' : String(x).replace(ANSI,'');
+          if(t.length>40) t = t.slice(0,40)+'…';
+          return '<span class="tool-chip">'+e(t)+'</span>';
+        }).join('')+'</span>';
+      }
+      if(scalars) return '<div class="tool-rows">'+v.map(function(x){
+        return '<div class="tool-row"><span class="tool-v-str">'+e(String(x).replace(ANSI,''))+'</span></div>';
+      }).join('')+'</div>';
+      /* 对象数组：每项一行小卡，depth 限一层，再深就交给折叠 */
+      var rows = v.map(function(x,i){
+        if(isPlainObj(x)) return '<div class="tool-item"><span class="tool-item-idx">'+(i+1)+'</span>'+
+          '<div class="tool-item-body">'+kvList(x, depth+1)+'</div></div>';
+        return '<div class="tool-item"><span class="tool-item-idx">'+(i+1)+'</span><div class="tool-item-body">'+valHTML(x,depth+1)+'</div></div>';
+      }).join('');
+      if(depth>=1) return '<details class="tool-more"><summary>'+v.length+' 项</summary>'+rows+'</details>';
+      return '<div class="tool-items">'+rows+'</div>';
+    }
+    if(isPlainObj(v)) return kvList(v, depth+1);
+    return e(String(v));
+  }
+
+  function kvList(obj, depth){
+    var ks = Object.keys(obj||{});
+    if(!ks.length) return '<span class="tool-v-null">空</span>';
+    var rows = ks.map(function(k){
+      return '<dt>'+e(k)+'</dt><dd>'+valHTML(obj[k], depth||0)+'</dd>';
+    }).join('');
+    return '<dl class="tool-kv'+(depth>1?' is-nested':'')+'">'+rows+'</dl>';
+  }
+
+  /* 命令行：等宽 + 行号，看得出这是要执行的原文，而不是正文段落 */
+  function cmdHTML(cmd){
+    var t = String(cmd||'').replace(ANSI,'').replace(/\s+$/,'');
+    if(!t) return '';
+    var ls = t.split('\n');
+    var gutter = ls.length>1 ? '<span class="tool-code-gutter">'+ls.map(function(_,i){return i+1;}).join('\n')+'</span>' : '';
+    return '<div class="tool-cmd is-cmd">'+gutter+blockText(t,'is-shell')+'</div>';
+  }
+
+  /* diff：+ 绿 / - 红 / @@ 主题色，别的保持灰 —— 一眼看出改了哪几行 */
+  function diffHTML(txt){
+    var ls = String(txt).replace(ANSI,'').split('\n');
+    var body = ls.map(function(l){
+      var cls = /^\+\+\+|^---|^diff --git/.test(l) ? 'is-meta'
+              : /^@@/.test(l) ? 'is-hunk'
+              : /^\+/.test(l) ? 'is-add'
+              : /^-/.test(l) ? 'is-del'
+              : '';
+      return '<div class="tool-diff-line '+cls+'">'+e(l||' ')+'</div>';
+    }).join('');
+    return '<div class="tool-diff">'+body+'</div>';
+  }
+  function looksDiff(t){
+    var ls = String(t).split('\n'), plus=0, minus=0, hunk=false;
+    for(var i=0;i<ls.length;i++){
+      if(/^@@/.test(ls[i])) hunk=true;
+      else if(/^\+[^+]/.test(ls[i])) plus++;
+      else if(/^-[^-]/.test(ls[i])) minus++;
+    }
+    return hunk && (plus+minus)>=2;
+  }
+  function looksError(t, S){
+    if(S && S.failed) return true;
+    var s = String(t||'');
+    return /(^|\n)\s*(Traceback \(most recent call last\)|Error:|ERROR [A-Z]|E: )/.test(s) ||
+           /(^|\n)\s*exit (code|status)\s*[:=]?\s*[1-9]/.test(s);
+  }
+  /* 结果对象里常见的「正文键」单独放大成块，剩下的当元数据 */
+  var BODY_KEYS = ['stdout','stderr','output','content','text','result','body','diff','patch','message'];
+
+  function resultHTML(res, S){
+    if(res==null || res==='') return '';
+    var obj = parseAny(res);
+    var err = looksError(typeof res==='string'?res:JSON.stringify(res), S);
+    var cls = 'tool-out'+(err?' is-error':'');
+    var wrap = function(inner){ return '<div class="'+cls+'"><span class="tool-cmd-label">'+(err?'错误':'结果')+'</span>'+inner+'</div>'; };
+    if(!obj){
+      var txt = typeof res==='string' ? res : JSON.stringify(res);
+      return wrap(looksDiff(txt) ? diffHTML(txt) : blockText(txt));
+    }
+    if(Array.isArray(obj)) return wrap(valHTML(obj,0));
+    var bodyKey = null;
+    for(var i=0;i<BODY_KEYS.length && !bodyKey;i++){
+      var k = BODY_KEYS[i];
+      if(typeof obj[k]==='string' && (obj[k].length>160 || /\n/.test(obj[k]))) bodyKey = k;
+    }
+    var rest = {}, hasRest=false;
+    Object.keys(obj).forEach(function(k){
+      if(k===bodyKey) return;
+      if(typeof obj[k]==='string' && obj[k]==='') return;   // 空的 stderr 之类不占位
+      rest[k]=obj[k]; hasRest=true;
+    });
+    var h = '';
+    if(hasRest) h += kvList(rest,1);
+    if(bodyKey) h += '<div class="tool-sub">'+blockText(obj[bodyKey], err?'is-err':'')+'</div>';
+    return wrap(h || valHTML(obj,0));
+  }
+
+  function argsHTML(tp, raw){
+    if(!tp.args) return '';
+    var obj = parseAny(tp.args);
+    if(!obj){
+      var s = (typeof tp.args==='string') ? tp.args : String(tp.args);
+      if(!s.trim() || s.trim()===String(raw||'').trim()) return '';
+      return '<div class="tool-cmd"><span class="tool-cmd-label">参数</span>'+blockText(s)+'</div>';
+    }
+    /* 只有 command/cmd/script 一个键时不用再贴「参数」标签，它已经被上面当命令行画过了 */
+    return '<div class="tool-cmd is-args"><span class="tool-cmd-label">参数</span>'+valHTML(obj,0)+'</div>';
+  }
+
+  function bodyHTML(tp, S){
     var label = tp.label || tp.command || tp.summary || '';
     var raw = String(label||'');
     var h = '';
     var isTodo = (tp.tool === 'todo' || tp.tool === 'todo_tool' || tp.tool === 'todos');
-    /* todo：清单式渲染，不要原始 JSON。 */
     var th = isTodo ? todoHTML(tp) : '';
     if(th) h += th;
-    /* 命令前面那行「完整命令」小字 2026-11-13 删掉：展开就已经是命令本身，
-       再加个标签等于给同一块内容贴两次名。结果区仍留「结果」区分两块。
-       todo 的那行 label（"planning 3 task(s)"）是英文摘要，清单已经把话说完了，
-       有清单时直接不印，纯属噪音。 */
-    if(raw.trim() && !th) h += '<div class="tool-cmd">'+e(raw)+'</div>';
-    /* 参数：以前只在「既没命令也没结果」时才显示，于是运行中的卡片展开只剩一行标题。
-       网关现在 running 事件就带 args，这里改成只要跟 label 不是同一份内容就展示。
-       2026-11-29 修「处理中展开是空的」。 */
-    var a = (!isTodo && tp.args) ? ((typeof tp.args==='string') ? tp.args : JSON.stringify(tp.args, null, 2)) : '';
-    if(a && a!=='{}' && a.trim() && a.trim()!==raw.trim()){
-      h += '<div class="tool-cmd"><span class="tool-cmd-label">参数</span>'+e(a)+'</div>';
-    }
-    /* todo 的 result 就是同一份 todos 的 JSON 回显，再打一遍等于拿原始 JSON 糊用户一脸。
-       已经有清单了就不再显示结果区。 */
-    if(tp.result && !isTodo) h += '<div class="tool-out"><span class="tool-cmd-label">结果</span>'+e(tp.result)+'</div>';
+    /* todo 的英文摘要（"planning 3 task(s)"）有清单时就是噪音，不印 */
+    if(tp.command && !th){ h += cmdHTML(tp.command); }
+    else if(raw.trim() && !th){ h += '<div class="tool-cmd is-line">'+e(raw)+'</div>'; }
+    if(!isTodo) h += argsHTML(tp, raw);
+    if(!isTodo) h += resultHTML(tp.result, S);
     return h;
   }
 
@@ -183,7 +335,7 @@ window.ToolCard = (function(){
     var tid = tp.toolCallId ? ' data-tid="'+e(tp.toolCallId)+'"' : '';
     return '<details class="tool-call'+(S.running?' running':'')+'" data-state="'+stateName(S)+'" data-tk="'+e(tk)+'"'+tid+(open?' open':'')+'>'+
              '<summary class="tool-head">'+headHTML(tp,S)+'</summary>'+
-             '<div class="tool-body">'+bodyHTML(tp)+'</div>'+
+             '<div class="tool-body">'+bodyHTML(tp,S)+'</div>'+
            '</details>';
   }
 
@@ -238,7 +390,7 @@ window.ToolCard = (function(){
     var head = cardEl.querySelector('.tool-head');
     if(head) head.innerHTML = headHTML(merged, S);
     var body = cardEl.querySelector('.tool-body');
-    if(body) body.innerHTML = bodyHTML(merged);
+    if(body) body.innerHTML = bodyHTML(merged, S);
     if(st.card[keyCard(cardEl)]===undefined){        // 用户没点过才跟状态走
       if(S.running && autoOpen()) cardEl.open = true;
     }
