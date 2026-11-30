@@ -24,6 +24,44 @@ window.ToolCard = (function(){
   var st = { box:{}, card:{} };   // 用户意愿：data-box / data-tk → true=展开
   var bound = false;
 
+  /* 工具中文名全表（2026-11-30 补全）。
+     以前只有服务端 monitor.js 的 TOOL_NAME_ZH 七条（execute_code/read_file/
+     search_files/terminal/web/delegate_task/session_search），其余工具的历史记录
+     里 toolZh 是裸英文名 —— 于是同一屏里「终端命令」和「write_file」混着出现。
+     这里补一份前端的全表：服务端给了 toolZh 就先用它的（历史落盘的权威值），
+     没有再查这张表，最后才退回原始工具名。mcp__server__fn 按前缀拼成「MCP·server·fn」。
+     改这张表就够了 —— 面板设置、历史、流式、durable 都从 headHTML 走这一个名字。 */
+  var TOOL_ZH = {
+    terminal:'终端命令', execute_code:'执行代码', read_file:'读取文件', write_file:'写入文件',
+    patch:'修改文件', search_files:'搜索文件', list_dir:'列目录', glob:'查找文件',
+    web_search:'网页搜索', web_extract:'网页抓取', web:'网页搜索', browser:'浏览器',
+    computer_use:'操控桌面', vision_analyze:'看图', image_generate:'生成图片',
+    text_to_speech:'合成语音', voice:'语音', memory:'记忆', session_search:'会话搜索',
+    skill_view:'查看技能', skill_manage:'改技能', skills_list:'技能列表',
+    todo:'待办清单', todos:'待办清单', todo_tool:'待办清单',
+    clarify:'确认提问', delegate_task:'委派任务', subagent:'子代理',
+    cron:'定时任务', cron_create:'建定时任务', cron_list:'定时任务列表',
+    cron_delete:'删定时任务', cron_run:'跑定时任务',
+    process:'后台进程', taskq:'想法队列', send_message:'发消息', notify:'发通知',
+    mcp:'MCP 调用', search_files_tool:'搜索文件', grep:'内容搜索', find:'查找',
+    apply_patch:'应用补丁', file_read:'读取文件', file_write:'写入文件',
+    shell:'终端命令', bash:'终端命令', python:'执行代码', http:'发请求'
+  };
+  /* tp.toolZh（服务端给的）优先；表里没有、也不是 mcp 前缀 → 返回空串，由调用方退回原名 */
+  function nameOf(tool){
+    var t = tool == null ? '' : String(tool);
+    if(!t) return '';
+    if(TOOL_ZH[t]) return TOOL_ZH[t];
+    if(/^mcp__/.test(t)){
+      var p = t.slice(5).split('__');
+      var srv = p[0] || '', fn = p.slice(1).join('·');
+      return 'MCP·' + srv + (fn ? ('·' + fn) : '');
+    }
+    if(/^mcp_/.test(t)) return 'MCP·' + t.replace(/^mcp_/, '').replace(/_/g, '·');
+    if(/_tool$/.test(t) && TOOL_ZH[t.replace(/_tool$/, '')]) return TOOL_ZH[t.replace(/_tool$/, '')];
+    return '';
+  }
+
   /* 三种模式的语义（2026-11-29 主人「我看不懂三个模式是干啥的」之后重定）：
        collapsed 摘要折叠 —— 只留「已调用 N 个工具」一行，点开才看明细（默认）
        expanded  直接展开 —— 所有卡默认铺开，不用点
@@ -87,7 +125,7 @@ window.ToolCard = (function(){
        todo 一律 🎯，压过 tp.emoji 与兜底 —— 这张卡只表达「正在办的事」。
        其它工具仍各用各的图标（终端💻 / 代码🐍），不跟着全站统一。 */
     if(_isTodo) emoji = '🎯';
-    var name  = tp.toolZh || (window.TOOL_NAME_ZH && TOOL_NAME_ZH[tp.tool]) || tp.tool || '工具';
+    var name  = tp.toolZh || (window.TOOL_NAME_ZH && TOOL_NAME_ZH[tp.tool]) || nameOf(tp.tool) || tp.tool || '工具';
     /* todo 的标题带上进度：光写「todos」看不出这次动了哪几条，任务清单本身才是要点。 */
     if(_isTodo){
       var prog = todoProgress(tp);
@@ -402,7 +440,7 @@ window.ToolCard = (function(){
     if(!tp) return '';
     /* 技能调用渲染成 chip，不占整卡（Issue #9） */
     if(tp.skill || (tp.tool && /skill/i.test(tp.tool))){
-      return '<span class="skill-invoke-chip">🧩 '+e(tp.toolZh||tp.name||tp.tool||'技能')+'</span>';
+      return '<span class="skill-invoke-chip">🧩 '+e(tp.toolZh||tp.name||nameOf(tp.tool)||tp.tool||'技能')+'</span>';
     }
     var S = statusOf(tp, hist, turn, isLast);
     var tk = tp._tk || tp.toolCallId || (String(tp.tool||'tool')+':'+String(tp.label||tp.command||tp.summary||'').slice(0,40));
@@ -514,7 +552,7 @@ window.ToolCard = (function(){
 
   bind();
   return { summaryHTML:summaryHTML, cardHTML:cardHTML, groupHTML:groupHTML, upsert:upsert, paint:paint, bind:bind, state:st,
-           cfg:cfg, boxText:boxText, setHeight:function(px){
+           cfg:cfg, boxText:boxText, nameOf:nameOf, TOOL_ZH:TOOL_ZH, setHeight:function(px){
              var h=parseInt(px,10); if(!(h>=120&&h<=1200)) return;
              document.documentElement.style.setProperty('--tool-out-h', h+'px');
            },
