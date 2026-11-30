@@ -54,37 +54,41 @@ let child = null;
 let quitting = false;
 
 // ── 路径解析 ───────────────────────────────────────────────
-// 开发态（electron . 直接跑）与打包态目录结构不同，两边都要能跑，
-// 否则每次改壳都得先打包一遍才敢测。
-// 安装包里的运行时是单个 tar（见 assemble.sh 第 8 段）。
-// 安装器正常会解开它，但用户可能手工 copy 安装目录、或解压中途被打断，
-// 所以这里再兜一层：目录不在就自己解一次，而不是直接报"找不到 monitor.js"。
+// 三种布局都要认（2026-11-30 第三次调整，前两次都被用户当场打回）：
+//   ① 安装版：payload 落在 %LOCALAPPDATA%\CHATES\payload\{app,data,runtime}。
+//      安装器逐块解开、runtime 按内容 hash 跳过，启动时零解压。
+//      放 LOCALAPPDATA 而不是 $INSTDIR：升级会整目录换掉，
+//      app 每版都换可以，runtime 400 MB 不该跟着重解。
+//      pth（zz-hermes-src-path.pth）按 sys.prefix/../../app/hermes-src 找内核，
+//      app 和 runtime 必须仍是一对兄弟目录——payload 根满足这一点。
+//   ② 老安装版：resources\chates\（解开的）或 resources\chates.tgz（未解）。
+//   ③ 开发态：electron/resources/chates。
+function payloadRoot() {
+  if (process.env.CHATES_PAYLOAD) return process.env.CHATES_PAYLOAD;
+  const local = process.env.LOCALAPPDATA;
+  return local ? path.join(local, 'CHATES', 'payload') : null;
+}
+
+// 安装器已经把 payload 解好了，这里只做完整性兜底：
+// 老安装版（单 chates.tgz，或 resources\chates 解了半截）仍然自己解一次。
 async function ensureRuntimeExtracted(onProgress = () => {}) {
+  const payload = payloadRoot();
   const target = path.join(RES, 'chates');
   const tarball = path.join(RES, 'chates.tgz');
+  const has = (root, ...rel) => !!root && fs.existsSync(path.join(root, ...rel));
   // 2026-11-27：以前只查 monitor.js 就判定"解压完成"，结果被 Windows 的
   // bsdtar 坑过一次——中途失败不回滚，app/ 和 runtime/python/ 目录都建好、
   // monitor.js 也解出来了，唯独 python.exe 没落地。此后每次启动都认这半截，
   // 模型配置 spawn 不到解释器 → /api/panel-models 直接 503 → 页面上 provider
   // 一个都不显示（用户看到的就是"配置全没了"，其实 config.yaml 好端端躺着）。
   // 判据要覆盖真正要用的可执行文件，缺一个就重解。
-  // 2026-11-27 起 runtime/ 不再进 tar（它单独摆在 resources/runtime/，见 build-exe.sh
-  // 的 --exclude=./runtime），所以判据必须跟着改：应用本体在 chates.tgz 里，
-  // 运行时可执行文件在 resources/ 下。两边各认各的，别拿一个条件卡另一个。
-  const mustHave = [
-    ['app', 'server', 'monitor.js'],
-  ];
-  // 运行时可以落在 target/runtime（老包装出来的布局）或 RES/runtime（新布局），
-  // 与 pickRuntime() 的回落顺序保持一致，缺哪个都算没装全。
-  const runtimePresent = (rel) =>
-    fs.existsSync(path.join(target, 'runtime', rel)) ||
-    fs.existsSync(path.join(RES, 'runtime', rel));
-  const intact = () =>
-    mustHave.every((p) => fs.existsSync(path.join(target, ...p))) &&
-    runtimePresent(path.join('python', 'python.exe')) &&
-    runtimePresent('node.exe');
+  const complete = (root) =>
+    has(root, 'app', 'server', 'monitor.js') &&
+    has(root, 'runtime', 'python', 'python.exe') &&
+    has(root, 'runtime', 'node.exe');
 
-  if (intact()) { onProgress({ stage: 'ready', pct: 100 }); return target; }
+  if (complete(payload)) { onProgress({ stage: 'ready', pct: 100 }); return payload; }
+  if (complete(target)) { onProgress({ stage: 'ready', pct: 100 }); return target; }
   if (!fs.existsSync(tarball)) return null;
   try {
     // 残缺目录不能就地叠加解压：bsdtar 不会清掉旧根目录，缺的那份可能一直补不上。
@@ -100,13 +104,14 @@ async function ensureRuntimeExtracted(onProgress = () => {}) {
     onProgress({ stage: 'extract', done: 0, total, pct: 0, file: '' });
     const code = await tarExtract(tarball, target, total, onProgress);
     // 2026-11-27 的结论保留：bsdtar 遇到处理不了的条目会 exit=1，但文件已经全解出来，
-    // 所以退出码只当日志，判据只认 intact()。
+    // 所以退出码只当日志，判据只认 complete(target)。
     if (code !== 0) {
       console.warn('[chates] tar exit=' + code + '（继续按文件判据校验）');
     }
-    if (intact()) { onProgress({ stage: 'ready', pct: 100 }); return target; }
+    if (complete(target)) { onProgress({ stage: 'ready', pct: 100 }); return target; }
     console.error('[chates] tar 解开后关键文件仍不全: ' +
-      mustHave.filter((p) => !fs.existsSync(path.join(target, ...p))).map((p) => p.join('/')).join(', '));
+      ['app/server/monitor.js', 'runtime/python/python.exe', 'runtime/node.exe']
+        .filter((p) => !fs.existsSync(path.join(target, ...p.split('/')))).join(', '));
   } catch (e) {
     console.error('[chates] extract failed: ' + e.message);
   }
@@ -167,9 +172,10 @@ function resolveRoots() {
   // 原来这一行会把主进程锁死，splash 连窗都出不来。没解压时下面的 existsSync
   // 直接返回 null，boot() 会给出「安装不完整」的明确提示。
   const candidates = [
-    path.join(RES, 'chates'),                    // 打包：resources/chates/
+    payloadRoot(),                               // 安装版：%LOCALAPPDATA%\CHATES\payload
+    path.join(RES, 'chates'),                    // 老安装版：resources/chates/
     path.join(__dirname, 'resources', 'chates'), // 开发
-  ];
+  ].filter(Boolean);
   for (const r of candidates) {
     if (fs.existsSync(path.join(r, 'app', 'server', 'monitor.js'))) {
       // var 也放用户目录：pid / token / shell.log 全是运行时产物，

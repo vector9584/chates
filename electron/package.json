@@ -35,15 +35,16 @@
       "!dist/**"
     ],
     "extraResources": [
-      {
-        "from": "resources/chates.tgz",
-        "to": "chates.tgz"
-      },
-      {
-        "from": "resources/stop-chates-children.ps1",
-        "to": "stop-chates-children.ps1"
-      }
-    ],
+        {
+          "from": "resources",
+          "to": ".",
+          "filter": ["payload-*.tgz", "payload.json"]
+        },
+        {
+          "from": "resources/stop-chates-children.ps1",
+          "to": "stop-chates-children.ps1"
+        }
+      ],
     "win": {
       "target": [
         {

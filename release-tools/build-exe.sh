@@ -312,23 +312,27 @@ else
   ok "node.exe   下载完成"
 fi
 
-# ------------------------------------------------ 打运行时 tar
-# 为什么打 tar：resources/chates 是 Python 运行时 + node + 内核源码，两万多
-# 个碎文件。electron-builder 把它们逐个塞进 NSIS，安装进度条按文件条目推进：
-# 解压阶段先走满一次，落盘阶段又从 60% 附近重新算，然后几分钟不动。用户
-# 2026-11-26 实际反馈"进度条走满又退回 60%，等好几分钟，我以为卡住了"。
-# 合成单文件后 NSIS 只搬一个条目，进度条单调递增。解开后的目录结构不变，
-# main.js 的 resolveRoots() 与 installer.nsh 的 customInstall 都按原布局取。
-c '1;36' "== 打运行时 tar =="
-# TARF 必须是绝对路径：下面 subshell 先 cd 进 $RES，相对路径会指向
-# $RES/electron/resources/... 这个不存在的层级 → 2026-11-27 CI 首跑就死在这。
-TARF="$(pwd)/$RES.tgz"
-rm -f "$TARF"
-# tgz 打的是 $RES 的根内容（./app ./runtime ./data），installer 和 main.js 都解到
-# resources/chates/ 下（见 installer.nsh customInstall 与 main.js ensureRuntimeExtracted），
-# 全应用只有这一处 runtime，没有重复。
-( cd "$RES" && tar -czf "$TARF" . ) || die "打 tar 失败"
-ok "chates.tgz $(du -h "$TARF" | cut -f1)  $(tar -tzf "$TARF" | wc -l) 条目"
+# ------------------------------------------------ 拆载荷分块
+# 为什么不再打一个整包（2026-11-30 第二次返工，用户当天打回）：
+#   旧做法打 chates.tgz：186 MB，解开 466 MB / 19,397 个文件。它在
+#   app-64.7z 里只占一个条目（整包 75 个条目），而 NSIS 是按文件条目推进
+#   度条的 —— 那条 186 MB 的条目独占几十秒到几分钟，用户看到的就是
+#   "进度条卡死/根本没进度"。
+#   把解压挪到首次启动只是把卡顿搬到 splash 后面，而且每次重装都要重解
+#   466 MB，用户当场指出"再装一次是不是还要解一遍"。
+# 现在拆两组小分块：
+#   payload-app-NN.tgz      程序文件（app/+data/，每版必换）
+#   payload-runtime-NN.tgz  运行环境（runtime/，内容 hash 不变就整套跳过）
+# 安装器逐块 DetailPrint「阶段 x/4 + 百分比 + 块名」，并写安装记录。
+c '1;36' "== 拆载荷分块 =="
+rm -f electron/resources/chates.tgz
+$PYEXE release-tools/pack_payload.py --src "$RES" --out electron/resources \
+  --app-chunks 8 --runtime-chunks 32 --splice electron/build/installer.nsh \
+  || die "拆载荷失败"
+CHUNKS=$(ls electron/resources/payload-*.tgz 2>/dev/null | wc -l)
+[ "$CHUNKS" -ge 10 ] || die "分块数异常：$CHUNKS"
+grep -q "Stage 3/4" electron/build/installer.nsh || die "installer.nsh 占位符没展开（splice 失败）"
+ok "payload $(ls electron/resources/payload-app-*.tgz | wc -l) app + $(ls electron/resources/payload-runtime-*.tgz | wc -l) runtime 块，共 $(du -ch electron/resources/payload-*.tgz | tail -1 | cut -f1)"
 rm -rf "$RES"
 
 # ------------------------------------------------ electron-builder

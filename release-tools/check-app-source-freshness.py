@@ -100,8 +100,83 @@ def check_nsis_ascii() -> int:
     return 0
 
 
+def check_payload_pipeline() -> int:
+    """载荷必须"分块 + 可跳过"，不许退回单包（2026-11-30 立）。
+
+    单包 186 MB 在 app-64.7z 里只算一个条目，NSIS 按条目推进度条，
+    用户看到的就是"进度条卡死/没有进度"。这条闸锁住三件事：
+      1) build-exe.sh 走 pack_payload.py，不再 `tar -czf` 打整包；
+      2) extraResources 带上 payload-*.tgz / payload.json；
+      3) pack 产物存在时，manifest 的每个 sha256 与文件对得上，
+         且 installer.nsh 里出现的块名与 manifest 一一对应、runtime hash 一致。
+    """
+    build = os.path.join(ROOT, "release-tools", "build-exe.sh")
+    nsh = os.path.join(ROOT, "electron", "build", "installer.nsh")
+    pkg = os.path.join(ROOT, "electron", "package.json")
+    res = os.path.join(ROOT, "electron", "resources")
+    fail = []
+
+    src = open(build, encoding="utf-8").read() if os.path.isfile(build) else ""
+    if "pack_payload.py" not in src:
+        fail.append("build-exe.sh 没调用 pack_payload.py")
+    if "tar -czf \"$TARF\"" in src:
+        fail.append("build-exe.sh 又回去打单包 chates.tgz 了")
+
+    try:
+        pkgd = json.load(open(pkg, encoding="utf-8"))
+        filters = " ".join(str(e.get("filter", "")) for e in pkgd["build"]["extraResources"])
+        if "payload-*.tgz" not in filters or "payload.json" not in filters:
+            fail.append("electron/package.json extraResources 缺 payload 过滤项")
+    except Exception as exc:  # noqa: BLE001
+        fail.append(f"读 electron/package.json 失败: {exc}")
+
+    nsh_text = open(nsh, encoding="ascii").read() if os.path.isfile(nsh) else ""
+    for marker in (";@PAYLOAD_BLOCK_BEGIN@", ";@PAYLOAD_BLOCK_END@", "chatesUnpackPayload"):
+        if marker not in nsh_text:
+            fail.append(f"installer.nsh 缺 {marker}")
+
+    man_path = os.path.join(res, "payload.json")
+    if os.path.isfile(man_path):
+        man = json.load(open(man_path, encoding="utf-8"))
+        rt = man.get("runtime") or {}
+        app = man.get("app") or {}
+        if not app.get("chunks") or not rt.get("chunks"):
+            fail.append("payload.json 分组为空")
+        # runtime hash 必须和 NSIS 里写死的跳过判据一致，否则重装永远不跳过
+        if rt.get("hash8") and ('!define CHATES_RT_HASH "%s"' % rt["hash8"]) not in nsh_text:
+            fail.append(f"installer.nsh 的 CHATES_RT_HASH 不是 {rt.get('hash8')}（splice 没跑或跑旧了）")
+        for group, data in (("app", app), ("runtime", rt)):
+            for ch in data.get("chunks", []):
+                p = os.path.join(res, ch["name"])
+                if not os.path.isfile(p):
+                    fail.append(f"缺块 {ch['name']}")
+                    continue
+                if sha(p) != ch["sha256"]:
+                    fail.append(f"{ch['name']} sha256 与 manifest 不符")
+                if ch["name"] not in nsh_text:
+                    fail.append(f"{ch['name']} 没出现在 installer.nsh")
+        print(f"[PASS] payload 分块：app {len(app.get('chunks', []))} 块 hash {app.get('hash8')}"
+              f" / runtime {len(rt.get('chunks', []))} 块 hash {rt.get('hash8')}")
+    else:
+        print("[SKIP] 还没 pack 产物（payload.json 不存在），只检查了接线")
+
+    if fail:
+        for f in fail:
+            print(f"::error::{f}")
+        return 1
+    print("[PASS] 载荷走分块解压链路")
+    return 0
+
+
 def main() -> int:
+    if "--payload-only" in sys.argv:
+        return check_payload_pipeline()
     rc = check_nsis_ascii()
+    if rc:
+        return rc
+    rc = check_payload_pipeline()
+    if rc:
+        return rc
     if rc:
         return rc
     if not os.path.isfile(RECORD):
