@@ -76,7 +76,34 @@ def current() -> dict:
     return out
 
 
+def check_nsis_ascii() -> int:
+    """NSIS 脚本必须纯 ASCII（2026-11-30 立）。
+
+    makensis 按系统 ANSI 码页解析 .nsh：中文字节会吞掉行尾换行、把下一条语句
+    当成注释吃掉，DetailPrint 里的中文在安装界面上显示成乱码 —— 而编译照样
+    成功，只有行为变了，所以必须当硬闸拦。
+    """
+    nsh = os.path.join(ROOT, "electron", "build", "installer.nsh")
+    if not os.path.isfile(nsh):
+        print("::error::缺 electron/build/installer.nsh")
+        return 1
+    bad = []
+    with open(nsh, "rb") as fh:
+        for i, line in enumerate(fh, 1):
+            if any(b < 0x20 and b not in (0x09, 0x0A, 0x0D) or b > 0x7E for b in line):
+                bad.append(i)
+    if bad:
+        print(f"::error::installer.nsh 含非 ASCII 字节，NSIS 会解析出错（行号 {bad[:10]}）")
+        print("判据：注释和字符串都算。改成英文后再提交。")
+        return 1
+    print("[PASS] installer.nsh 纯 ASCII")
+    return 0
+
+
 def main() -> int:
+    rc = check_nsis_ascii()
+    if rc:
+        return rc
     if not os.path.isfile(RECORD):
         print(f"::error::缺 app-source.json（{RECORD}）——本仓 app/ 从未登记过同步基线")
         print("本地生成：python3 scripts/sync_full_to_pub.py --apply")
