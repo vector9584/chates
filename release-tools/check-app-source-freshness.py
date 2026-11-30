@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""构建源新鲜度：这个仓的 app/ui + app/server 是不是最新一次从全量仓同步下来的那份。
+
+为什么存在（2026-11-30 主人追问「为什么全量库会回滚、打包会漏东西」）：
+  verify-build-freshness.py 证明的是「包 == 本仓 app/」，它管不了「本仓 app/ 本身就旧」。
+  1.20.9 的 exe 里前端停在 11-27，正是因为本仓 app/ 落后于全量仓，而没有任何闸拦。
+
+判据（不靠自觉，靠哈希）：
+  同步脚本（scripts/sync_full_to_pub.py）每次 --apply 后写一份
+  release-tools/app-source.json：{generatedAt, fullHead, files:{relpath: sha256}}。
+  这里重新算 app/ui + app/server 的哈希，跟登记表逐条比：
+    · 登记表里有、仓库里没了        -> 红（文件被删）
+    · 仓库里有、登记表里没登记      -> 红（新文件没经过同步）
+    · 哈希不同                      -> 红（本地改过没回全量仓）
+  没有登记表 -> 红（从没同步过，等于在盲打）。
+
+用法：python3 release-tools/check-app-source-freshness.py
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RECORD = os.path.join(ROOT, "release-tools", "app-source.json")
+SCOPE = ("ui", "server")
+
+# 构建期注入改写的文件，哈希必然变，不参与比对（与 verify-build-freshness 同口径）
+INJECTED = {"ui/js/panel-issues-ui.js"}
+# 构建期重装依赖的目录
+SKIP_DIRS = {"_vendor", "__pycache__", "node_modules"}
+SKIP_SUFFIX = (".pyc", ".pyo", ".log", ".tmp", ".map")
+
+
+def sha(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def norm_sha(path: str) -> str:
+    """文本统一去掉 \\r：Windows 侧构建会把行尾改成 CRLF。"""
+    raw = open(path, "rb").read()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return hashlib.sha256(raw).hexdigest()
+    return hashlib.sha256(text.replace("\r\n", "\n").replace("\r", "\n").encode()).hexdigest()
+
+
+def current() -> dict:
+    out = {}
+    app = os.path.join(ROOT, "app")
+    for sub in SCOPE:
+        base = os.path.join(app, sub)
+        if not os.path.isdir(base):
+            continue
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+            for f in sorted(filenames):
+                if f.endswith(SKIP_SUFFIX):
+                    continue
+                p = os.path.join(dirpath, f)
+                if os.path.islink(p):
+                    continue
+                rel = os.path.relpath(p, app).replace(os.sep, "/")
+                if rel in INJECTED:
+                    # 构建期会被改写的文件只验「在不在」，不比对哈希
+                    out[rel] = "INJECTED"
+                    continue
+                out[rel] = norm_sha(p)
+    return out
+
+
+def main() -> int:
+    if not os.path.isfile(RECORD):
+        print(f"::error::缺 app-source.json（{RECORD}）——本仓 app/ 从未登记过同步基线")
+        print("本地生成：python3 scripts/sync_full_to_pub.py --apply")
+        return 1
+    rec = json.load(open(RECORD, encoding="utf-8"))
+    want = rec.get("files") or {}
+    have = current()
+    # 注入文件不该出现在基线里：它每次构建都会被改，登记了就是假红
+    want = {k: v for k, v in want.items() if k not in INJECTED}
+    have = {k: v for k, v in have.items() if k not in INJECTED}
+    missing = sorted(k for k in want if k not in have)
+    extra = sorted(k for k in have if k not in want)
+    differ = sorted(k for k in want if k in have and want[k] != have[k])
+
+    print(f"基线：{rec.get('generatedAt','?')}  全量仓 HEAD={rec.get('fullHead','?')[:12]}")
+    print(f"范围 {SCOPE}  登记 {len(want)} 文件 / 实有 {len(have)} 文件")
+    for label, lst in (("缺失", missing), ("未登记", extra), ("哈希不同", differ)):
+        if lst:
+            print(f"[{label}] {len(lst)}")
+            for k in lst[:15]:
+                print(f"   {k}")
+    if missing or extra or differ:
+        print("::error::app/ 与同步基线不一致——脱敏仓的 app/ 不是最新同步产物，禁止打包")
+        print("修法：全量仓改完后跑 python3 scripts/sync_full_to_pub.py --apply，提交 app-source.json")
+        return 1
+    print(f"[PASS] app/ 与基线一致（{len(have)} 文件），构建源是当前同步产物")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
