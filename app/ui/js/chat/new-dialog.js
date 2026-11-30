@@ -306,15 +306,10 @@ document.addEventListener('click', function(e){
 });
 /* ── 生成状态：会话标题旁的徽标 + 左侧会话列表同步
  * 复用 genBar 的 _tabGenState（按会话记 mode/text/ts/done），不新造事件源。 */
-var _ST_ICON = {thinking:'🤔',generating:'✍️',reasoning:'💭',tool:'🛠',writing:'💻',queued:'⏳',agent:'🤖',
-  search:'🔍',browse:'🌐',extract:'📄',file:'📝',image:'🎨',video:'🎬',media:'🎤',memory:'🧠',skill:'🧩',
-  task:'📋',chat:'💬',done:'✅',error:'⚠️',stopped:'⏹'};
+var _ST_ICON = BubbleStatus.ICON;   /* 唯一真源在 bubble-status.js */
 var _stateBadgeInt = null;
 /* 标题旁只显示一句微信式短话，不搬 genBar 的长文案（"正在执行终端命令 …" 太长） */
-var _ST_PHRASE = {thinking:'正在思考',reasoning:'正在想',generating:'正在回复',writing:'正在写',tool:'正在用工具',
-  queued:'排队中',agent:'正在调度',search:'正在搜索',browse:'正在浏览',extract:'正在读页面',file:'正在读文件',
-  image:'正在画图',video:'正在生成视频',media:'正在转语音',memory:'正在翻记忆',skill:'正在找技能',
-  task:'正在排任务',chat:'正在回复'};
+var _ST_PHRASE = BubbleStatus.TEXT;
 /* 跑马灯描边：只挂在「正在执行的那条消息」上，替代输入框上方的状态条
  * 2026-11-11 扩展（用户第 29 条）：排队中的每一条也要能看见、也要能撤。
  *   runningId → 正在执行的那条：彩色跑马灯

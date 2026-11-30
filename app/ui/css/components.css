@@ -173,13 +173,6 @@
    比逐个类补 font 靠谱。只重置字体，不动尺寸（尺寸由 .btn / 变体决定）。 */
 button, [role="button"] { font: inherit; }
 
-/* ── 2026-11-13 气泡持久状态条 + 上下文超窗标记 ──
-   .sb-done：这一轮已经结束，状态条留在气泡顶部（刷新后也在），颜色压暗不抢注意力。
-   .sb-alert 仍由 base.css 负责，中断/超时用它。 */
-.msg-statusbar.sb-done{border-color:var(--border);background:var(--bg2);color:var(--text2);opacity:.85}
-.msg-statusbar.sb-done .sb-text{color:var(--text2);font-weight:500}
-.msg-statusbar.sb-done .sb-time{color:var(--text3)}
-.msg-statusbar.sb-done.sb-alert{background:rgba(245,158,11,.10);border-color:rgba(245,158,11,.45);opacity:1}
 /* ── 2026-11-13 模型卡片：危险区（删除服务） ── */
 .model-danger-zone{margin-top:18px;padding:14px 16px;border:1px solid rgba(239,68,68,.28);border-radius:var(--radius-lg);background:rgba(239,68,68,.05)}
 .model-danger-zone h3{margin:0 0 4px;font-size:13px;font-weight:600;color:#ef4444}
@@ -188,4 +181,3 @@ button, [role="button"] { font: inherit; }
 .btn.danger:hover{background:rgba(239,68,68,.2)}
 .btn.danger[disabled]{opacity:.6;cursor:default}
 .model-danger-error{margin:8px 0 0;font-size:12px;color:#ef4444}
-.msg-q-note{margin-top:6px;font-size:11px;opacity:.85}

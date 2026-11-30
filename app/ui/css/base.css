@@ -414,12 +414,14 @@
     /* 手机端再收紧，避免一张长截图占满整屏 */
     @media (max-width:768px){.msg-bubble img{max-height:44vh;border-radius:6px}}
 
-    /* ── 气泡内三层信息带（2026-11-12 用户第 32 条）─────────────────────
-       用户的原话：执行状态弄完就消失、「（执行已中断）」却一直留在最底下，怎么设计。
-       按时态分层，不按来源分：
-         ① .msg-statusbar  现在进行时（正在X / X中）→ 跟这一轮一起淡出
-         ② .msg-flags      已发生的事实（已中断 / 已压缩 / 已停止）→ 永久留在气泡里，收成一行 chip
-         ③ .chat-info      真提示（连接中断/正在恢复）→ 原通道保留，只是不再复读
+    /* ── 气泡内四层信息带（2026-11-12 立，2026-11-30 合并）───────────────
+       按时态分层，不按来源分；四层的文案/图标/HTML 全部由
+       js/chat/bubble-status.js 生成，样式只在本段维护，别处不许再写一套：
+         ① .msg-statusbar  进行时（正在X）→ 结束定格（sb-done）→ 跟这一轮一起淡出/留档
+         ② .msg-flags      已发生的事实（已中断 / 已压缩）→ 永久留在气泡里，收成 chip
+         ③ .msg-empty-note 只剩执行记录时的说明行
+         ④ .msg-q-note     排队中那条下面的短句
+       .chat-info 是服务端真提示的原通道（连接中断/正在恢复），只保留、不复读。
     */
     .msg-statusbar{display:flex;align-items:center;gap:6px;height:30px;margin:8px 0 2px;padding:0 8px 0 7px;
       border-radius:8px;background:var(--bg2);border:1px solid var(--border);font-size:12px;line-height:1.5;
@@ -433,6 +435,12 @@
     .msg-statusbar.sb-alert{border-color:rgba(245,158,11,.5);background:rgba(245,158,11,.10);color:#a16207}
     body.theme-dark .msg-statusbar.sb-alert{border-color:rgba(251,191,36,.45);color:#fbbf24}
     .msg-statusbar.sb-out{animation:sbOut .19s ease-in forwards}
+    /* sb-done = 这一轮已结束的定格卡（✅完成 / ⏹已停止），刷新后仍在，颜色压暗不抢注意力。
+       sb-done.sb-alert 仍是中断/失败，保持橙色。 */
+    .msg-statusbar.sb-done{border-color:var(--border);background:var(--bg2);color:var(--text2);opacity:.85}
+    .msg-statusbar.sb-done .sb-text{color:var(--text2);font-weight:500}
+    .msg-statusbar.sb-done .sb-time{color:var(--text3)}
+    .msg-statusbar.sb-done.sb-alert{background:rgba(245,158,11,.10);border-color:rgba(245,158,11,.45);opacity:1}
     .msg-statusbar .sb-icon{font-size:13px;line-height:1;flex-shrink:0}
     .msg-statusbar .sb-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
     .msg-statusbar .sb-time{font-size:11px;font-variant-numeric:tabular-nums;color:var(--text3);
@@ -445,6 +453,7 @@
     .msg-empty-note{font-size:12px;line-height:1.6;color:var(--text3);font-style:italic;
       padding:2px 0 6px;border-left:2px solid var(--border);padding-left:8px;margin:2px 0 4px}
     .msg-flags[hidden]{display:none}
+    .msg-q-note{margin-top:6px;font-size:11px;opacity:.85}
     .flag-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:20px;
       font-size:11px;line-height:1.6;border:1px solid var(--border);background:var(--bg2);
       color:var(--text2);user-select:none}

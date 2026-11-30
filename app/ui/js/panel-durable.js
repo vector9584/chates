@@ -259,7 +259,7 @@
       const _txt=messageText(j);
       el.setAttribute('data-content',escapeHtml(_txt).replace(/"/g,'&quot;').replace(/\n/g,'&#10;'));
       el.innerHTML='<div class="chat-sender">你</div><div class="msg-bubble">'+escapeHtml(_txt).replace(/\n/g,'<br>')+
-        '<div class="msg-q-note">'+(running?'正在处理':('排队中'+(i>0?('，前面还有 '+i+' 条'):'')))+'</div></div>'+
+        BubbleStatus.qNoteHTML({running:running,ahead:i})+'</div>'+
         '<div class="msg-actions">'+
           '<button class="msg-act-btn" onclick="copyMsg(this)" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 0-2-2V4a2 2 0 0 0 2-2h9a2 2 0 0 0 2 2v1"/></svg>复制</button>'+
           '<button class="msg-act-btn" onclick="quoteMsg(this)" title="引用回复"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>引用</button>'+
@@ -355,10 +355,10 @@
       const v=views.get(j.id);if(!v)continue;
       if(j.status==='running'){
         v.status='running';
-        if(!v.live||v.live.mode==='queued')v.live={mode:v.text?'generating':'thinking',text:v.text?'正在回复':'正在思考',icon:v.text?'💬':'🤔'};
+        if(!v.live||v.live.mode==='queued'){var _m2=v.text?'generating':'thinking';v.live={mode:_m2,text:BubbleStatus.text(_m2),icon:BubbleStatus.icon(_m2)};}
       }else if(j.status==='pending'){
         v.status='pending';
-        if(!v.live||v.live.mode!=='queued')v.live={mode:'queued',text:'排队中，轮到它会自动开始',icon:'⏳'};
+        if(!v.live||v.live.mode!=='queued')v.live={mode:'queued',text:BubbleStatus.text('queued'),icon:BubbleStatus.icon('queued')};
       }else continue;
       /* 状态和文案都没变就别重画：resync 每轮都走一遍，无条件 renderTurn 等于把每张卡
          重建一次（innerHTML 重写、动画重播），4s 一次的闪烁/重排就是这么来的。 */
@@ -504,10 +504,10 @@
         if(!driven&&(runJob||pendJobs.length)){
           if(runJob){
             /* 每轮都刷一次 ts：_paintStateBadge 有 25s 陈旧自清，只补一次会被自己清掉。 */
-            try{window.genBarShow('generating','正在回复',currentSession);}catch{}
+            try{window.genBarShow('generating','',currentSession);}catch{}
           }else if(pendJobs.length){
             var n=pendJobs.length;
-            try{window.genBarShow('queued',n>1?('排队中：前面还有 '+(n-1)+' 条'):'排队中，等前面的任务',currentSession);}catch{}
+            try{window.genBarShow('queued',n>1?BubbleStatus.NOTE.queuedAhead(n-1):BubbleStatus.NOTE.queued,currentSession);}catch{}
           }
         }
         /* 气泡特效与顶栏状态分开维护（2026-11-11 用户第 29 条）：
@@ -813,7 +813,7 @@
     /* labels 兜底一并去掉（2026-11-13 用户第 44 条）：排队态会兜出「等待执行」、
        运行态兜出「正在执行」，而气泡顶上的状态条正在写同一件事。底部只留真提示和报错。 */
     const _info=view.error||(!terminal.has(view.status)?(view.info||''):'');
-    const _transient=/^(正在思考|正在执行|正在调用|正在等待|正在生成|正在回复|正在加载)/.test(_info);
+    const _transient=new RegExp('^('+BubbleStatus.NOTE.progressPrefixes.join('|')+')').test(_info);
     /* 状态栏 alert 档已经把这句放在气泡顶部，底部 .chat-info 不再复读 */
     const _liveAlert=!!(view.live&&view.live.mode==='alert');
     /* 2026-11-13：进度类文案一律不进底部 —— 气泡顶部状态栏（🤔 正在思考 · 6s）已经在写同一件事，
@@ -832,8 +832,8 @@
     /* 刷新回来时 view.live 是空的：onAccepted/onSnapshot 只在状态翻转时写它。
        于是排队中的那条连「排队中」都画不出来，助手气泡就是纯空壳（用户第 41 条）。 */
     if(!terminal.has(view.status)&&!view.live){
-      if(view.status==='pending')view.live={mode:'queued',text:'排队中，轮到它会自动开始',icon:'⏳'};
-      else if(view.status==='running')view.live={mode:view.text?'generating':'thinking',text:view.text?'正在回复':'正在思考',icon:'💬'};
+      if(view.status==='pending')view.live={mode:'queued',text:BubbleStatus.text('queued'),icon:BubbleStatus.icon('queued')};
+      else if(view.status==='running'){var _m=view.text?'generating':'thinking';view.live={mode:_m,text:BubbleStatus.text(_m),icon:BubbleStatus.icon(_m)};}
     }
     /* 真实起点随节点走：setBubbleStatus 的 _sbStamp 优先读它，刷新后不再从 0s 起算。 */
     if(view.started_at)node.setAttribute('data-run-start',String(view.started_at));
@@ -858,27 +858,27 @@
     // 队列这条路以前完全没有接 genBar，只有底部队列条的「正在执行」，所以状态提示像是消失了。
     const say=(mode,text,icon)=>{try{genBarShow(mode,text,view.sid,icon);}catch{}
       /* 同一条状态同时写进气泡状态栏：标题旁是会话级，气泡里是「这一轮回复」级 */
-      view.live={mode,text,icon:icon||''};};
+      view.live={mode:mode,text:text||BubbleStatus.text(mode),icon:icon||BubbleStatus.icon(mode)};};
     /* 本轮一结束立刻同步队列：气泡环只认队列真源，不能等 4s 轮询（2026-11-13 用户第 39 条）。
        以前 genBarDone 里直接 _markRunningMsg(false) 清环，会把同会话还排在队里的
        pending 呼吸灯一起抹掉——所以清环的权限收到这里，按服务端 jobs 说话。 */
     const finishBar=(mode,text)=>{try{genBarDone(mode,text,2200,view.sid);}catch{}try{refreshQueue();}catch{}};
     _tabStreaming[view.sid]=true;try{renderSessionTabs();}catch{}
     return {
-    onAccepted:j=>{Object.assign(view,{identity:j.identity,user_identity:j.user_identity,status:j.status});say(j.status==='pending'?'queued':'thinking',j.status==='pending'?'排队中，轮到会自动执行':'正在思考');paint();try{resyncQueueFx();}catch(e){}},
+    onAccepted:j=>{Object.assign(view,{identity:j.identity,user_identity:j.user_identity,status:j.status});say(j.status==='pending'?'queued':'thinking');paint();try{resyncQueueFx();}catch(e){}},
     onSnapshot:j=>{const was=view.status;Object.assign(view,{identity:j.identity,user_identity:j.user_identity,status:j.status});
       if(j.started_at)view.started_at=j.started_at;
       /* 快照就是「服务端现在到底在干嘛」：状态从 pending 翻到 running 时顶栏必须跟着翻。
          以前只 Object.assign 不 say()，于是 POST 那一刻写的「排队中，轮到会自动执行」再没人改，
          任务早跑起来了顶栏还在排队（2026-11-12 用户手机实测：排队中一直挂到 clarify 卡刷出来）。 */
-      if(j.status!==was&&j.status==='running')say('thinking','正在思考');
+      if(j.status!==was&&j.status==='running')say('thinking');
       /* 刷新回来接着看：快照说还在跑就把状态栏点起来；说已经完了就清掉 */
-      if(terminal.has(j.status))view.live=null;else if(!view.live&&j.status==='running')say('thinking','正在思考');
+      if(terminal.has(j.status))view.live=null;else if(!view.live&&j.status==='running')say('thinking');
       paint();
       /* 状态翻转就是环该换位置的时候：排队呼吸灯 → 彩色跑马灯，别等 4s 轮询 */
       if(j.status!==was){try{resyncQueueFx();}catch(e){}}},
-    onDelta:d=>{view.text+=d;view.status='running';view.info='';if(!view._sawText){view._sawText=true;}say('generating','撰写回复');paint();},onReplace:t=>{view.text=t;paint();},
-    onReasoning:d=>{view.reasoning+=d;view.info='';say('reasoning','正在思考');paint();},
+    onDelta:d=>{view.text+=d;view.status='running';view.info='';if(!view._sawText){view._sawText=true;}say('generating');paint();},onReplace:t=>{view.text=t;paint();},
+    onReasoning:d=>{view.reasoning+=d;view.info='';say('reasoning');paint();},
     onTool:t=>{const key=t.toolCallId||t.tool,index=view.tools.findIndex(x=>(x.toolCallId||x.tool)===key);const now=Date.now();
       if(index<0){t._t0=now;t._ms=0;view.tools.push(t);}
       else{const prev=view.tools[index],merged={...prev,...t};
@@ -894,7 +894,7 @@
       seenTools.set(sig,(seenTools.get(sig)||0)+1);
       const nth=seenTools.get(sig);
       const txt=(lbl?zh+' '+lbl.slice(0,44):zh)+(nth>1?' (×'+nth+')':'');
-      say('tool',txt,t.emoji||'🛠');paint();},
+      say('tool',txt,t.emoji||BubbleStatus.icon('tool'));paint();},
     onUsage:u=>{view.usage=u;paint();},
     onInfo:i=>{view.info=i;
       /* 真提示（连接中断/正在恢复）转成状态栏 alert 档，不再既占状态栏又占底部一行 */

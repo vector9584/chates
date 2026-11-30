@@ -191,7 +191,7 @@
     scrollToBottom();
     /* 卡片在等人，不是模型在算：把状态条从「正在回复 Ns」换成「等你选一个」，
        否则用户看着计时器一直涨，以为我卡死了。选完/超时后正常的工具事件会覆盖它。 */
-    try { if (window.genBarShow) window.genBarShow('ask', '等你选一个'); } catch (e) {}
+    try { if (window.genBarShow) window.genBarShow('ask'); } catch (e) {}
     try {
       if (window.matchMedia && window.matchMedia('(max-width: 760px)').matches && taEl) taEl.focus();
     } catch (e) {}

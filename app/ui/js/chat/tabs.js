@@ -1467,7 +1467,7 @@ function pollSessionSync(){
       if(body && newLast.indexOf('user:') === 0 && prevLast.indexOf('user:') !== 0){
         var tip = document.getElementById('rtRemoteTip');
         if(!tip){ tip = document.createElement('div'); tip.id='rtRemoteTip'; tip.className='system-tip'; body.appendChild(tip); }
-        tip.textContent = '⏳ 另一窗口正在回复…';
+        tip.textContent = '⏳ ' + BubbleStatus.NOTE.otherWindow;
         if(autoScrollActive()) followChatBottom();
       }
     })
@@ -1635,20 +1635,14 @@ var SYS_MARKER_PATTERNS = [
      2026-11-13 的误伤：回复正文里引用「（执行已中断）」解释这个 bug，被裸正则当场抽成
      chip，一条完整回复凭空挂上「已中断」。所以下面三条必须锚 ^…$（/m），
      跟压缩那两条一个标准。 */
-  { type:'warn',  icon:'⚠', label:'执行已中断', hint:'这一轮回复被中断，正文可能不完整',
-    re:/^[ \t]*[（(]执行已中断[）)][ \t]*$/gm },
-  { type:'muted', icon:'⏹', label:'已中断', hint:'这一轮被中断，正文可能不完整',
-    re:/^[ \t]*[（(]已中断[）)][ \t]*$/gm },
-  { type:'muted', icon:'⏹', label:'已停止', hint:'这一轮由你手动停止',
-    re:/^[ \t]*[（(]已停止[）)][ \t]*$/gm },
+  { key:'interrupted', re:/^[ \t]*[（(]执行已中断[）)][ \t]*$/gm },
+  { key:'muted',       re:/^[ \t]*[（(]已中断[）)][ \t]*$/gm },
+  { key:'stopped',     re:/^[ \t]*[（(]已停止[）)][ \t]*$/gm },
   /* panel-chat-recovery.js:59 落在正文里的那句「> *（这条回复在生成过程中被打断，内容不完整）*」
      —— 以前不带任何模式，正文留一行斜体、状态条再写一遍，同一条气泡两个「中断」。 */
-  { type:'muted', icon:'⏹', label:'已中断', hint:'这一轮回复在生成过程中被打断，内容不完整',
-    re:/^[ \t]*>?[ \t]*\*?[（(]这条回复在生成过程中被打断，内容不完整[）)][ \t]*\*?[ \t]*$/gm },
-  { type:'info',  icon:'📦', label:'上下文已压缩', hint:'更早的对话已归档为摘要，会话可以继续',
-    re:/^[ \t]*>?[ \t]*(?:📦[ \t]*)?\*\*本会话已自动压缩\*\*（更早对话已归档[^）\n]*）[ \t]*$/gm, count:true },
-  { type:'info',  icon:'📦', label:'上下文已压缩', hint:'更早的对话已归档为摘要，会话可以继续',
-    re:/^[ \t]*>?[ \t]*(?:📦[ \t]*)?本会话已自动压缩（更早对话已归档[^）\n]*）[ \t]*$/gm, count:true }
+  { key:'recovered',   re:/^[ \t]*>?[ \t]*\*?[（(]这条回复在生成过程中被打断，内容不完整[）)][ \t]*\*?[ \t]*$/gm },
+  { key:'compressed',  re:/^[ \t]*>?[ \t]*(?:📦[ \t]*)?\*\*本会话已自动压缩\*\*（更早对话已归档[^）\n]*）[ \t]*$/gm, count:true },
+  { key:'compressed',  re:/^[ \t]*>?[ \t]*(?:📦[ \t]*)?本会话已自动压缩（更早对话已归档[^）\n]*）[ \t]*$/gm, count:true }
 ];
 function splitSysMarkers(text){
   var out = { text: String(text==null ? '' : text), flags: [] };
@@ -1656,21 +1650,22 @@ function splitSysMarkers(text){
     var p = SYS_MARKER_PATTERNS[i], n = 0;
     out.text = out.text.replace(p.re, function(){ n++; return ''; });
     if(!n) continue;
+    var d = BubbleStatus.FLAG[p.key] || {};
     var same = null;
-    for(var j=0;j<out.flags.length;j++) if(out.flags[j].label===p.label) same = out.flags[j];
+    for(var j=0;j<out.flags.length;j++) if(out.flags[j].key===p.key) same = out.flags[j];
     if(same) same.count += n;
-    else out.flags.push({ type:p.type, icon:p.icon, label:p.label, hint:p.hint, count: p.count?n:0 });
+    else out.flags.push({ key:p.key, tone:d.tone, icon:d.icon, label:d.label, hint:d.hint, count: p.count?n:0 });
   }
   /* 抽掉标记后可能留下空行；正文内部的单个换行不动 */
   out.text = out.text.replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n').replace(/^\s+|\s+$/g,'');
   return out;
 }
 /* 2026-11-13（用户第 43 条）：一轮是怎么结束的，只在一处说。
-   以前「执行已中断」有两个来源各说一遍 —— 状态条读 queue_status，chip 读正文里那句
-   （执行已中断）。同一条气泡上下两个一模一样的提示，纯重复。
+   以前「执行已中断」有两个来源各说一遍 —— 状态条读 queue_status，chip 读正文里那句（执行已中断）。
+   同一条气泡上下两个一模一样的提示，纯重复。
    现在：结束状态一律由 .msg-statusbar 表达，chip 层只留「上下文已压缩」这种
    跟「这轮怎么结束」无关的事实。定性顺序：结构化字段优先，没有结构化信息才退回正文标记。 */
-var TURN_END_LABELS = {'执行已中断':1, '已中断':1, '已停止':1};
+function _isEndFlag(f){ var d = BubbleStatus.FLAG[(f && f.key) || '']; return !!(d && d.end); }
 function turnEndState(m, flags, rawText){
   if(!m || m.role !== 'assistant') return null;
   var qs = String(m.queue_status || ''), ec = String(m.error_code || '');
@@ -1699,22 +1694,18 @@ function turnEndState(m, flags, rawText){
   /* 没有结构化状态：退回正文标记——只有它知道这轮断过 */
   for(var i=0;i<(flags||[]).length;i++){
     var f = flags[i];
-    if(!TURN_END_LABELS[f.label]) continue;
-    if(f.label === '已停止') return {icon:'⏹', label:'已停止', alert:1, ms:ms, hint:f.hint || '这一轮由你手动停止'};
-    return {icon:'⏹', label:'执行已中断', alert:1, ms:ms, hint:f.hint || '这一轮回复被中断，正文可能不完整'};
+    if(!_isEndFlag(f)) continue;
+    if(f.key === 'stopped') return {icon:BubbleStatus.icon('stopped'), label:BubbleStatus.FLAG.stopped.label, alert:1, ms:ms, hint:f.hint || BubbleStatus.FLAG.stopped.hint};
+    return {icon:BubbleStatus.icon('stopped'), label:BubbleStatus.FLAG.interrupted.label, alert:1, ms:ms, hint:f.hint || BubbleStatus.FLAG.interrupted.hint};
   }
   return ms ? {icon:'✅', label:'完成', alert:0, ms:ms} : null;
 }
 function flagsInnerHTML(flags){
   if(!flags || !flags.length) return '';
-  return flags.map(function(f){
-    return '<span class="flag-chip '+f.type+'" title="'+DOM.escAttr(f.hint||'')+'">'+
-      '<span class="fc-ico">'+f.icon+'</span>'+esc(f.label)+(f.count>1 ? ' ×'+f.count : '')+'</span>';
-  }).join('');
+  return flags.map(function(f){ return BubbleStatus.chipHTML(f); }).join('');
 }
 function flagsHTML(flags){
-  var inner = flagsInnerHTML(flags);
-  return inner ? '<div class="msg-flags">' + inner + '</div>' : '';
+  return BubbleStatus.flagsHTML(flags);
 }
 function setBubbleFlags(root, flags){
   if(!root) return;
@@ -1806,6 +1797,8 @@ function setBubbleStatus(root, mode, text, icon){
   _sbPlace(root, bar);
   var cls = 'msg-statusbar' + (mode==='alert' ? ' sb-alert' : (mode==='tool' ? ' sb-tool' : ''));
   if(bar.className !== cls) bar.className = cls;
+  /* data-sb 只给排查用：live:thinking / live:tool …… 一眼看出这条是哪个状态画的 */
+  bar.setAttribute('data-sb', 'live:' + (mode || 'idle'));
   /* 新动作到了 → 撤销排队中的淡出。以前 clearBubbleStatus 的定时器没有撤销机制，
      190ms 后照样把刚写进去的新文案 hidden 掉，下一次事件再点亮 = 又闪一次。 */
   bar._sbGen = (bar._sbGen||0) + 1;
@@ -1814,7 +1807,8 @@ function setBubbleStatus(root, mode, text, icon){
   bar.hidden = false;
   /* 排队态不盖时间戳：轮到它开始跑（thinking/generating/tool）时才起表 */
   var _timed = _sbStamp(root, bar, mode);
-  var _ico = icon || (typeof _ST_ICON!=='undefined' && _ST_ICON[mode]) || '💭';
+  /* 图标与文案都从 bubble-status.js 取，这里不再出现任何状态字面量 */
+  var _ico = icon || BubbleStatus.icon(mode);
   /* 原地改文本，不重建 innerHTML：动作一模一样也要重建的话，子节点全是新的，
      状态栏每次更新都在"换人"，字宽/省略号重算，重插还会连带重放 sbIn。 */
   var ic = bar.querySelector('.sb-icon'), tx = bar.querySelector('.sb-text'), tm = bar.querySelector('.sb-time');
@@ -1823,7 +1817,7 @@ function setBubbleStatus(root, mode, text, icon){
     ic = bar.querySelector('.sb-icon'); tx = bar.querySelector('.sb-text'); tm = bar.querySelector('.sb-time');
   }
   if(ic.textContent !== _ico) ic.textContent = _ico;
-  var _txt = String(text||'');
+  var _txt = String(text || BubbleStatus.text(mode));
   if(tx.textContent !== _txt) tx.textContent = _txt;
   /* 进场动画只在"从隐到显"时放一次；文案更新不播，否则每次换动作都淡入一次 */
   if(wasHidden){ bar.classList.remove('sb-enter'); void bar.offsetWidth; bar.classList.add('sb-enter'); }
@@ -1920,7 +1914,7 @@ function msgHTMLBase(m){
   /* 历史渲染走三层：标记抽成 chip，正文只剩真正的内容。
     结束状态（完成/中断/失败/超时/额度/连接）一律进状态条，中断类标记不再进 chip——见 turnEndState。 */
   var _mk = splitSysMarkers(text), _mkText = dedupeMarkdownImages(_mk.text);
-  var _flags = _mk.flags.filter(function(f){ return !TURN_END_LABELS[f.label]; });
+  var _flags = _mk.flags.filter(function(f){ return !_isEndFlag(f); });
   /* 2026-11-13：刷新后气泡顶部原本什么都没有——流式那条状态条只在内存里，重载即失。
      现在把「怎么结束的 + 真实耗时」随消息一起渲染回来，时间来自落盘的 duration_ms。 */
   var _endState = turnEndState(m, _mk.flags, text);
@@ -1932,16 +1926,9 @@ function msgHTMLBase(m){
      两处说的是一件事。合并进状态条一句话说完。 */
   var _noBody = !_mkText && !!(toolsHtml || _flags.length);
   if(_noBody && _endState){
-    _endState = Object.assign({}, _endState, {label: _endState.label + ' · 这一轮没有产出正文，下面只剩执行记录'});
+    _endState = Object.assign({}, _endState, {label: _endState.label + BubbleStatus.NOTE.noBodySuffix});
   }
-  var _sbHtml = '';
-  if(_endState){
-    var _dur = _endState.ms ? '<span class="sb-time">🕒 '+fmtDurMs(_endState.ms)+'</span>' : '';
-    _sbHtml = '<div class="msg-statusbar sb-done'+(_endState.alert?' sb-alert':'')+'"'+
-      (_endState.hint ? ' title="'+DOM.escAttr(_endState.hint)+'"' : '')+'>'+
-      '<span class="sb-icon">'+_endState.icon+'</span>'+
-      '<span class="sb-text">'+esc(_endState.label)+'</span>'+_dur+'</div>';
-  }
+  var _sbHtml = BubbleStatus.barHTML(_endState);
   var msgText = esc(text).replace(/'/g,"\\'").replace(/\n/g,' ');
   var actionsHtml = '<div class="msg-actions">' +
     '<button class="msg-act-btn" onclick="copyMsg(this)" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>复制</button>' +
@@ -1952,10 +1939,7 @@ function msgHTMLBase(m){
   /* 正文被中断吃掉时别装哑巴（2026-11-13 用户第 33 条）：只剩一排工具卡的气泡，
      看起来就像「你说你干了，可我什么都没看到」。历史渲染能看到 tools/flags
      就说明这一轮真跑过东西，正文空就补一行说明，别让气泡变成空壳。 */
-  var _emptyNote = '';
-  if(_noBody && !_endState){
-    _emptyNote = '<div class="msg-empty-note">这一轮没有产出正文（生成被中断），下面只剩执行记录。</div>';
-  }
+  var _emptyNote = (_noBody && !_endState) ? BubbleStatus.emptyNoteHTML() : '';
   /* 2026-11-13 修正：.msg-actions / .msg-meta 必须是 .msg 的直接子节点。
      panel-chat-avatar.css 用 grid 给四个子节点指派格子（bubble=row1 / meta=row2 / actions=row3），
      上一版把两者写进了 .msg-bubble 里，结果 grid-row 全落空、footer 被当成气泡正文的一部分，

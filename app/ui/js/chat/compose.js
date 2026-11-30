@@ -116,7 +116,7 @@ function genBarShow(mode, text, sid, icon){
    * 状态就重新点亮成「正在输入」，永远不灭。现在改成单调状态：done 之后任何 show 都不生效，
    * 只有显式 genBarReset(sid)（发新消息 / 起新流）才清掉 done。 */
   if(sid && _tabGenState[sid] && _tabGenState[sid].done && mode !== 'done' && mode !== 'idle') return;
-  if(sid){ var _pv=_tabGenState[sid]; _tabGenState[sid] = { mode: mode, text: text || _ST_PHRASE[mode] || '', icon: icon || '', ts: Date.now(), start: (_pv&&!_pv.done&&_pv.start)?_pv.start:Date.now(), done: false }; }
+  if(sid){ var _pv=_tabGenState[sid]; _tabGenState[sid] = { mode: mode, text: text || BubbleStatus.text(mode) || '', icon: icon || '', ts: Date.now(), start: (_pv&&!_pv.done&&_pv.start)?_pv.start:Date.now(), done: false }; }
   _paintStateBadge(); _paintRailState();
   if(sid && sid !== currentSession) return;  // 后台会话：只记状态，不碰前台 DOM（多会话并行互不覆盖）
   /* 气泡状态环不归这里管（2026-11-13 用户第 39 条）。本函数是**会话级**状态条，
@@ -126,10 +126,8 @@ function genBarShow(mode, text, sid, icon){
   var bar=document.getElementById('genBar'); if(!bar) return;
   bar.classList.add('streaming');
   var ic=document.getElementById('genIcon'), tx=document.getElementById('genText'), tm=document.getElementById('genTimer');
-  var icons={thinking:'🤔',generating:'✍️',reasoning:'💭',tool:'🛠',writing:'💻',done:'✅',error:'⚠️',stopped:'⏹',queued:'⏳',blocked:'⛔',
-    agent:'🤖',search:'🔍',browse:'🌐',extract:'📄',file:'📝',image:'🎨',video:'🎬',media:'🎤',memory:'🧠',skill:'🧩',task:'📋',chat:'💬',home:'🏠',pc:'🖥',ask:'❓',retry:'🔄'};
-  if(ic) ic.textContent=icons[mode]||'🤔';
-  if(tx){ tx.innerHTML=escapeHtml(text||'')+'<span class="gen-dots"><i></i><i></i><i></i></span>'; tx.dataset.base=text||''; tx.dataset.silent='0'; }
+  if(ic) ic.textContent=BubbleStatus.icon(mode);
+  if(tx){ var _txt=text||BubbleStatus.text(mode); tx.innerHTML=escapeHtml(_txt)+'<span class="gen-dots"><i></i><i></i><i></i></span>'; tx.dataset.base=_txt; tx.dataset.silent='0'; }
   if(tm) tm.style.display='';
   _genLastEventTs = Date.now(); // 有事件活动：重置长静默计时
   if(!_genTimerInt){
@@ -232,7 +230,7 @@ function _checkActiveGen(sid){
       if(!d || !d.active) return;
       // 后端仍在生成，但本地无流式状态（刷新/切 tab 丢失）→ 恢复提示；内容滚动由 pollSessionSync 轮询兜底
       if(!_tabStreaming[sid] && !(_tabGenState[sid] && !_tabGenState[sid].done)){
-        genBarShow('thinking', '正在继续生成…', sid);
+        genBarShow('resume', '', sid);
       }
     })
     .catch(function(){});
@@ -517,8 +515,8 @@ function sendRaw(text){
     var sid = currentSession;  // 捕获：本会话的 sid（后台流式继续时切换不影响这里的 sid）
     _chatHTML[sid] = _chatHTML[sid] || '';  // 初始化缓存（防止首次流式就被清空）
     _tabStreaming[sid] = true; renderSessionTabs();
-    genBarShow('thinking','正在思考', sid);
-    setBubbleStatus(asst,'thinking','正在思考');
+    genBarShow('thinking','', sid);
+    setBubbleStatus(asst,'thinking');
     // Expert and expression snapshots come from the server. Turn-specific context
     // belongs to the current user message, preserving the stable system prefix.
     var sys = '';
@@ -568,10 +566,10 @@ function sendRaw(text){
         fullText += d;
         _genLastEventTs = Date.now();
         // 第一次收到内容：若无运行中工具则状态条切到“正在回复”（工具执行中保持工具状态）
-        if(!_genDeltaSeen && !Object.keys(_genToolRunningIds).length){ _genDeltaSeen=true; genBarShow('generating','正在回复', sid); }
+        if(!_genDeltaSeen && !Object.keys(_genToolRunningIds).length){ _genDeltaSeen=true; genBarShow('generating','', sid); }
         else _genDeltaSeen = true;
         /* 气泡状态栏与标题旁徽标同源：工具在跑就别抢，正文一到就换成「正在回复」 */
-        if(!Object.keys(_genToolRunningIds).length) setBubbleStatus(asst,'generating','正在回复');
+        if(!Object.keys(_genToolRunningIds).length) setBubbleStatus(asst,'generating');
         /* 流式期间就把标记抽掉，别等 onDone —— 流被硬掐断时 onDone 根本不来，
            标记会原样留在正文底部（2026-11-13 用户实测）。chip 同步补上。 */
         _throttledRender(sid, function(){ var _sg = splitSysMarkers(fullText); mdEl.innerHTML = renderMarkdown(_sg.text, true); setBubbleFlags(asst, _sg.flags); if(autoScrollActive()) followChatBottom(); _chatHTML[sid] = body.innerHTML; }, 100);
@@ -584,8 +582,8 @@ function sendRaw(text){
       onReasoning: function(r){
         _genLastEventTs = Date.now();
         // 推理模型思考过程：无运行中工具时显示思考中（工具执行中保持工具状态）
-        if(!Object.keys(_genToolRunningIds).length) genBarShow('reasoning','正在思考', sid);
-        if(!Object.keys(_genToolRunningIds).length) setBubbleStatus(asst,'reasoning','正在思考');
+        if(!Object.keys(_genToolRunningIds).length) genBarShow('reasoning','', sid);
+        if(!Object.keys(_genToolRunningIds).length) setBubbleStatus(asst,'reasoning');
         var rb = asst.querySelector('.reasoning-block');
         if(!rb){
           rb = document.createElement('div');
@@ -608,7 +606,7 @@ function sendRaw(text){
           _genToolRunningIds[_tid] = true;
           var _gs = genToolState(tp.tool);
           genBarShow(_gs.icon, _gs.text, sid);
-          setBubbleStatus(asst,'tool', _gs.text, (typeof _ST_ICON!=='undefined' && _ST_ICON[_gs.icon]) || '🛠');
+          setBubbleStatus(asst,'tool', _gs.text, BubbleStatus.icon(_gs.icon));
         } else {
           delete _genToolRunningIds[_tid];
           if(!Object.keys(_genToolRunningIds).length && !_genToolResumeTimer){
@@ -617,10 +615,10 @@ function sendRaw(text){
               _genToolResumeTimer = null;
               if(!_msgState.streaming) return;  // 已停止/结束：不重新显示
               if(Object.keys(_genToolRunningIds).length) return;  // 期间又有新工具启动
-              if(_genDeltaSeen) genBarShow('generating','正在回复', sid);
-              else genBarShow('thinking','正在思考', sid);
-              if(_genDeltaSeen) setBubbleStatus(asst,'generating','正在回复');
-              else setBubbleStatus(asst,'thinking','正在思考');
+              if(_genDeltaSeen) genBarShow('generating','', sid);
+              else genBarShow('thinking','', sid);
+              if(_genDeltaSeen) setBubbleStatus(asst,'generating');
+              else setBubbleStatus(asst,'thinking');
             }, 300);
           }
         }
@@ -666,16 +664,16 @@ function sendRaw(text){
         if(!i) return;
         _genLastEventTs = Date.now();
         // 重连等信息同步到状态条（图标 🔄）
-        if(/重连/i.test(String(i)) && !Object.keys(_genToolRunningIds).length) genBarShow('retry','正在重连…', sid);
+        if(/重连/i.test(String(i)) && !Object.keys(_genToolRunningIds).length) genBarShow('retry','', sid);
         /* 「连接中断，正在重连(1/5)…」这类真提示归状态栏 alert 档：气泡里只出现一次 */
         if(/重连|连接中断|恢复进度/i.test(String(i))){
-          setBubbleStatus(asst,'alert',String(i),'🔄');
+          setBubbleStatus(asst,'alert',String(i),BubbleStatus.icon('retry'));
           infoEl.style.display = 'none'; infoEl.innerHTML = '';
         } else {
           /* 纯进度类 info（正在思考 / 正在执行 / 正在等待…）气泡顶部状态栏已经在写，
              底部 .chat-info 再写一遍就是两个「正在思考」（2026-11-13 用户截图）。
              这里只放状态栏表达不了的提示。 */
-          var _prog = /^(正在思考|正在执行|正在调用|正在等待|正在生成|正在回复|正在重连|正在加载)/.test(String(i).trim());
+          var _prog = new RegExp('^('+BubbleStatus.NOTE.progressPrefixes.join('|')+')').test(String(i).trim());
           if(_prog){
             infoEl.style.display = 'none'; infoEl.innerHTML = '';
           } else {
@@ -841,7 +839,7 @@ function streamChat(payload, cb){
     reconnectAttempts++;
     var delay = reconnectDelay * Math.pow(2, reconnectAttempts - 1); // 2s, 4s, 8s
     console.log('[Chat] WS reconnect attempt ' + reconnectAttempts + '/' + maxReconnects + ' in ' + delay + 'ms');
-    cb.onInfo && cb.onInfo('连接中断，正在重连(' + reconnectAttempts + '/' + maxReconnects + ')…');
+    cb.onInfo && cb.onInfo(BubbleStatus.NOTE.reconnect(reconnectAttempts, maxReconnects));
     setTimeout(function(){
       if(done) return;
       try { ws = new WebSocket(wsChatUrl(payload.session_id)); } catch(e){ doFallback(); return; }

@@ -157,8 +157,8 @@ function rtAgentSpeak(idx){
       var _gs = genToolState(tp.tool);
       genBarShow(_gs.icon, _gs.text);
     },
-    onReasoning: function(){ _genLastEventTs=Date.now(); genBarShow('reasoning','正在思考'); },
-    onInfo: function(){ _genLastEventTs=Date.now(); genBarShow('thinking','正在思考'); },
+    onReasoning: function(){ _genLastEventTs=Date.now(); genBarShow('reasoning'); },
+    onInfo: function(){ _genLastEventTs=Date.now(); genBarShow('thinking'); },
     onError: function(err){
       genBarDone('error','回复出错');
       mdEl.innerHTML='<span class="error-text">⚠ '+esc(err)+'</span>';
@@ -289,8 +289,8 @@ function rtSummarize(){
   }, {
     onDelta: function(d){ _genLastEventTs=Date.now(); fullText+=d; _throttledRender('rt2', function(){ mdEl.innerHTML=renderMarkdown(fullText,true); followChatBottom(); }, 100); },
     onTool: function(tp){ _genLastEventTs=Date.now(); var _gs=genToolState(tp.tool); genBarShow(_gs.icon,_gs.text); },
-    onReasoning: function(){ _genLastEventTs=Date.now(); genBarShow('reasoning','正在思考'); },
-    onInfo: function(){ _genLastEventTs=Date.now(); genBarShow('thinking','正在思考'); },
+    onReasoning: function(){ _genLastEventTs=Date.now(); genBarShow('reasoning'); },
+    onInfo: function(){ _genLastEventTs=Date.now(); genBarShow('thinking'); },
     onError: function(err){ _rtState.ended=true; _rtState.stopped=true; genBarDone('error','回复出错'); mdEl.innerHTML='<span class="error-text">⚠ '+esc(err)+'</span>'; var st=document.getElementById('rtStatus'); if(st) st.remove(); },
     onDone: function(stoppedByUser){
       _rtState.ended=true; _rtState.stopped=true;
