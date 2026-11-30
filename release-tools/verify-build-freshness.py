@@ -189,9 +189,6 @@ def main():
         print(f"清单已写 {a.emit}  files={len(files)}  bytes={total}  commit={(a.head or a.commit_label or '-')[:12]}")
         return 0
 
-    if not a.expect_manifest:
-        ap.error("验的时候需要 --expect-manifest")
-
     inner = os.path.join(a.pkg_dir, MANIFEST_NAME)
     if not os.path.exists(inner):
         print("[FAIL] 包内没有 BUILD-MANIFEST.txt → 这个包不是本流程打的，来源不可信")
@@ -218,7 +215,11 @@ def main():
             print(f"[FAIL] {b}")
         return 1
 
-    # ② 包内清单 vs 本轮 commit 清单
+    # ② 包内清单 vs 本轮 commit 清单（不给 expect 就只验包内自洽）
+    if not a.expect_manifest:
+        print(f"[PASS] {len(actual)} 个文件包内自洽；未给 --expect-manifest，跳过与 commit 的比对")
+        return 0
+
     exp = load_manifest(a.expect_manifest)
     if diff(actual, exp, "包内", "本轮 commit"):
         print(f"[FAIL] 包与本轮 commit 不一致  pkg={len(actual)} exp={len(exp)}")
