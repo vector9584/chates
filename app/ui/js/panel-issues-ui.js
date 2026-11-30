@@ -37,7 +37,7 @@
   function version() {
     try {
       var el = document.getElementById('brandVerGh');
-      /* 药丸文字可能是 "GH 1.20.10"，上报只要版本号本身 */
+      /* 药丸文字就是版本号本身（1.20.11 起不带来源前缀）；还是保险剥一次前缀 */
       var t = el ? String(el.textContent || '').replace(/^(?:GH\s*)?v/i, '').trim() : '';
       if (!t) { try { t = String(window.__APP_VER__ || '').trim(); } catch (e2) {} }
       return t;
