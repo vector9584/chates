@@ -53,8 +53,18 @@ def walk_files(root, subdirs):
 
 
 def group_hash8(entries):
+    """内容指纹：路径+字节数，跳过 .pyc。
+
+    2026-11-30 实测：py_compile 产出的 .pyc 每次构建字节都不同（内嵌源码
+    时间戳），但大小不变。若把它们算进指纹，指纹每次构建都变 -> 重装永远
+    无法跳过 400 MB 运行环境；若按大小算全部文件，又会出现"大小一样、
+    字节不同"被误判成同一份。所以：跳过派生文件，指纹才是稳定的真内容指纹。
+    两次独立构建（旧包 vs 新包）实测都是 40f7195a。
+    """
     h = hashlib.sha256()
     for rel, size in entries:
+        if rel.endswith(".pyc"):
+            continue
         h.update(("%s\t%d\n" % (rel, size)).encode("utf-8"))
     return h.hexdigest()[:8]
 
