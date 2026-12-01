@@ -66,6 +66,13 @@ body.theme-dark :focus-visible { outline:2px solid var(--accent); outline-offset
 #ws-files{min-width:0;overflow:hidden;flex-direction:column;min-height:0}
 #ws-files .pf-list-region{display:flex;flex-direction:column;min-height:0;flex:0 1 auto;max-height:75%;overflow:auto;overscroll-behavior:contain}
 #ws-files .pf-list-region>.pf-list{flex:0 1 auto;min-height:0}
+/* 2026-12-01：分页条独立于滚动区。分页原来是 .pf-list-region 的最后一个孩子，
+   和列表共用一个 overflow:auto —— 一滚就跟着走，看起来像按钮飘在列表中段。
+   现在它是 region 的兄弟节点，占固定一行，有内容才显示（没有上一页/下一页时
+   由 JS 把按钮清空，这里靠 :empty 收掉整条，不占高度）。 */
+#ws-files .pf-pager{flex:0 0 auto;display:flex;gap:6px;align-items:center;justify-content:flex-end;padding:2px 4px}
+#ws-files .pf-pager:empty{display:none}
+#ws-files .pf-pager>.pf-actions{display:flex;gap:6px;align-items:center;margin:0;padding:0;background:none;border:0}
 #ws-files .pf-toolbar{position:sticky;top:0;z-index:3}
 #ws-files .pf-editor-pane{flex:1 1 0;min-height:0;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;border-top:1px solid var(--border)}
 #ws-files .pf-editor-pane[hidden]{display:none!important}

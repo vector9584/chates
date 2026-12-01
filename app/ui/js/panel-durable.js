@@ -88,7 +88,7 @@
       if(p.reasoning){state.reasoning+=p.reasoning;state.cb.onReasoning?.(p.reasoning);}
       if(p.tool_progress)state.cb.onTool?.(p.tool_progress);
       if(p.usage)state.cb.onUsage?.(p.usage);
-      if(p.info)state.cb.onInfo?.(p.info);
+      if(p.info)state.cb.onInfo?.(p.info, p);
       // clarify：agent 停下来等选择 → 排队链路里也要出卡片（持久化队列是面板的真实通道，
       // 不走 streamChat/streamChatSSE，所以这里必须单独接一次）
       if(p.clarify){try{window.pwClarifyAsk?.(p.clarify);}catch(e){}}
@@ -901,19 +901,25 @@
       const txt=(lbl?zh+' '+lbl.slice(0,44):zh)+(nth>1?' (×'+nth+')':'');
       say('tool',txt,t.emoji||BubbleStatus.icon('tool'));paint();},
     onUsage:u=>{view.usage=u;paint();},
-    onInfo:i=>{const s=String(i||'');
+    onInfo:(i,pkt)=>{const s=String(i||'');
       /* 2026-12-01：monitor 超时切下一路时发的 info（「主模型超时，切换备选: X...」）
          以前只写 view.info —— 备选模型一开始吐字，onDelta 就把它清成空，
-         主人永远看不到「到底换成了哪个模型」。现在折成 chip 贴在这条回复上。 */
-      const m=s.match(/(?:切换备选|已切到|切换)[:：]?\s*([A-Za-z0-9._\-提升路由\s]{2,40}?)(?:\.\.\.|…|$)/);
-      if(!/失败/.test(s)&&/切换备选|已切到|切到/.test(s)&&m){
-        const name=m[1].trim().replace(/[.。]+$/,'');
+         主人永远看不到「到底换成了哪个模型」。现在折成 chip 贴在这条回复上。
+         名字优先取 pkt.fallback_to：provider 名里带 "·"、"/"，靠正则从这句话里
+         抠名字永远抠不出来，胶囊就永不出现（这就是「回退了却看不到切换」的根）。 */
+      const direct=pkt&&pkt.fallback_to?String(pkt.fallback_to):'';
+      let name=direct;let hit=!!direct;
+      if(!hit){
+        const m=s.match(/(?:切换备选|已切到|切换)[:：]?\s*(\S.{0,40}?)(?:\.\.\.|…|$)/);
+        if(m&&!/失败/.test(s)&&/切换备选|已切到|切到/.test(s)){name=m[1].trim().replace(/[.。]+$/,'');hit=!!name;}
+      }
+      if(hit){
         view.sysFlags=view.sysFlags||[];
         let f=null;for(let k=0;k<view.sysFlags.length;k++)if(view.sysFlags[k].label==='已切到 '+name)f=view.sysFlags[k];
         if(f)f.count=(f.count||0)+1;
         else view.sysFlags.push({key:'degraded',tone:'info',icon:'🔀',label:'已切到 '+name,count:0,hint:s});
         view.info='';paint();return;}
-      view.info=i;
+      view.info=s;
       /* 真提示（连接中断/正在恢复）转成状态栏 alert 档，不再既占状态栏又占底部一行 */
       if(/重连|连接中断|恢复进度/.test(s))view.live={mode:'alert',text:s,icon:'🔄'};
       paint();},

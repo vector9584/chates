@@ -2900,7 +2900,14 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
       const isFallback = i > 0;
       /* 超时切到下一路这句必须留得住：以前它只是流头一句 info，备选一开始吐字就
          被前端清空，主人永远看不到换成了谁。前端把它折成 chip，这里只管发一次。 */
-      if (isFallback) sendJSON({ info: `主模型超时，切换备选: ${provider.name}...` });
+      if (isFallback) sendJSON({
+        info: `主模型超时，切换备选: ${provider.name}...`,
+        /* 2026-12-01：另带一个结构化字段。名字里带 "·"、"/"（如
+           ZeroAPI · DeepSeek官转 0.4x/deepseek-flash），前端靠正则从这句话里
+           抠名字永远抠不出来（字符集不含这些符号），胶囊就永不出现。
+           前端优先认 fallback_to，info 只作兜底文案。 */
+        fallback_to: provider.name,
+      });
 
       let timeoutTimer;
       timedOutByTimer = false;

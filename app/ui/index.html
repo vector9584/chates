@@ -222,6 +222,13 @@
           </div>
 
 
+        </main>
+
+        <!-- 工作区面板与 main 平级（2026-12-01 从 page-chat 内移出） -->
+          <!-- 2026-12-01：拖拽竖线。主人要 page-chat 与 workspacePanel 平级并排，
+               中间这条竖线可拖动调宽。桌面端它参与 flex 布局（宽 5px，hover 变蓝），
+               移动端整屏堆叠时整条隐藏（见 base.css @media）。 -->
+          <div class="ws-resizer" id="wsResizer" role="separator" aria-orientation="vertical" aria-label="拖动调整右侧面板宽度" tabindex="0"></div>
           <!-- 右侧工作区面板 -->
           <aside class="workspace-panel" id="workspacePanel">
             <div class="ws-tabs">
@@ -254,7 +261,6 @@
               </div>
             </div>
           </aside>
-        </main>
 
         <!-- 群聊页（多 Agent 协作房间，Socket.IO 风格实时群聊；全部走 Hermes 会话） -->
         <section class="page" id="page-rooms">

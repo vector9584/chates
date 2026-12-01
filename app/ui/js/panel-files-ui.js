@@ -105,7 +105,13 @@
    listRegion 装「工具条+状态+表头+列表+分页」，editorPane 单独在下面，
    面板本身不再滚动（见 panel-durable.css #ws-files 那段注释）。 */
 var listRegion=node('div',null,'pf-list-region');
-listRegion.append(toolbar,status,head,list,manage,pages);
+/* 2026-12-01：分页（pages）从 listRegion 里摘出来。
+   原来它和列表同在一个 overflow:auto 的滚动容器里 —— 列表滚到哪，分页跟着跑，
+   主人看到的就是「下一页按钮跑到列表中间还跟着飘」。分页属于导航，不属于内容，
+   挪到 listRegion 外面的 pf-pager 条上，贴着列表区底部不动。 */
+var pagerBar=node('div',null,'pf-pager');
+pagerBar.append(pages);
+listRegion.append(toolbar,status,head,list,manage);
 /* ── 内嵌浏览器预览器（2026-12-01）──
    主人要：HTML 边改边看，PC 端像网页一样铺到右边，移动端留在下方；
    无论点多少个文件夹都只保留一个预览实例；地址栏可编辑。
@@ -126,7 +132,7 @@ pfActions.append(
 );
 pfBar.append(pfAddr,pfActions);
 pfBrowser.append(pfBar,pfFrame,pfCode);
-pane.append(listRegion,editorPane,pfBrowser);
+pane.append(listRegion,pagerBar,editorPane,pfBrowser);
  manage.append(newFile,newDir,archiveView);paintSort();
  var title=node('h3'),editor=node('textarea'),editorFeedback=node('p','','pf-status'),actions=node('div',null,'pf-actions'),preview=node('div',null,'pf-preview');editor.spellcheck=false;editor.setAttribute('aria-label','文件内容');editorFeedback.setAttribute('role','status');
  /* markdown 渲染区：和档案页 .arc-md 完全同一套 DOM 与样式（archive.css 已全局加载），

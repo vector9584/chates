@@ -27,7 +27,99 @@ function toggleWorkspace(){
     if(panel.querySelector('#ws-files.active')) fmRefresh();
     else if(panel.querySelector('#ws-outline.active')) loadOutline();
   }
+  /* 2026-12-01：面板开合会改变聊天区可用宽度，拖拽条跟着显隐。 */
+  if(typeof wsSyncResizer==='function') wsSyncResizer();
 }
+
+/* ── 拖拽分栏（2026-12-01）──
+   主人要：page-chat 与 workspacePanel 平级，顶上一条 global-topbar，
+   中间一根竖线可拖，把消息框和预览框分开调宽；移动端整屏堆叠不并排。
+   实现：宽度写在 #page-chat 父容器的 --ws-w 变量上（CSS 里面板 width 读它），
+   拖动时只改变量，不改内联 width，这样移动端 @media 的 100% 覆盖仍然有效。
+   宽度夹在 [280, 容器宽 - 360] 之间：右边留够聊天区，左边不让面板瘦成一条。 */
+var WS_W_KEY='hermes_ws_panel_width';
+function wsClampWidth(px){
+  var host=document.getElementById('page-chat');
+  var box=host&&host.parentElement?host.parentElement.getBoundingClientRect().width:window.innerWidth;
+  var max=Math.max(280,Math.round(box-360));
+  return Math.min(max,Math.max(280,Math.round(px)));
+}
+function wsApplyWidth(px){
+  var host=document.getElementById('page-chat');
+  if(host&&host.parentElement) host.parentElement.style.setProperty('--ws-w',wsClampWidth(px)+'px');
+}
+function wsSyncResizer(){
+  var rz=document.getElementById('wsResizer'),panel=document.getElementById('workspacePanel');
+  if(!rz||!panel) return;
+  /* 面板关着 / 窄屏（竖线被 CSS 隐藏）时不占位 */
+  rz.hidden=!panel.classList.contains('open');
+}
+function wsInitResizer(){
+  var rz=document.getElementById('wsResizer');
+  if(!rz||rz.__bound) return;
+  rz.__bound=true;
+  var saved=0;
+  try{ saved=parseInt(localStorage.getItem(WS_W_KEY)||'0',10)||0; }catch(e){}
+  if(saved) wsApplyWidth(saved);
+  var dragging=false,startX=0,startW=0;
+  function widthNow(){
+    var panel=document.getElementById('workspacePanel');
+    return panel?panel.getBoundingClientRect().width:340;
+  }
+  function onMove(ev){
+    if(!dragging) return;
+    var x=ev.touches?ev.touches[0].clientX:ev.clientX;
+    /* 面板在右，往左拖 = 变宽 */
+    wsApplyWidth(startW+(startX-x));
+    if(ev.cancelable) ev.preventDefault();
+  }
+  function onUp(){
+    if(!dragging) return;
+    dragging=false;rz.classList.remove('dragging');
+    document.body.style.cursor='';
+    var panel=document.getElementById('workspacePanel');
+    if(panel){try{localStorage.setItem(WS_W_KEY,String(Math.round(panel.getBoundingClientRect().width)));}catch(e){}}
+    window.removeEventListener('mousemove',onMove);
+    window.removeEventListener('mouseup',onUp);
+    window.removeEventListener('touchmove',onMove);
+    window.removeEventListener('touchend',onUp);
+  }
+  function onDown(ev){
+    if(ev.button!=null&&ev.button!==0) return;
+    dragging=true;rz.classList.add('dragging');
+    startX=ev.touches?ev.touches[0].clientX:ev.clientX;
+    startW=widthNow();
+    document.body.style.cursor='col-resize';
+    window.addEventListener('mousemove',onMove);
+    window.addEventListener('mouseup',onUp);
+    window.addEventListener('touchmove',onMove,{passive:false});
+    window.addEventListener('touchend',onUp);
+    if(ev.cancelable) ev.preventDefault();
+  }
+  rz.addEventListener('mousedown',onDown);
+  rz.addEventListener('touchstart',onDown,{passive:false});
+  /* 键盘可达：左右方向键各挪 24px，Home 复位 */
+  rz.addEventListener('keydown',function(ev){
+    var w=widthNow();
+    if(ev.key==='ArrowLeft'){ wsApplyWidth(w+24); ev.preventDefault(); }
+    else if(ev.key==='ArrowRight'){ wsApplyWidth(w-24); ev.preventDefault(); }
+    else if(ev.key==='Home'){ wsApplyWidth(340); ev.preventDefault(); }
+  });
+  window.addEventListener('resize',function(){
+    var panel=document.getElementById('workspacePanel');
+    /* 2026-12-01：窄屏 → 桌面切换时按用户保存值复位。
+       375 宽时 --ws-w 会被夹到 280，回桌面若不复位，用户拖好的 340/500 就丢了
+       （实测 340 被吃掉成 280）。这里一律读 localStorage 里的最后一次拖拽值。 */
+    if(window.innerWidth<=820) return;
+    var want=0;
+    try{ want=parseInt(localStorage.getItem(WS_W_KEY)||'0',10)||0; }catch(e){}
+    if(panel&&panel.classList.contains('open')) wsApplyWidth(want||panel.getBoundingClientRect().width);
+    else if(want) wsApplyWidth(want);
+  });
+  wsSyncResizer();
+}
+if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',wsInitResizer);
+else wsInitResizer();
 function wsSwitchTab(btn, key){
   document.querySelectorAll('.ws-tab').forEach(function(t){ t.classList.remove('active'); });
   btn.classList.add('active');
