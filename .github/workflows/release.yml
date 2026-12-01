@@ -159,6 +159,37 @@ jobs:
           [ -d app/hermes-src ] || { echo "::error::内核解压后找不到 app/hermes-src"; ls -R app | head -30; exit 1; }
           echo "内核文件数: $(find app/hermes-src -type f | wc -l)"
 
+      # 内核新鲜度闸（2026-12-01 加，起因见 release-tools/preflight_release.py 头注释）
+      # 1.20.10 发出去后 Windows 工具卡只显示 summary 文本，根因是 tag=kernel 上的
+      # tgz 停在 11-23 的旧基线 —— CI 照单全收，前端再对也拿不到 args。
+      # 这里比对刚下载的 tgz 是否含当前必须有的补丁特征串，缺一条就拒绝打包。
+      - name: 内核新鲜度闸
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import sys
+          checks = [
+              ("app/hermes-src/gateway/platforms/api_server.py", "运行中也把 args 带上",
+               "工具卡富渲染的 args 下发；缺失说明 kernel tgz 是旧基线"),
+              ("app/hermes-src/agent/conversation_loop.py", "disguised_error",
+               "中转伪装错误识别；缺失说明 kernel tgz 是旧基线"),
+          ]
+          bad = False
+          for path, needle, why in checks:
+              try:
+                  hit = needle in open(path, encoding="utf-8", errors="replace").read()
+              except OSError as e:
+                  print(f"::error::{path} 读不到: {e}")
+                  bad = True
+                  continue
+              if hit:
+                  print(f"  [OK]   {path} 含「{needle}」")
+              else:
+                  print(f"::error::{path} 不含「{needle}」—— {why}")
+                  bad = True
+          sys.exit(1 if bad else 0)
+          PY
+
       - name: 构建 fpk
         env:
           # 公开仓不能带私有域名：源码里是 __CHATES_REPORT_URL__ 占位符，
