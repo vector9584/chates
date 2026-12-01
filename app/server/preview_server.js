@@ -1,0 +1,107 @@
+// preview_server.js — 单实例本地预览服务（2026-12-01）
+//
+// 需求（主人原话）：文件预览时如果是 HTML，能不能在这个面板右边开一个 127.0.0.1 这种的
+// 预览服务，方便边改边看；工作区「文件」里给文件夹加一个「启动服务」按钮；无论点多少个，
+// 只有一个实例用于预览；上面有可编辑地址栏、内嵌浏览器；右边能切代码状态和预览状态。
+//
+// 为什么不能沿用 /api/preview：monitor.js 对 /api/preview 返回的 HTML 强制加了
+// CSP `sandbox; default-src 'none'`，页面里的 JS 和资源全被掐掉，只能看源码不能当网页跑。
+// 所以这里单开一条 /pf/<token>/ 直出静态文件，不加沙箱头，让页面真的能跑起来。
+//
+// 单实例语义：再次「启动服务」只换目录、不换 token。已打开的 iframe 地址不变，
+// 刷新就看到新目录的内容，不会在浏览器里堆出第二个预览实例。
+import { existsSync, statSync, readFileSync } from "node:fs";
+import { join, extname, normalize, resolve as pathResolve, sep } from "node:path";
+import { randomBytes } from "node:crypto";
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".avif": "image/avif",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".wasm": "application/wasm",
+};
+
+let current = null; // { token, dir, startedAt }
+
+export function previewState() {
+  return current ? { token: current.token, dir: current.dir, startedAt: current.startedAt } : null;
+}
+
+export function startPreview(dir) {
+  if (!dir || typeof dir !== "string") throw new Error("缺少目录");
+  const abs = pathResolve(dir);
+  if (!existsSync(abs) || !statSync(abs).isDirectory()) throw new Error(`目录不存在: ${dir}`);
+  if (!current) current = { token: randomBytes(16).toString("hex"), dir: abs, startedAt: Date.now() };
+  else {
+    current.dir = abs;
+    current.startedAt = Date.now();
+  }
+  return { token: current.token, dir: current.dir, url: `/pf/${current.token}/`, startedAt: current.startedAt };
+}
+
+export function stopPreview() {
+  const token = current ? current.token : null;
+  current = null;
+  return token;
+}
+
+// 返回 Response 表示已处理；返回 null 表示不是预览路由，交回上游。
+export async function servePreview(pathname) {
+  if (!current) return null;
+  const prefix = `/pf/${current.token}/`;
+  if (!pathname.startsWith(prefix)) return null;
+  let rel = pathname.slice(prefix.length);
+  try {
+    rel = decodeURIComponent(rel);
+  } catch {
+    return new Response("bad path", { status: 400 });
+  }
+  if (!rel || rel.endsWith("/")) rel += "index.html";
+  const base = pathResolve(current.dir);
+  const full = pathResolve(join(base, normalize("/" + rel)));
+  if (!(full === base || full.startsWith(base + sep))) {
+    return new Response("forbidden", { status: 403, headers: { "content-type": "text/plain; charset=utf-8" } });
+  }
+  let file = full;
+  try {
+    if (existsSync(file) && statSync(file).isDirectory()) file = join(file, "index.html");
+    if (!existsSync(file)) {
+      return new Response(`not found: ${rel}`, { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
+    }
+    const body = readFileSync(file);
+    return new Response(body, {
+      status: 200,
+      headers: {
+        "content-type": MIME[extname(file).toLowerCase()] || "application/octet-stream",
+        // 边改边看：不留缓存，否则保存后刷新还是旧页面
+        "cache-control": "no-store, must-revalidate",
+        "x-preview-root": base,
+      },
+    });
+  } catch (e) {
+    return new Response(`read error: ${e?.message || e}`, { status: 500, headers: { "content-type": "text/plain; charset=utf-8" } });
+  }
+}

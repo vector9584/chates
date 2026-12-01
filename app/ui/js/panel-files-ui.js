@@ -106,7 +106,27 @@
    面板本身不再滚动（见 panel-durable.css #ws-files 那段注释）。 */
 var listRegion=node('div',null,'pf-list-region');
 listRegion.append(toolbar,status,head,list,manage,pages);
-pane.append(listRegion,editorPane);
+/* ── 内嵌浏览器预览器（2026-12-01）──
+   主人要：HTML 边改边看，PC 端像网页一样铺到右边，移动端留在下方；
+   无论点多少个文件夹都只保留一个预览实例；地址栏可编辑。
+   实现：fixed 覆盖层，左边界贴 pane 右边界，内部 iframe 指向 /pf/<token>/。
+   token 由后端单实例持有，切换目录不换 token，已开的预览不会变成第二个实例。 */
+var pfBrowser=node('section',null,'pf-browser');pfBrowser.hidden=true;
+var pfAddr=node('input',null,'pf-addr'),pfFrame=node('iframe',null,'pf-frame'),pfCode=node('pre',null,'pf-code');
+pfAddr.type='text';pfAddr.spellcheck=false;pfAddr.placeholder='http://127.0.0.1:8660/pf/… 地址可编辑';
+pfFrame.title='页面预览';pfCode.hidden=true;
+var pfBar=node('div',null,'pf-bar'),pfActions=node('div',null,'pf-bar-actions');
+var pfCodeBtn=button('源码',function(){togglePreviewCode();});
+pfActions.append(
+ button('前往',function(){openBrowser(pfAddr.value.trim()||state.previewUrl||'');}),
+ button('刷新',function(){if(pfFrame.src)pfFrame.src=pfFrame.src;}),
+ pfCodeBtn,
+ button('新窗口',function(){if(pfAddr.value)window.open(pfAddr.value,'_blank','noopener');}),
+ button('关闭',function(){closeBrowser();})
+);
+pfBar.append(pfAddr,pfActions);
+pfBrowser.append(pfBar,pfFrame,pfCode);
+pane.append(listRegion,editorPane,pfBrowser);
  manage.append(newFile,newDir,archiveView);paintSort();
  var title=node('h3'),editor=node('textarea'),editorFeedback=node('p','','pf-status'),actions=node('div',null,'pf-actions'),preview=node('div',null,'pf-preview');editor.spellcheck=false;editor.setAttribute('aria-label','文件内容');editorFeedback.setAttribute('role','status');
  /* markdown 渲染区：和档案页 .arc-md 完全同一套 DOM 与样式（archive.css 已全局加载），
@@ -305,6 +325,9 @@ function clearListing(){state.listing=null;headCount.textContent='';list.replace
    /* 会话目录里的图：先定位（画板节点 / 对话气泡），定位不到才开预览 */
    var ext=item.name.split('.').pop().toLowerCase(),inSession=/\/sessions\//.test(state.listing?.absolute_path||'');
    if(inSession&&['png','jpg','jpeg','gif','webp','bmp'].includes(ext)&&locateImage(item.name,function(){openFile(item.path);}))return;
+   /* 2026-12-01 主人要「点一下就右边展开浏览器」：HTML 直接进预览服务，
+      不用先找悬停才出现的小图标。其它类型仍进编辑器。 */
+   if(ext==='html'||ext==='htm'){previewFile(item);return;}
    openFile(item.path);
   };
   var meta=node('div',null,'pf-meta'),bits=[];
@@ -316,7 +339,7 @@ function clearListing(){state.listing=null;headCount.textContent='';list.replace
   var acts=node('div',null,'pf-acts');
   function act(label,glyph,run){var b=iconButton(label,glyph,function(event){event.stopPropagation();run();});b.classList.add('pf-act');acts.append(b);return b;}
   if(item.type==='file'){
-   act('预览','<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',()=>openFile(item.path));
+   act('预览','<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',()=>{(ext==='html'||ext==='htm')?previewFile(item):openFile(item.path);});
    act('下载','<path d="M12 4v11"/><path d="m7.5 11 4.5 4.5L16.5 11"/><path d="M5 20h14"/>',()=>download(absolute(item.path)));
    act('附加到对话','<path d="M20.5 11.5 12 20a5 5 0 0 1-7-7l8.5-8.5a3.5 3.5 0 0 1 5 5L10 18a2 2 0 0 1-3-3l7.5-7.5"/>',()=>attach(absolute(item.path)));
    /* 2026-11-23：删掉 @images 那份平行列表后，会话图片的「删除（进回收站）」
@@ -328,6 +351,7 @@ function clearListing(){state.listing=null;headCount.textContent='';list.replace
     if(inSessionDir()&&kindDir&&activeSession())act('删除（进回收站）','<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/>',()=>deleteImageByName(item,kindDir,activeSession()));
    }
   }
+  if(item.type==='dir')act('启动预览服务','<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M3 20h18"/><path d="m9 10 2.5 2.5L15 9"/>',function(){startPreviewServer(absolute(item.path));});
   if(editable)act('归档','<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/>',()=>archive(item));
   row.append(acts);
   return row;
@@ -392,6 +416,63 @@ function clearListing(){state.listing=null;headCount.textContent='';list.replace
  function closeEditor(){clearTimeout(draftTimer);if(state.document?.revision&&state.document.editable)localDraft(state.document,editor.value);state.document=null;state.mdPreview=false;mdView.hidden=true;mdToggle.hidden=true;if(mdToggle)mdToggle.textContent='编辑源码';editorPane.hidden=true;
   /* 摘掉 has-preview，列表区放开回整块（openFile 里加的类） */
   pane.classList.remove('has-preview');}
+/* ══ 预览服务（2026-12-01）══════════════════════════════════════
+   后端 server/preview_server.js：单实例，token 固定，换目录不换地址。
+   /pf/<token>/<subpath> 直出静态文件（不带沙箱 CSP），所以页面里的 JS 真能跑。 */
+async function startPreviewServer(dir,quiet){
+ try{
+  if(!quiet)feedback('正在启动预览服务…');
+  var res=await fetch(apiUrl('/api/preview-server'),{method:'POST',headers:{'X-Monitor-Token':monitorToken||'','Content-Type':'application/json'},body:JSON.stringify({dir:dir})});
+  var r=await res.json();
+  if(!r.ok)throw Error(r.error||'启动失败');
+  state.previewDir=r.dir||'';
+  state.previewUrl=location.origin+r.url;
+  if(!quiet){feedback('预览服务已启动 · '+(String(r.dir||'').split('/').pop()||''));openBrowser(state.previewUrl);}
+  return r.url;
+ }catch(e){feedback(e.message);throw e;}
+}
+/* 点 HTML 文件：启服务 → 直接把地址指到那个文件 */
+async function previewFile(item){
+ try{
+  var dir=(state.listing&&state.listing.absolute_path)||('' );
+  if(!dir)throw Error('拿不到当前目录');
+  var path=await startPreviewServer(dir,true);
+  openBrowser(location.origin+path+encodeURI(item.name));
+  feedback('右侧预览 · '+item.name);
+ }catch(_){}
+}
+function openBrowser(url){
+ if(!url)return;
+ state.previewUrl=url;pfAddr.value=url;
+ try{if(pfFrame.src!==url)pfFrame.src=url;}catch(_){pfFrame.src=url;}
+ pfFrame.hidden=false;pfCode.hidden=true;if(pfCodeBtn)pfCodeBtn.textContent='源码';
+ pfBrowser.hidden=false;pane.classList.add('pf-split');positionBrowser();setTimeout(positionBrowser,60);
+}
+/* PC：左右分栏。原实现贴 pane 右边界，但工作区面板本身是撑满全宽的浮层，
+   pane.right 正好等于视口宽度 → 预览被推到屏外只剩 1px（2026-12-01 实测
+   left=1616 / 视口 1616 / rect 宽 1）。改成：右侧至少留 38% 起，列表让位。 */
+function positionBrowser(){
+ if(!pfBrowser||pfBrowser.hidden)return;
+ if(window.innerWidth<=768){pfBrowser.style.left='0';return;}
+ var sw=window.innerWidth,left=Math.round(pane.getBoundingClientRect().right);
+ if(sw-left<360)left=Math.round(sw*0.38);
+ pfBrowser.style.left=left+'px';
+}
+window.addEventListener('resize',function(){positionBrowser();});
+function closeBrowser(){pfBrowser.hidden=true;pfFrame.src='about:blank';pane.classList.remove('pf-split');}
+async function togglePreviewCode(){
+ if(pfCode.hidden){
+  /* 源码视图直接读同一份文件（预览服务本身就是文件直出），不额外开后端接口 */
+  try{
+   pfCode.textContent='读取中…';
+   var res=await fetch(pfAddr.value,{cache:'no-store'});
+   pfCode.textContent=await res.text();
+   pfFrame.hidden=true;pfCode.hidden=false;if(pfCodeBtn)pfCodeBtn.textContent='预览';
+  }catch(e){pfCode.textContent='读取失败: '+e.message;}
+ }else{
+  pfCode.hidden=true;pfFrame.hidden=false;if(pfCodeBtn)pfCodeBtn.textContent='源码';
+ }
+}
  async function saveFile(){if(saveBusy||!state.document?.revision)return;saveBusy=true;save.disabled=true;clearTimeout(draftTimer);var doc=state.document,text=editor.value;localDraft(doc,text);var payload={root:doc.root,path:doc.path,root_revision:doc.root_revision,exists:true,revision:doc.revision,content:text};try{var pending=JSON.parse(localStorage.getItem(key(doc)+':pending')||'null');if(pending&&JSON.stringify(pending.payload)===JSON.stringify(payload))payload.request_id=pending.id;}catch(_){}if(!payload.request_id){var requestId=crypto.randomUUID();try{localStorage.setItem(key(doc)+':pending',JSON.stringify({id:requestId,payload:payload}));}catch(_){}payload.request_id=requestId;}editorFeedback.textContent='正在保存并备份旧版本…';try{var out=await api('write',payload,true);try{localStorage.removeItem(key(doc)+':pending');}catch(_){}if(state.document===doc){state.document={...out,absolute:doc.absolute};localDraft(state.document,text);editorFeedback.textContent='已保存，旧版本可在修改记录中恢复';await syncDraft();}await load();if(state.document?.path===doc.path)editorFeedback.textContent=editor.value===out.content?'已保存，旧版本可在修改记录中恢复':'文件已保存，后续输入仍是草稿';}catch(e){editorFeedback.textContent=e.message;}finally{saveBusy=false;save.disabled=false;}}
  async function mergeLatest(){var doc=state.document;if(!doc)return;try{var latest=await api('read',{root:doc.root,path:doc.path}),draft=await api('draft',{root:doc.root,path:doc.path});var dialog=modal('合并文件与草稿');dialog.body.append(node('p','先对照最新文件和其他设备草稿，在下方编辑合并结果。继续后仍需点击保存。'));
   var original=node('textarea'),other=node('textarea'),result=node('textarea');original.readOnly=other.readOnly=true;original.value=latest.content;other.value=draft.draft.text;result.value=editor.value;original.setAttribute('aria-label','磁盘最新文件');other.setAttribute('aria-label','已同步草稿');result.setAttribute('aria-label','合并结果');dialog.body.append(node('h3','磁盘最新文件'),original,node('h3','已同步草稿'),other,node('h3','合并结果'),result,button('使用合并结果',function(){state.document={...latest,absolute:doc.absolute};state.draftRevision=draft.draft.revision;editor.value=result.value;localDraft(state.document,editor.value);syncDraft();dialog.close();}));}catch(e){editorFeedback.textContent=e.message;}}

@@ -873,8 +873,11 @@
     /* 统一气泡提示：单例层由 js/panel-tooltip.js 管理（2026-11-12 重做）
        旧方案是 [data-tip]::after{white-space:nowrap} 伪元素，三个问题：
        ① 长文案不折行，靠边按钮把气泡顶出视口；② 触屏上 :hover 粘住，气泡压在输入框上不走；
-       ③ 与原生 title 各弹一次。现在只留这一套固定层，位置由 JS 夹进视口。 */
-    #tipLayer{position:fixed;left:0;top:0;z-index:2000;max-width:min(78vw,280px);padding:6px 10px;border-radius:8px;background:var(--text);color:var(--bg1);font-size:11.5px;font-weight:500;line-height:1.4;white-space:normal;overflow-wrap:anywhere;text-align:center;box-shadow:0 6px 18px rgba(0,0,0,.22);pointer-events:none;opacity:0;transform:translateY(2px);transition:opacity .12s ease,transform .12s ease}
+       ③ 与原生 title 各弹一次。现在只留这一套固定层，位置由 JS 夹进视口。
+       z-index 别再往下降：模型页弹层 .models-page .overlay 是 9000（panel-model-ref.css:511），
+       .modal-backdrop 6000，旧值 2000 让弹层里每个「?」的提示都被卡片压住（2026-12-01 主人报）。
+       99990 高于全部弹层、低于 .hz-toast-stack(99999) 与右键菜单。 */
+    #tipLayer{position:fixed;left:0;top:0;z-index:99990;max-width:min(78vw,280px);padding:6px 10px;border-radius:8px;background:var(--text);color:var(--bg1);font-size:11.5px;font-weight:500;line-height:1.4;white-space:normal;overflow-wrap:anywhere;text-align:center;box-shadow:0 6px 18px rgba(0,0,0,.22);pointer-events:none;opacity:0;transform:translateY(2px);transition:opacity .12s ease,transform .12s ease}
     #tipLayer.show{opacity:1;transform:translateY(0)}
     /* 2026-11-21 删掉 @media (hover:none){#tipLayer{display:none!important}}：
        那是旧版「触屏上 :hover 粘住气泡」时代的临时封杀。现在 panel-tooltip.js 已改成
@@ -2052,13 +2055,12 @@ details.tool-call>.tool-body{width:0;min-width:100%}
 details.tool-calls[open]>.tool-list,
 details.tool-call[open]>.tool-body{animation:tcReveal .16s ease-out both}
 @keyframes tcReveal{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
-@supports selector(::details-content){
-  details.tool-calls::details-content,
-  details.tool-call::details-content{block-size:0;overflow:clip;
-    transition:block-size .18s ease,content-visibility .18s allow-discrete}
-  details.tool-calls[open]::details-content,
-  details.tool-call[open]::details-content{block-size:auto}
-}
+/* 2026-12-02：这块整块删掉，因为它让工具卡「点了展不开」。
+   原写法在 ::details-content 上挂 block-size:0 + transition(content-visibility .18s allow-discrete)，
+   Chrome 152 实测：open 之后伪元素卡在 content-visibility:hidden / block-size:0，
+   卡片高度一直停在 26px（标题行），点多少次都不动 —— 真浏览器的量测见下方注释里的复现。
+   高度过渡在伪元素上也不吃 #chatBody 的 interpolate-size（实测 +60ms 就到终值，等于没动画），
+   所以这条「真高度动画」本身没兑现，只是把展开弄坏了。展开效果交回上面 2052 的 tcReveal 淡入。 */
 .tool-body>.tool-cmd:last-child,.tool-body>.tool-out:last-child{border-bottom:none}
 
 /* 启动蒙版在位时不显影聊天区（2026-11-13 用户第 41 条）：

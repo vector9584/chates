@@ -6,8 +6,8 @@ import {createRestartWorker,launchRestartWorker} from './panel-restart-worker.js
 import {StateFile,stateError} from './panel-state.js';
 
 export class PanelRuntime{
- constructor({root,source,started=Date.now(),available=()=>true,busy=()=>false,activity=()=>0,quietSeconds=90,observation=()=>null,prepare=async()=>{},drain=null,receipt=null,worker=createRestartWorker(),recovery=()=>({ok:true,pending:null}),start=spawn,now=Date.now}){
-  Object.assign(this,{root,source,started,available,busy,activity,quietSeconds,observation,prepare,drain,receipt,worker,recovery,start,now});this.timer=null;this.cleanupRetryAt=0;this.pendingFailure=null;this.pumping=false;
+ constructor({root,source,started=Date.now(),available=()=>true,busy=()=>false,activity=()=>0,quietSeconds=90,observation=()=>null,prepare=async()=>{},drain=null,receipt=null,worker=createRestartWorker(),recovery=()=>({ok:true,pending:null}),start=spawn,now=Date.now,desktopRestart=null,restartScript=''}){
+  Object.assign(this,{root,source,started,available,busy,activity,quietSeconds,observation,prepare,drain,receipt,worker,recovery,start,now,desktopRestart,restartScript});this.timer=null;this.cleanupRetryAt=0;this.pendingFailure=null;this.pumping=false;
   this.file=new StateFile(join(root,'runtime-apply.json'),()=>({version:1,changes:[],restart:null,queue:null}),{validate:d=>d?.version===1&&Array.isArray(d.changes)});
   // 单飞排队：全局只有一个待执行重启，多个会话重复请求只保留一条。
   // 定时复查忙闲，空闲才走正式脚本；定时器不阻止进程退出。
@@ -78,7 +78,7 @@ export class PanelRuntime{
    if(live.length!==(data.changes||[]).length){data.changes=live;dirty=true;}}
   if(restart?.drain_cleanup?.status==='pending'&&this.now()>=this.cleanupRetryAt){this.releaseDrain(restart);dirty=true;}
   const awaitingReceipt=restart?.status==='requested'||(restart?.status==='failed'&&restart.failure_reason==='timeout');
-  if(awaitingReceipt&&(this.receipt?this.receipt.verify(restart.before,restart.id,restart.worker&&{pid:restart.worker.pid,start:restart.worker.start}):this.started>restart.requested_at)){restart.status='restarted';restart.observed_at=this.started;dirty=true;}
+  if(awaitingReceipt&&(restart?.desktop?this.started>restart.requested_at:this.receipt?this.receipt.verify(restart.before,restart.id,restart.worker&&{pid:restart.worker.pid,start:restart.worker.start}):this.started>restart.requested_at)){restart.status='restarted';restart.observed_at=this.started;dirty=true;}
   if(restart?.status==='restarted'&&healthy&&config_recovery.ok&&!config_recovery.pending&&restart.drain_cleanup?.status!=='pending'){
    restart.status='ready';restart.ready_at=this.now();delete restart.error;delete restart.failure_reason;data.changes=data.changes.filter(change=>change.at>restart.requested_at);dirty=true;
   }
@@ -114,7 +114,28 @@ export class PanelRuntime{
    return {ok:true,queued:true,restart_requested:false,id:entry.id,already_queued:!created,waiting_reason:workUnknown?'暂时无法核实外部渠道与定时任务是否空闲':'仍有会话或任务在执行'};
   }
   if(interrupt)this.clearQueue();
-  const script=join(this.source,'dev/hermes-dev.sh');if(!fs.existsSync(script))throw stateError('正式重启脚本不存在，尚未发起重启',503);
+  /* 桌面版（Electron）：没有 fnOS、没有 cmd/main、没有 dev/*.sh，脚本分支必然 503。
+     执行者换成 Electron 主进程——monitor 只写一个请求文件，主进程负责
+     taskkill 整棵树 → 等端口释放 → 重新 spawn。跨平台握手用文件，不用信号。 */
+  if(this.desktopRestart){
+   /* 不取 receipt.capture()：那份回执靠 /proc 读进程身份，Windows 上没有 /proc，
+     调用只会抛 503「当前Monitor身份未获确认」。桌面版改用 monitor 启动时间判定——
+     Electron 重启后端后 START_TIME 必然晚于 requested_at。 */
+   const requested_at=this.now(),id=randomUUID();
+   this.file.update(data=>{data.restart={id,status:'requested',requested_at,interrupt:!!interrupt,desktop:true,before:null};});
+   try{this.desktopRestart({id,interrupt,requested_at});}
+   catch(error){this.failed(id,'桌面版重启请求写入失败');throw stateError('桌面版重启请求写入失败，尚未重启',503);}
+   return {ok:true,restart_requested:true,id,desktop:true};
+  }
+  /* 2026-12-01 修：原来固定指 dev/hermes-dev.sh —— 那份脚本是 hermes-agent 的
+     （APP_DIR 硬编码 /vol1/@appcenter/hermes-agent），点 chates 的重启实际重启的是
+     另一个应用，chates 从来没被重启过。这就是「每次都得手动停-启-再启」的根因。
+     现在优先用 chates 自己的生命周期脚本：cmd/main stop → 等端口释放 → start。 */
+  /* 脚本查找顺序（2026-12-01）：显式配置的持久脚本 → 开发树 dev/ → 老 hermes 脚本。
+     生产环境的 this.source 是 Gitea 裸库目录（GITEA_REPO_DIR），里面永远没有 dev/，
+     所以必须让 monitor 用 restartScript 直接指过来，否则只会 503「脚本不存在」。 */
+  const ownScript=this.restartScript&&fs.existsSync(this.restartScript)?this.restartScript:join(this.source,'dev/chates-restart.sh');
+  const script=fs.existsSync(ownScript)?ownScript:join(this.source,'dev/hermes-dev.sh');if(!fs.existsSync(script))throw stateError('正式重启脚本不存在，尚未发起重启',503);
   const before=this.receipt?this.receipt.capture():null;const requested_at=this.now(),id=randomUUID();this.file.update(data=>{data.restart={id,status:'requested',requested_at,interrupt:!!interrupt,before};});
   // Respond before fnOS replaces this Monitor. Only the approved script controls
   // process lifecycle. On the next boot, status() observes a new Monitor start.
@@ -123,7 +144,7 @@ export class PanelRuntime{
    try{await this.prepare();const latest=this.status();if(latest.restart?.id!==id||latest.restart.status!=='requested')return;if(!latest.config_recovery.ok||latest.config_recovery.pending){this.failed(id,'执行重启前发现待恢复配置，尚未重启');return;}if(!interrupt&&(latest.busy||latest.observation?.gateway?.work_known===false)){this.requeue(id,'busy_at_dispatch','执行前检测到新的会话或任务，已改为排队等待空闲');return;}}catch{this.failed(id,'执行重启前无法核实运行状态，尚未重启');return;}
    try{if(this.drain)drainResult=await this.drain.begin(id,{interrupt});const latest=this.status();if(latest.restart?.id!==id||latest.restart.status!=='requested'||!latest.config_recovery.ok||latest.config_recovery.pending)throw stateError('排空期间运行状态或配置发生变化，已取消重启',409);if(!interrupt&&latest.busy)throw stateError('排空期间出现新的面板任务，已取消重启',409);}catch(error){if(!interrupt&&error.status){this.requeue(id,'busy_during_drain',error.message);return;}this.failed(id,error.status?error.message:'重启排空未完成，尚未重启');return;}
    try{if(this.receipt){const current=this.receipt.capture();if(current.pid!==before.pid||current.start!==before.start)throw stateError('派发前Monitor身份已改变，尚未执行重启',409);}if(this.drain&&!drainResult?.skipped){this.drain.validate?.(id);this.drain.dispatch?.(id);}fs.mkdirSync(this.root,{recursive:true,mode:0o700});fd=fs.openSync(join(this.root,'restart.log'),'a',0o600);
-    launchRestartWorker({start:this.start,source:this.source,fd,worker:this.worker,requestId:id,python:this.receipt?.python,app:this.receipt?.app,home:this.receipt?.home,varDir:this.receipt?.varDir,node:this.receipt?.node,
+    launchRestartWorker({start:this.start,source:this.source,fd,worker:this.worker,requestId:id,python:this.receipt?.python,app:this.receipt?.app,home:this.receipt?.home,varDir:this.receipt?.varDir,node:this.receipt?.node,script,
      persist:identity=>this.file.update(data=>{if(data.restart?.id!==id||data.restart.status!=='requested')throw Error('restart request changed');data.restart.worker=identity;}),
      onError:()=>this.failed(id,'正式重启脚本启动通道失败，请查看维护记录'),
      onExit:(code,signal)=>{try{this.file.update(data=>{if(data.restart?.id===id)data.restart.worker_finished={at:this.now(),code,signal:signal||null};});}catch{}if(code!==0)this.failed(id,signal?'正式重启脚本被中断，请查看维护记录':'正式重启脚本未成功退出，请查看维护记录');}

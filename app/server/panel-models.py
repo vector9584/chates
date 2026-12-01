@@ -152,6 +152,8 @@ def public_provider(identifier,entry,legacy=None,env=None):
   # 2026-11-16：清单里一个启用的模型都没有 —— 这个服务点进去选不出任何模型。
   # 不能靠「服务默认模型」垫着，那字段已废弃。前端据此在概览和卡片上提醒。
   'needs_models':not any(m['enabled'] for m in models),
+  # 2026-12-01：主模型与回退页那排「超时(秒)」直接落这一栏，monitor 的空闲计时器读它。
+  'request_timeout_seconds':int(item['request_timeout_seconds']) if str(item.get('request_timeout_seconds') or '').strip().isdigit() else None,
   'note':str(item.get('note') or '')}
 
 def group_view(providers):
@@ -194,7 +196,7 @@ def catalog(data,legacy=None,env=None):
  current={'provider':str(primary.get('provider') or ''),'model':str(primary.get('default') or '')}
  chain=[{'key':revision([key,index,item]),'provider':str(item['provider']).strip(),'model':str(item['model']).strip(),'source':key,
   'has_overrides':any(k not in ('provider','model') for k in item)} for key,index,item in effective_chain(data)]
- return {'ok':True,'revision':revision(subset(data)),'providers':providers,'groups':group_view(providers),'primary':current,'fallbacks':chain,
+ return {'ok':True,'revision':revision(subset(data)),'providers':providers,'groups':group_view(providers),'primary':current,'fallbacks':chain,'agent_retries':int(((data.get('agent') or {}) if isinstance(data.get('agent'),dict) else {}).get('api_max_retries') or 0),
   'active_provider':next((p['name'] for p in providers if p['id']==route_id(current['provider'])),current['provider']),
   'fallback_providers':[next((p['name'] for p in providers if p['id']==route_id(item['provider'])),item['provider']) for item in chain],
   # 2026-11-16：官方服务商预设随 read 一起下发，添加/编辑两个弹层的「选择官方服务商」
@@ -1070,6 +1072,40 @@ def execute(body,path,state,var_root=None):
      return {str(m.get('id') or m.get('model') or '') for m in model_rows(_item or {},'providers') if isinstance(m,dict) and enabled(m)}
     _gone=_names(members[pid])-_names(container.get(pid))-{''}
     if _gone:retired[pid]=_gone
+  elif action=='limits':
+   # 2026-12-01（主人要求，说了不止一次）：超时和重试次数必须能在面板上设，
+   # 位置就在「模型与插槽 → 主模型与回退 → 备用顺序」那一块，不要再让人去改 YAML。
+   # 只动两个键：providers.<id>.request_timeout_seconds（monitor 的空闲计时器读它）
+   # 和 agent.api_max_retries（内核每次对话的重试次数）。
+   if body.get('revision')!=revision(subset(data)):raise ConfigError('模型配置已被其他页面修改，请重新读取后再改',409)
+   updated=copy.deepcopy(data)
+   pid=route_id(str(body.get('provider') or '').strip())
+   if pid:
+    hit=None
+    for origin,container in updated.items():
+     if origin in ('model','fallback_providers','moa','agent','auxiliary'):continue
+     if isinstance(container,dict):
+      for key,item in container.items():
+       if isinstance(item,dict) and route_id(str(key))==pid:hit=item;break
+     if hit is not None:break
+    if hit is None:raise ConfigError('找不到这个模型服务，请刷新后重试',404)
+    identifier=pid
+    seconds=body.get('timeout_seconds')
+    if seconds is None or str(seconds).strip()=='':
+     hit.pop('request_timeout_seconds',None)
+    else:
+     try:secs=int(float(seconds))
+     except Exception:raise ConfigError('超时请填秒数')
+     if not 10<=secs<=3600:raise ConfigError('超时请填 10~3600 秒')
+     hit['request_timeout_seconds']=secs
+   retries=body.get('retries')
+   if retries is not None and str(retries).strip()!='':
+    try:cnt=int(float(retries))
+    except Exception:raise ConfigError('重试次数请填整数')
+    if not 0<=cnt<=10:raise ConfigError('重试次数请填 0~10')
+    agent=updated.get('agent') if isinstance(updated.get('agent'),dict) else {}
+    agent['api_max_retries']=cnt
+    updated['agent']=agent
   elif action=='restore':
    change_id=body.get('change_id','')
    if not re.fullmatch(r'[0-9]+-[a-f0-9]{12}',change_id):raise ConfigError('恢复记录不正确')

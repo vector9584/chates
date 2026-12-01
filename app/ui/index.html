@@ -8,6 +8,17 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>CHATES</title>
+  <!-- GitHub 授权弹窗的回跳落点（2026-12-01）：
+       登录改成独立小窗（panel-gh-user.js 的 doLogin → window.open），授权回来落在小窗里。
+       这段必须放在所有模块之前跑 —— ?gh_ok 会被 panel-issues-ui.js 抢先 replaceState 抹掉，
+       放进模块就晚了。opener 有就通知它刷头像；小窗自己关掉，主页面一个字节都不动。 -->
+  <script>
+  if ((window.opener || window.name === 'chatesGhLogin') && /[?&]gh_(ok|error)=/.test(location.search)) {
+    try { if (window.opener) window.opener.postMessage({ type: 'chates:gh-login' }, location.origin); } catch (e) {}
+    window.__ghPopupReturn = 1;
+    setTimeout(function () { window.close(); }, 150);
+  }
+  </script>
   <!-- 站点图标：直接取应用图标（ui/images/icon-256.png）等比缩，不裁不补（2026-11-18）
        应用图标本身是 256 正方形、圆角构图完整，之前裁头部/补白反而越做越偏。 -->
   <link rel="icon" type="image/png" sizes="16x16" href="images/favicon-app-16.png?v=d2864fd662">
@@ -15,7 +26,12 @@
   <link rel="icon" type="image/png" sizes="48x48" href="images/favicon-app-48.png?v=d2864fd662">
   <link rel="icon" type="image/png" sizes="192x192" href="images/favicon-app-192.png?v=d2864fd662">
   <link rel="apple-touch-icon" sizes="180x180" href="images/favicon-app-180.png?v=d2864fd662">
-  <link rel="manifest" href="manifest.webmanifest">
+  <!-- 2026-12-01 晚：索性不声明 manifest。飞牛网关对 /app/chates/manifest.webmanifest 的
+       302 落到 5667 后，有一部分请求被网关判成「invalid token」并回 13 字节纯文本，
+       Chrome 把它当 manifest 解析就报 Line 1 column 1；实测同一路径同一秒内 320 字节成功、
+       两次 13 字节失败，隔一层 fetch 预检也拦不住浏览器自己那一次。
+       iOS 加到主屏靠下面几个 apple-mobile-web-app-* 就能全屏，不依赖 manifest；
+       Chrome/Android 的「安装应用」入口一并放弃，换控制台干净。 -->
 <meta name="theme-color" content="#141518">
   <!-- iOS 加到主屏：以独立 App 全屏打开，不再走 Safari 的磨砂地址栏（2026-11-18）
        black-translucent + .app 的 safe-area padding 配合，刘海区显示页面自身背景色。 -->
@@ -23,7 +39,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="小肥鱼">
-  <link rel="stylesheet" href="css/base.css?v=83601da804">
+  <link rel="stylesheet" href="css/base.css?v=2409b06fb8">
   <link rel="stylesheet" href="css/ui-components.css?v=9ca04aa02d">
 <script src="scripts/marked.min.js?v=606c428a1a"></script>
 <script src="scripts/purify.min.js?v=fd4f07a2e5"></script>
@@ -34,7 +50,7 @@
     <link rel="stylesheet" href="css/panel-maintenance.css?v=b9d9705055">
     <link rel="stylesheet" href="css/panel-issues.css?v=24d819fe2e">
     <link rel="stylesheet" href="css/archive.css?v=7b5caa7e2a">
-<link rel="stylesheet" href="css/panel-model-ref.css?v=d86ccc5aac">
+<link rel="stylesheet" href="css/panel-model-ref.css?v=e648249037">
 <link rel="stylesheet" href="css/ui-kit.css?v=c43dfc8922">
 </head>
 <body class="theme-dark">
@@ -761,12 +777,12 @@
 <script src="js/core/utils.js?v=42f9ea77c3"></script>
 <script src="js/core/ui-kit.js?v=2756c6cf72"></script>
 <script src="js/core/api.js?v=8e7dd4b558"></script>
-<script src="js/core/markdown.js?v=77537e276d"></script>
+<script src="js/core/markdown.js?v=12bb64d8e0"></script>
 <script src="js/chat/highlight.js?v=59e1cfd878"></script>
 <script src="js/shared/tool-names.js?v=5c5647074f"></script>
 <script src="js/chat/toolcard.js?v=6c75a6acb5"></script>
-<script src="js/chat/bubble-status.js?v=f44b2f3c12"></script>
-<script src="js/chat/tabs.js?v=7951ff2f4c"></script>
+<script src="js/chat/bubble-status.js?v=c55f894b04"></script>
+<script src="js/chat/tabs.js?v=426e6b8e4a"></script>
 <script src="js/panels/workspace.js?v=c460ef2b8c"></script>
 <script src="js/panels/terminal.js?v=3d002036ff"></script>
 <script src="js/chat/message-ops.js?v=ee9737528c"></script>
@@ -795,13 +811,13 @@
 <script src="js/fusion-v030.js?v=a023c7379d"></script>
 
 <!-- BUILT v17 single-file UI | sources: preview_v17/{index.html,styles.css,data.js,app.js,js/ao_workflow_presets.js} | libs external: scripts/{marked,purify,qrcode}.min.js, js/personas_library.js -->
-<script src="js/core/boot-mask.js?v=af0d6988da"></script>
+<script src="js/core/boot-mask.js?v=49bf0809eb"></script>
 <script src="js/panel-workspace-ui.js?v=1d0d7051fa"></script>
 <script src="js/panel-compress-ui.js?v=ed61d9c5d3"></script>
 <script src="js/panel-slash.js?v=c162e6e9de"></script>
-<link rel="stylesheet" href="css/panel-durable.css?v=f64412dbba">
-<script src="js/panel-durable.js?v=799e75d4ae"></script>
-<script src="js/panel-tooltip.js?v=21a598a9e9"></script>
+<link rel="stylesheet" href="css/panel-durable.css?v=e84cfc882e">
+<script src="js/panel-durable.js?v=c298148dcc"></script>
+<script src="js/panel-tooltip.js?v=5186ea2e28"></script>
 <script src="js/panel-cron-editor.js?v=742c2739cb"></script>
 <script src="js/panel-cron-hooks-ui.js?v=bed7905cb4"></script>
 <script src="js/panel-cron-history-ui.js?v=dfd385764b"></script>
@@ -813,12 +829,12 @@
 <script src="js/panel-rooms-ui.js?v=90ebaaf362"></script>
 <script src="js/panel-experts-ui.js?v=5965210abe"></script>
 <script src="js/panel-model-v2.js?v=d1d144c00d"></script>
-<script src="js/panel-model-v2-pages.js?v=c52069f317"></script>
+<script src="js/panel-model-v2-pages.js?v=de5f1c6378"></script>
 <script src="js/panel-model-v2-sheets.js?v=6b15cd7cf6"></script>
 <script src="js/panel-connectors-ui.js?v=8d109f7c12"></script>
 <script src="js/panel-capabilities-ui.js?v=2dca24aff8"></script>
 <script src="js/panel-auth-ui.js?v=a792fab99a"></script>
-<script src="js/panel-files-ui.js?v=04cacb2b0e"></script>
+<script src="js/panel-files-ui.js?v=c2742bc28c"></script>
 <script src="js/panel-runtime-ui.js?v=f7c7bf5f7e"></script>
 <script src="js/panel-mcp-ui.js?v=58aad1241a"></script>
 <link rel="stylesheet" href="css/panel-channels.css?v=874f95db19">
@@ -857,7 +873,7 @@
   <script src="js/panel-discussion-tail.js?v=5a2458b27d"></script>
 <script src="js/panel-clarify.js?v=69b1e06e6f"></script>
 <script src="js/panel-issues-ui.js?v=8ec142e30f"></script>
-<script src="js/panel-gh-user.js?v=a2c384b6b2"></script>
+<script src="js/panel-gh-user.js?v=794690cbd6"></script>
 <script src="js/panel-push.js?v=8f7d9e91b9"></script>
 <script src="js/panel-unread-rail.js?v=82b1f98015"></script>
 <script src="js/panel-scroll-diag.js?v=b1fb1e7e33"></script>

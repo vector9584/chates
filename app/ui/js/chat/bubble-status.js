@@ -45,6 +45,9 @@
     muted:      {tone:'muted', end:1, icon:'⏹', label:'已中断',    hint:'这一轮被中断，正文可能不完整'},
     recovered:  {tone:'muted', end:1, icon:'⏹', label:'已中断',    hint:'这一轮回复在生成过程中被打断，内容不完整'},
     compressed: {tone:'info',  icon:'📦', label:'上下文已压缩', hint:'更早的对话已归档为摘要，会话可以继续', count:true},
+    /* 2026-12-01：内核切备选模型后正文末尾那行「本轮已降级到 X（provider）」抽成的 chip。
+       它不是「这轮怎么结束的」，是发生过的事实，所以不带 end。label 由正文里的模型名动态给。 */
+    degraded:   {tone:'info',  icon:'🔀', label:'本轮降级',    hint:'主模型连续失败，这一轮由备选模型接的'},
     failed:     {tone:'err',   icon:'⚠', label:'回复失败', hint:'这一轮回复失败，没有正常产出'}
   };
 

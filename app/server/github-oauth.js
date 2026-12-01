@@ -123,6 +123,26 @@ export function startAuth(envPath, { returnTo = '' } = {}) {
   return { ok: true, url: u.toString(), state };
 }
 
+/**
+ * 取最近一个还没过期的 state。
+ *
+ * 为什么需要这个出口：中转模式（默认开）的授权页在自己域上显示「授权成功」就停住，
+ * 不回跳本机。本机唯一的接手方式是主动拿 state 去 /github/poll 要 token，
+ * 可 state 是这里生成的、只出现在那一跳的地址栏里 —— 前端弹窗跨域读不到，
+ * 于是出现「GitHub 显示授权成功、回到面板还是没登录」（主人 2026-12-01 实测）。
+ * 前端点完登录立刻问一次这个函数暴露的端点，再 poll，才真正接上。
+ */
+export function lastPendingState() {
+  const now = Date.now();
+  sweepStates(now);
+  let best = "";
+  let exp = 0;
+  for (const [k, v] of stateStore) {
+    if (v.exp > exp) { best = k; exp = v.exp; }
+  }
+  return best;
+}
+
 /** 取走并销毁 state（无论调用方后续是否成功） */
 function consumeState(state) {
   const now = Date.now();
@@ -178,6 +198,33 @@ async function fetchUser(token) {
   }
   const u = await res.json();
   return { ok: true, login: u.login, name: u.name || u.login, avatar: u.avatar_url || '' };
+}
+
+/* ── 真实权限核验 ─────────────────────────────────────────────
+   cookie 里的 scope 只是登录当时抄下来的字符串，中转模式经常是空串，
+   而能不能写 gist 只看 token 本身。所以别信字符串，直接拿 token 打一次
+   /gists：200 就是有 gist 权限，401/403 才是真的没权限。 */
+export async function probeGistAccess(token) {
+  if (!token) return { ok: false, status: 0, error: '缺少令牌' };
+  try {
+    const res = await fetch(`${API_BASE}/gists?per_page=1`, {
+      headers: {
+        Authorization: 'Bearer ' + token,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'chates-panel',
+      },
+    });
+    const scopes = String(res.headers.get('x-oauth-scopes') || '')
+      .split(',').map((s) => s.trim()).filter(Boolean);
+    if (res.status === 200) return { ok: true, status: 200, scopes };
+    if (res.status === 401) return { ok: false, status: 401, scopes, error: 'GitHub 授权已失效，请退出后重新登录' };
+    return {
+      ok: false, status: res.status, scopes,
+      error: '这个令牌没有 gist 权限（scope：' + (scopes.join(',') || '读不到') + '）',
+    };
+  } catch (e) {
+    return { ok: false, status: 0, error: '连不上 GitHub：' + ((e && e.message) || e) };
+  }
 }
 
 /* ── 中转模式：轮询服务器取 token ── */

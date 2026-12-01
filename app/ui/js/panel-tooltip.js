@@ -14,6 +14,11 @@
 (function () {
   'use strict';
 
+  /* 一次性初始化：脚本被二次加载（路由重挂/面板热更）时，第二份会把
+     document 上的监听再绑一遍，同一个问号就弹两个气泡。 */
+  if (window.__tipLayerInit) return;
+  window.__tipLayerInit = 1;
+
   var MQ = '(hover:hover) and (pointer:fine)';
   var canHover = !!(window.matchMedia && window.matchMedia(MQ).matches);
   var layer = null;
@@ -26,6 +31,10 @@
 
   function ensureLayer() {
     if (layer && layer.isConnected) return layer;
+    /* 页面上已经有一个 #tipLayer（另一份脚本实例造的）就认领它，
+       否则两份各自 appendChild 出两个同 id 的层，一个问号两个气泡。 */
+    var old = document.getElementById('tipLayer');
+    if (old) { layer = old; return layer; }
     layer = document.createElement('div');
     layer.id = 'tipLayer';
     layer.setAttribute('role', 'tooltip');

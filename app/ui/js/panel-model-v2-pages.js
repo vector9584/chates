@@ -259,6 +259,26 @@
 
     function renderChain() {
       fbox.replaceChildren();
+      /* 2026-12-01：主模型这一路的空闲超时，和下面每一路备用同一套语义。 */
+      var prow = el('div', 'fbretry');
+      prow.append(el('span', 'fblb', '主模型超时'));
+      var pinput = document.createElement('input');
+      pinput.type = 'number'; pinput.min = '10'; pinput.max = '3600'; pinput.step = '10';
+      pinput.className = 'fbtmo';
+      pinput.title = '主模型这么久不吐字节就切第一路备用，留空＝按 10 分钟';
+      var pprov = null;
+      ((S.catalog && S.catalog.providers) || []).forEach(function (p) {
+        if (p.id === String(primary.provider || '').replace(/^custom:/, '')) pprov = p;
+      });
+      var psec = pprov ? (pprov.request_timeout_seconds != null ? pprov.request_timeout_seconds : (pprov.extra && pprov.extra.request_timeout_seconds)) : null;
+      if (psec != null) pinput.value = String(psec);
+      pinput.onchange = function () {
+        M.mutate({ action: 'limits', provider: primary.provider, timeout_seconds: pinput.value, revision: (S.catalog || {}).revision },
+          { done: '主模型超时已保存', body: (pinput.value || '600') + ' 秒没数据就切备用' });
+      };
+      prow.append(pinput);
+      prow.append(el('span', 'fbtmu', '秒'));
+      fbox.append(prow);
       var list = ((S.catalog && S.catalog.fallbacks) || []).slice();
       fbox.append(el('div', 'fblb', list.length
         ? '主模型失败时按这个顺序切（fallback_providers）· 共 ' + list.length + ' 项'
@@ -271,6 +291,24 @@
           var it = el('div', 'fbit');
           it.append(el('span', 'fbidx', String(i + 1)));
           it.append(el('span', 'fbname', providerName(S, f.provider) + ' / ' + f.model));
+          /* 2026-12-01：主人在「备用顺序」里必须能直接改超时，别再让人去别处找。
+             这一路连续这么久不吐字节就切下一路；存 providers.<id>.request_timeout_seconds。 */
+          var tmo = document.createElement('input');
+          tmo.type = 'number'; tmo.min = '10'; tmo.max = '3600'; tmo.step = '10';
+          tmo.className = 'fbtmo';
+          tmo.title = '这一路的空闲超时（秒），留空＝按 10 分钟';
+          var pv = null;
+          ((S.catalog && S.catalog.providers) || []).forEach(function (p) {
+            if (p.id === String(f.provider || '').replace(/^custom:/, '')) pv = p;
+          });
+          var tsec = pv ? (pv.request_timeout_seconds != null ? pv.request_timeout_seconds : (pv.extra && pv.extra.request_timeout_seconds)) : null;
+          if (tsec != null) tmo.value = String(tsec);
+          tmo.onchange = function () {
+            M.mutate({ action: 'limits', provider: f.provider, timeout_seconds: tmo.value, revision: (S.catalog || {}).revision },
+              { done: '超时已保存', body: (tmo.value || '600') + ' 秒没数据就切下一路' });
+          };
+          it.append(tmo);
+          it.append(el('span', 'fbtmu', '秒'));
           var acts = el('div', 'fbact');
           function mini(label, cls, title, disabled, fn) {
             var b = btn(label, 'fbic' + (cls ? ' ' + cls : ''), fn);
@@ -297,6 +335,24 @@
         });
         fbox.append(flist);
       }
+      /* 2026-12-01：重试次数（agent.api_max_retries）也搬到这里。原来这个值只能在
+         YAML 里改，主人问了三遍「卡住的门槛在哪设」。0＝不重试直接切备用。 */
+      var rrow = el('div', 'fbretry');
+      rrow.append(el('span', 'fblb', '每次对话最多重试'));
+      var rsel = document.createElement('select');
+      rsel.className = 'fbretrysel';
+      [0, 1, 2, 3, 4, 5].forEach(function (n) {
+        var o = document.createElement('option');
+        o.value = String(n); o.textContent = n === 0 ? '0 次（失败立刻切备用）' : n + ' 次';
+        rsel.append(o);
+      });
+      rsel.value = String((S.catalog && S.catalog.agent_retries) || 0);
+      rsel.onchange = function () {
+        M.mutate({ action: 'limits', retries: rsel.value, revision: (S.catalog || {}).revision },
+          { done: '重试次数已保存', body: '下一轮对话起用新的重试上限' });
+      };
+      rrow.append(rsel);
+      fbox.append(rrow);
       fbox.append(el('p', 'fbnote', '改完对新会话生效；正在跑的请求不受影响。'));
     }
     renderChain();

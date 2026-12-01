@@ -156,8 +156,8 @@
     for(var i=0;i<ORDER.length;i++) if(!readyK[ORDER[i]]) return false;
     return true;
   }
-  /* 唯一的「这一格好了」入口。五格全绿才收蒙版，少一格就一直挂着——
-     挂死的风险由 probe() 里的 6s 兜底定时器兜住。 */
+  /* 唯一的「这一格好了」入口。少一格就一直挂着——2026-12-01 起没有计时兜底了：
+     蒙版只挡输入区，挂着不影响进页面，所以状态只由真实数据决定。 */
   function mark(k,soft){
     if(done||ORDER.indexOf(k)<0) return;
     /* 先画灰杠、后真的回来了：允许从「没能确认」升级成真勾，不许反过来 */
@@ -260,10 +260,12 @@
       /* 已经报到的格子别再刷回「进行中」——每 1.2s 探测一次，之前这里把
          兜底补上的 sess 反复涂回 active，看着像卡在第三格。 */
       panels.forEach(function(o){ if(!readyK.sess) setStep(o.el,'sess','active'); });
-      /* 兜底：panel-durable 若没加载/报错，队列与草稿这两格永远报不到，
-         蒙版就会一直挂着。6s 之后还没报的格子直接算过，宁可少盖一会儿也不能卡住。 */
-      /* 兜底不再冒充绿勾：6s 还没报到的格画灰杠「没能确认」，既不放蒙版永远挂着，也不撒谎 */
-      setTimeout(function(){ if(!done){ ['draft','queue','sess'].forEach(function(k){ mark(k,true); }); } }, 6000);
+      /* 2026-12-01 主人纠正：这里原来有个 6s 定时器，到点把 draft/queue/sess 一律画灰杠
+         「没能确认」，理由是「宁可少盖一会儿也不能卡住」。那条理由不成立 ——
+         蒙版只挡输入区，页面照样能进能翻，卡住的代价只是「暂时不能打字」，
+         而一个凭计时器猜出来的灰杠会让用户以为这三个环节真出了问题。
+         所以删掉：只有真拿到数据（或接口真报错）才允许改状态，没报到就一直等着。
+         probeSessions() 的 catch 是真实失败，那条 mark('sess',true) 保留。 */
       probeSessions();
     }).catch(function(){ if(++probeMiss>=3) anchor(); });
   }

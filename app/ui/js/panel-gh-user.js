@@ -232,18 +232,84 @@
      - 本机配了 OAuth（服务端有自己的 client_id/secret）→ 跳 GitHub 授权页
      - 没配（分发版 exe/fpk 必然没配，secret 不能进安装包）→ 令牌登录
      以前这里无条件跳 /auth/github/start，未配置时用户只看到一屏 JSON 错误，
-     等于「登录功能不存在」（主人 2026-11-29 实测）。 */
+     等于「登录功能不存在」（主人 2026-11-29 实测）。
+     2026-12-01：改开独立弹窗。原来 `location.href` 整页跳走，授权回来整页重载，
+     正在看的会话、草稿、滚动位置全丢（主人原话「你把原来的会话都弄没了」）。 */
   async function doLogin() {
+    const back = location.pathname + location.search;
+    let configured = false;
     try {
       const r = await fetch(API + '/auth/github/status', { cache: 'no-store' });
       const j = await r.json();
-      if (j && j.configured) {
-        const back = location.pathname + location.search;
-        location.href = API + '/auth/github/start?return_to=' + encodeURIComponent(back);
-        return;
-      }
+      configured = !!(j && j.configured);
     } catch { /* 状态拿不到就走令牌，别把入口堵死 */ }
-    openTokenLogin();
+    if (!configured) { openTokenLogin(); return; }
+    const url = API + '/auth/github/start?return_to=' + encodeURIComponent(back);
+    /* 2026-12-01：窗口先开空的，再设地址。直接 window.open(跨站地址) 时，
+       桌面壳（Electron）拿到的是 about:blank、被窗口策略拒掉；网页端则会被浏览器
+       的弹窗/跳转拦截按情况掐掉。先开空窗拿到句柄，再赋值 location，两边都是
+       从 about:blank 出发的同一次跳转，不再依赖一次性 open(url)。 */
+    const w = window.open('', 'chatesGhLogin',
+      'width=520,height=680,menubar=no,toolbar=no,location=yes,status=no');
+    if (!w) { location.href = url; return; }   // 弹窗被拦才退回整页跳转
+    try { w.location.href = url; } catch { w.location = url; }
+    closeMenu();
+    /* 2026-12-01：中转模式下授权页停在 <chates-relay-host>，成功后那一跳落回
+       本机 /auth/github/callback?gh_pending=<state>。这个轮询以前只在问题反馈面板里
+       有，头像菜单这条路根本没人接 —— 于是「GitHub 说授权成功、面板还是未登录」。
+       这里同时盯三件事：①小窗被关掉（用户放弃或授权完自己关了）；②当前页地址
+       出现 gh_pending（整页跳转那条退路）；③最多等两分钟，然后主动去换 token。 */
+    let wClosed = false;
+    let done = false;
+    const timer = setInterval(() => {
+      try { if (w.closed) { wClosed = true; clearInterval(timer); } } catch {}
+    }, 500);
+    const stopWatch = () => { done = true; clearInterval(timer); window.removeEventListener('message', onMsg); };
+    const onMsg = (ev) => {
+      if (ev.origin === location.origin && ev.data && ev.data.type === 'chates:gh-login') {
+        stopWatch();
+        waitRelayLogin();
+      }
+    };
+    window.addEventListener('message', onMsg);
+    // 小窗被关掉（授权完了、或者用户放弃）就不再干等，直接去问一次结果
+    const closer = setInterval(() => {
+      if (done) { clearInterval(closer); return; }
+      if (wClosed) { clearInterval(closer); stopWatch(); waitRelayLogin(); }
+    }, 700);
+    // 兜底：轮询自己盯满两分钟就结束，别留下监听
+    setTimeout(() => { if (!done) stopWatch(); }, 125000);
+    waitRelayLogin().finally(() => { if (!done) stopWatch(); });
+  }
+
+  /* 中转模式下授权页停在 <chates-relay-host> 上显示「授权成功」，不回跳本机。
+     state 只出现在那一跳的地址栏里、弹窗跨域读不到，于是「GitHub 说授权成功、
+     面板还是没登录」。这里先拿本机最近一次的 state，再拿它去 /poll 换 token —— 
+     /poll 内部会等中转把 token 交付（最长两分钟），成功即 Set-Cookie 并回身份。 */
+  let relayBusy = false;
+  async function waitRelayLogin() {
+    if (relayBusy) return;
+    relayBusy = true;
+    const t0 = Date.now();
+    try {
+      while (Date.now() - t0 < 120000) {
+        await new Promise((r) => setTimeout(r, 2000));
+        let st = '';
+        try {
+          const j = await (await fetch(API + '/auth/github/pending', { cache: 'no-store' })).json();
+          st = (j && j.state) || '';
+        } catch { /* 抖动，下一轮再问 */ }
+        if (!st) continue;
+        try {
+          const r = await fetch(API + '/auth/github/poll?state=' + encodeURIComponent(st), { cache: 'no-store' });
+          const j = await r.json().catch(() => ({}));
+          if (j && j.ok) { refresh(); break; }
+          if (j && j.error) { break; }   // 过期/失败，别拿同一个 state 死循环
+        } catch { /* poll 可能长挂到超时，下一轮重来 */ }
+      }
+    } finally {
+      relayBusy = false;
+    }
   }
 
   /* ── 令牌登录 ────────────────────────────────────────────────
@@ -613,9 +679,15 @@
     }
     // 别的地方（反馈面板）登录成功后也能让头像跟着变
     window.addEventListener('chates:gh-login', refresh);
+    // 授权弹窗回跳后 postMessage 过来（见文件开头那段）
+    window.addEventListener('message', function (ev) {
+      if (ev.origin === location.origin && ev.data && ev.data.type === 'chates:gh-login') refresh();
+    });
   }
 
   window.pwGhUserRefresh = refresh;
+  /* 给验收脚本用：直接驱动 OAuth 入口，不必真的走一遍 GitHub */
+  window.__ghDoLogin = doLogin;
   /* 给验收脚本用：单独驱动状态环，不必真的去点上传 */
   window.__ghSyncRing = setRing;
 })();

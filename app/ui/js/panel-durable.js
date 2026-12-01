@@ -636,6 +636,9 @@
     clearTimeout(draftTimers.get(sid));draftTimers.set(sid,setTimeout(()=>syncDraft(sid),600));
   }
   async function syncDraft(sid){
+/* 渠道会话是只读预览，没有输入框，也就不存在草稿。原来照发 /api/workspace-ui/draft，
+       服务端 safeId 不认 chan: 前缀，每打开一次渠道会话就两三条 400（2026-12-01）。 */
+    if(/^chan:/.test(String(sid||'')))return;
     const d=getDraft(sid);if(draftSyncing.has(sid))return;draftSyncing.add(sid);
     const edit=editVersion(sid);
     const isEmpty=!(d.text||'').trim()&&!(d.attachments||[]).length;
@@ -798,6 +801,8 @@
     if(!text){view.toolSignature=null;bubble.innerHTML='<div class="durable-reply md-text"></div><div class="durable-reasoning"></div><div class="msg-statusbar" hidden></div><div class="durable-tools"></div><div class="chat-info"></div><div class="msg-flags" hidden></div>';text=bubble.querySelector('.durable-reply');}
     /* 服务端拼进正文的「（执行已中断）」「📦 已自动压缩」渲染前抽成 chip：不改后端、不用重启 monitor */
     const _mk=(typeof splitSysMarkers==='function')?splitSysMarkers(view.text||''):{text:view.text||'',flags:[]};
+    /* 本轮发生的「切到备选」由 onInfo 折成 chip 存这里，和正文抽出来的标记合成一排 */
+    if(view.sysFlags&&view.sysFlags.length)_mk.flags=view.sysFlags.concat(_mk.flags);
     /* 流式这条路径也要去重：否则同一张图在生成过程中先闪两次，跑完重渲染才变成一次。 */
     const _mkBody=(typeof dedupeMarkdownImages==='function')?dedupeMarkdownImages(_mk.text):_mk.text;
     text.innerHTML=renderMarkdown(_mkBody,!terminal.has(view.status));
@@ -896,9 +901,21 @@
       const txt=(lbl?zh+' '+lbl.slice(0,44):zh)+(nth>1?' (×'+nth+')':'');
       say('tool',txt,t.emoji||BubbleStatus.icon('tool'));paint();},
     onUsage:u=>{view.usage=u;paint();},
-    onInfo:i=>{view.info=i;
+    onInfo:i=>{const s=String(i||'');
+      /* 2026-12-01：monitor 超时切下一路时发的 info（「主模型超时，切换备选: X...」）
+         以前只写 view.info —— 备选模型一开始吐字，onDelta 就把它清成空，
+         主人永远看不到「到底换成了哪个模型」。现在折成 chip 贴在这条回复上。 */
+      const m=s.match(/(?:切换备选|已切到|切换)[:：]?\s*([A-Za-z0-9._\-提升路由\s]{2,40}?)(?:\.\.\.|…|$)/);
+      if(!/失败/.test(s)&&/切换备选|已切到|切到/.test(s)&&m){
+        const name=m[1].trim().replace(/[.。]+$/,'');
+        view.sysFlags=view.sysFlags||[];
+        let f=null;for(let k=0;k<view.sysFlags.length;k++)if(view.sysFlags[k].label==='已切到 '+name)f=view.sysFlags[k];
+        if(f)f.count=(f.count||0)+1;
+        else view.sysFlags.push({key:'degraded',tone:'info',icon:'🔀',label:'已切到 '+name,count:0,hint:s});
+        view.info='';paint();return;}
+      view.info=i;
       /* 真提示（连接中断/正在恢复）转成状态栏 alert 档，不再既占状态栏又占底部一行 */
-      if(/重连|连接中断|恢复进度/.test(String(i||'')))view.live={mode:'alert',text:String(i),icon:'🔄'};
+      if(/重连|连接中断|恢复进度/.test(s))view.live={mode:'alert',text:s,icon:'🔄'};
       paint();},
     onError:e=>{view.error=e;view.status='failed';view.info='';view.live=null;finishBar('error','出错');paint();},
     onDone:stopped=>{view.status=stopped?'interrupted':'done';view.info='';view.live=null;_tabStreaming[view.sid]=false;finishBar(stopped?'stopped':'done',stopped?'已停止':'完成');_flushStreamRender('queue:'+view.id);renderTurn(view);loadSessions();

@@ -362,6 +362,15 @@ body.theme-dark .models-page .overlay{background:rgba(0,0,0,.66)}
 .models-page .hero .fbadd:hover{border-color:var(--primary);color:var(--primary);background:var(--primary-soft)}
 .models-page .hero .fbempty{font-size:11px;color:var(--ink-3);margin:0 0 8px}
 .models-page .hero .fbnote{font-size:10.5px;color:var(--ink-3);margin:7px 0 0}
+/* 2026-12-01：主模型与回退里新增的两个控件（每路空闲超时 / 重试次数） */
+.models-page .hero .fbtmo{flex:none;width:62px;padding:3px 6px;border:1px solid var(--line-2);
+  border-radius:6px;background:var(--surface);color:var(--ink-2);font-size:11px;
+  font-family:var(--mono,ui-monospace,monospace);text-align:right}
+.models-page .hero .fbtmu{flex:none;font-size:10.5px;color:var(--ink-3);margin-left:-4px}
+.models-page .hero .fbretry{display:flex;align-items:center;gap:8px;margin-top:8px}
+.models-page .hero .fbretry .fblb{margin:0}
+.models-page .hero .fbretrysel{padding:3px 7px;border:1px solid var(--line-2);border-radius:6px;
+  background:var(--surface);color:var(--ink-2);font-size:11px}
 .models-page .hero .fblb{font-size:10.5px;color:var(--ink-2);margin-bottom:6px}
 .models-page .hero .fblb.dim{color:var(--ink-3);margin-bottom:0}
 .models-page .srcgroup{border:1px solid var(--line);border-radius:13px;background:var(--bg-soft);

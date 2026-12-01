@@ -19,7 +19,7 @@ import { handleCustomRoute } from "./custom_routes.js";
 import { skillInstallName } from "./panel-skill-path.js";
 import { handleWorkspace, sessionSystem, sessionIdentity, sessionSnapshot, readWorkspace, ensureSessionUploadDir, sessionGroupDir, resolveSessionFileDir, SESSION_SUBDIRS } from "./panel-workspace.js";
 import {preserveSessionStickers, stickerSource, isRasterSticker, sessionSticker, moveSessionWorkdir, existingSessionWorkdir} from "./panel-session-media.js";
-import { UI_CAPABILITIES_PROMPT, buildChatHistory } from "./panel-chat-prompt.js";
+import { UI_CAPABILITIES_PROMPT, buildChatHistory, estimateTokens, messageTokens } from "./panel-chat-prompt.js";
 import { createChatCompress } from "./panel-chat-compress.js";
 import { atomicWriteJSON, safeId } from "./panel-state.js";
 import { ChatQueue } from "./panel-queue.js";
@@ -436,8 +436,19 @@ let HERMES_VERSION_DATE = "2026.8.3";
   } catch {}
 })();
 
-// 默认上下文窗口（tokens）。无法精确获知模型 tokenizer，这里取常见默认值用于进度条展示。
+// 默认上下文窗口（tokens）。**只在模型没填「上下文长度」时兜底**。
 const DEFAULT_CONTEXT_WINDOW = 128000;
+
+/* 2026-12-01：窗口不再写死。面板「模型 → 服务 → 上下文长度」存的就是 provider.extra.context_length，
+   这里按当前路由取第一个填了的；取不到才回落到 128000。写死的代价是 256k 的模型被算成
+   129%、128k 的模型被算成 56% —— 进度条跟模型真实能吃多少完全脱钩。 */
+function contextWindowOf(routes) {
+  for (const r of (Array.isArray(routes) ? routes : [])) {
+    const n = Number((r && r.extra && r.extra.context_length) || (r && r.context_length) || 0);
+    if (n >= 1000) return n;
+  }
+  return DEFAULT_CONTEXT_WINDOW;
+}
 
 // 与 app/ui/index.html 保持一致的人格定义
 const EXT_PERSONAS = {
@@ -449,28 +460,8 @@ const EXT_PERSONAS = {
 };
 
 // 轻量 token 估算：中文/全角字符 1:1，其他按 4 字符≈1 token。
-// 仅用于 UI 上下文用量条，不用于计费或精确截断。
-function estimateTokens(text) {
-  if (text == null) return 0;
-  const s = typeof text === "string" ? text : JSON.stringify(text);
-  let tokens = 0;
-  for (const ch of s) {
-    const code = ch.codePointAt(0);
-    // CJK 统一表意文字、韩文、日文、全角符号
-    if ((code >= 0x4E00 && code <= 0x9FFF) ||
-        (code >= 0x3400 && code <= 0x4DBF) ||
-        (code >= 0x3040 && code <= 0x309F) ||
-        (code >= 0x30A0 && code <= 0x30FF) ||
-        (code >= 0xAC00 && code <= 0xD7AF) ||
-        (code >= 0xFF00 && code <= 0xFFEF) ||
-        (code >= 0x20000 && code <= 0x2EBEF)) {
-      tokens += 1;
-    } else {
-      tokens += 0.25;
-    }
-  }
-  return Math.ceil(tokens);
-}
+// 只用于 UI 上下文用量条，不用于计费或精确截断。
+// 2026-12-01：实现搬到 panel-chat-prompt.js，请求侧和历史侧共用同一份口径（口径分叉=两个数打架）。
 
 // 汇总一次请求的上下文用量各组成部分
 function computeSessionUsage(session, options = {}) {
@@ -482,17 +473,20 @@ function computeSessionUsage(session, options = {}) {
   const systemText = (options.systemPrompt || UI_CAPABILITIES_PROMPT || "") + (persona.prompt || "");
   const systemTokens = estimateTokens(systemText);
 
-  // 对话历史（按 buildChatHistory 规则近似）
-  // 2026-11-23 修：① 已被压缩掉的消息（active === false）不再算进上下文，否则压缩越多数字越大；
-  //              ② 工具调用参数在 tool_calls 里，content 往往是空串，漏了这块会严重低估。
-  const keptMessages = buildChatHistory({ messages: msgs.filter(m => m.active !== false) }, "").slice(1);
+  // 对话历史：分两个数，别再混成一个
+  //  · conversation = 这个会话【全部】有效消息的 token（他问的「348 条到底占多少」就是这个）
+  //  · sent         = 按模型窗口预算真正装进请求的那部分（装不下的早期消息根本发不出去）
+  // 2026-12-01 主人一句「300 多条怎么可能才 58%」戳穿的就是这里：原来分子取
+  // buildChatHistory 默认 maxMessages=200，永远只数最近 200 条，水位被钉死在 56%，
+  // 而实际全量历史已经 126%。两个数都返回，进度条按全量走，超窗就标 over。
+  const win = Number(options.contextWindow) || DEFAULT_CONTEXT_WINDOW;
+  const activeMsgs = msgs.filter(m => m.active !== false);
+  const historyBudget = Math.floor(win * 0.72);
+  const keptMessages = buildChatHistory({ messages: activeMsgs }, "", 200, { tokenBudget: historyBudget }).slice(1);
+  let sentTokens = 0;
+  for (const m of keptMessages) sentTokens += messageTokens(m);
   let conversationTokens = 0;
-  for (const m of keptMessages) {
-    let text = typeof m.content === "string" ? m.content : (m.content == null ? "" : JSON.stringify(m.content));
-    if (m.tool_calls) text += (typeof m.tool_calls === "string" ? m.tool_calls : JSON.stringify(m.tool_calls));
-    if (m.tool_name) text += m.tool_name;
-    conversationTokens += estimateTokens(text) + 4; // +4 角色/格式开销
-  }
+  for (const m of activeMsgs) conversationTokens += messageTokens(m);
 
   // 记忆（按字符估算）
   const memoryEnabled = ext.memory && ext.memory.enabled;
@@ -527,6 +521,10 @@ function computeSessionUsage(session, options = {}) {
     subagents: subagentTokens,
     memory: memoryTokens,
     conversation: conversationTokens,
+    /* 真正装进请求的那部分（其余早期消息按窗口预算被裁掉，模型看不到） */
+    conversationSent: sentTokens,
+    conversationMsgs: activeMsgs.length,
+    sentMsgs: keptMessages.length,
     measured: measured > 0 ? measured : null,
     total,
     window: options.contextWindow || DEFAULT_CONTEXT_WINDOW,
@@ -1322,6 +1320,68 @@ function _syncChannelOverrides() {
 }
 function resolveChatProviders(cfg,modelOverride){ return resolveModelRoutes(cfg,modelOverride); }
 
+/* ── 工具卡片耗时（2026-12-01 主人问：「为什么有的卡有时间，有的是空的，明明都是 python 代码」）
+   三层来源，按可信度：
+     ① 工具结果自带的 duration_seconds —— 执行器自己量的，最准；
+     ② 本次流里见过的 started_at → 终态时折算；
+     ③ 都没有就留空，绝不写 0 冒充「瞬间完成」。
+   历史会话文件里大多数卡片当初就没存 duration_ms，这条读时兜底把它们补回来。 */
+function _toolTerminal(status){
+  return /^(done|completed|complete|success|error|failed|interrupted|cancelled|canceled)$/i.test(String(status||''));
+}
+function _toolDurFromResult(resultStr){
+  /* 从结果 JSON 里取 "duration_seconds": 1.23 —— 注意用事件里的完整 result，
+     不能用落盘的 4000 字截断版（duration_seconds 通常在末尾，截断就没了）。 */
+  const m = String(resultStr||'').match(/"duration_seconds"\s*:\s*([0-9]+(?:\.[0-9]+)?)/);
+  if (!m) return null;
+  const ms = Math.round(parseFloat(m[1]) * 1000);
+  return isFinite(ms) ? ms : null;
+}
+function _applyToolEvent(parts, ev){
+  const tid = ev.toolCallId || ev.tool || "tool";
+  let ex = parts.find(t => (t.toolCallId || t.tool) === tid);
+  const terminal = _toolTerminal(ev.status) || _toolTerminal(ex && ex.status);
+  if (!ex) {
+    ex = { tool: ev.tool, toolCallId: ev.toolCallId, status: ev.status || "done",
+      emoji: ev.emoji || "", label: ev.label || ev.command || ev.summary || "",
+      toolZh: ev.toolZh || ev.tool || "工具", args: ev.args || null,
+      result: (ev.result || "").slice(0, 4000) };
+    parts.push(ex);
+    if (!_toolTerminal(ev.status)) ex.started_at = Date.now();   /* 只有「还在跑」才起表 */
+  } else {
+    if (!ex.started_at && !_toolTerminal(ev.status)) ex.started_at = Date.now();
+    if (ev.status) ex.status = ev.status;
+    if (ev.result) ex.result = String(ev.result).slice(0, 4000);
+    if (ev.emoji) ex.emoji = ev.emoji;
+    const lbl = ev.label || ev.command || ev.summary;
+    if (lbl) ex.label = lbl;
+    if (ev.toolZh) ex.toolZh = ev.toolZh;
+    if (ev.args && !ex.args) ex.args = ev.args;
+  }
+  if (!ex.duration_ms && _toolTerminal(ex.status)) {
+    const fromRes = _toolDurFromResult(ev.result);
+    if (fromRes != null) ex.duration_ms = fromRes;
+    else if (ex.started_at) ex.duration_ms = Math.max(0, Date.now() - ex.started_at);
+  }
+  /* 回灌给前端：tool_progress 事件里带上刚算出来的耗时，前端不用自己猜表 */
+  return Object.assign({}, ev, { duration_ms: ex.duration_ms == null ? null : ex.duration_ms });
+}
+function _fillToolDurations(s){
+  /* 读盘兜底：只在内存里补缺，不改磁盘，不覆盖已有值。 */
+  if (!s || !Array.isArray(s.messages)) return s;
+  for (const m of s.messages) {
+    const ts = m && m.tools;
+    if (!Array.isArray(ts)) continue;
+    for (const tp of ts) {
+      if (!tp || tp.duration_ms || tp._ms) continue;
+      if (!_toolTerminal(tp.status)) continue;
+      const d = _toolDurFromResult(tp.result);
+      if (d != null) tp.duration_ms = d;
+    }
+  }
+  return s;
+}
+
 function sessionFile(id) {
   safeId(id);
   return `${SESSIONS_DIR}/${id}.json`;
@@ -1397,12 +1457,12 @@ function listSessions() {
 function getSession(id) {
   const f = sessionFile(id);
   if (!existsSync(f)) return null;
-  try { return readJSON(f); } catch { return null; }
+  try { return _fillToolDurations(readJSON(f)); } catch { return null; }
 }
 function getArchivedSession(id) {
   const f = archivedSessionFile(id);
   if (!existsSync(f)) return null;
-  try { return readJSON(f); } catch { return null; }
+  try { return _fillToolDurations(readJSON(f)); } catch { return null; }
 }
 function retainStickers(s) {
   return preserveSessionStickers(s, DATA_DIR, () => existingSessionWorkdir(DATA_DIR,s.id,sessionGroupDir(s.id).rel),
@@ -1759,6 +1819,20 @@ async function autoTitle(userMsg, provider) {
   }
 }
 
+/* 2026-12-01：供应商「主动拒绝」与「链路故障」必须分开。
+   前者（HTTP 400/422/451，或报文里明说内容审核拒绝）换模型重发同样被拒 ——
+   因为被拒的是这段内容本身；盲目切备选只会把同一段东西再撞一遍，
+   而且切过去还会把「主模型超时」这种假原因告诉用户。
+   后者（超时/5xx/连接重置）才该切。 */
+const REJECT_STATUS = new Set([400, 413, 422, 451]);
+function isRejectedByProvider(e) {
+  if (!e) return false;
+  const st = Number(e.status || e.statusCode || 0);
+  if (REJECT_STATUS.has(st)) return true;
+  const msg = String(e.message || "");
+  return /content[_ ]?filter|moderation|safety|rejected by ai provider|不合规|审核未通过/i.test(msg);
+}
+
 async function chatRequest(provider, message, history, reqSignal, sessionId) {
   const providerBase = resolveProviderBase(provider);
   const isGateway = providerBase === GATEWAY_API.replace(/\/$/, "");
@@ -1822,7 +1896,12 @@ async function chatRequest(provider, message, history, reqSignal, sessionId) {
 
   if (!upstream.ok || !upstream.body) {
     const errText = await upstream.text().catch(() => "");
-    throw new Error(`Gateway ${upstream.status}: ${errText.slice(0, 200)}`);
+    /* 2026-12-01：状态码必须跟着 error 走。以前只抛字符串，上层 catch 里
+       `e.message` 里虽然有 "Gateway 400:"，但要靠正则去猜；现在挂成属性，
+       归类判据直接用。 */
+    const err = new Error(`Gateway ${upstream.status}: ${errText.slice(0, 200)}`);
+    err.status = upstream.status;
+    throw err;
   }
   return upstream;
 }
@@ -1994,7 +2073,24 @@ async function* streamDeltas(upstream, decoder, reqSignal) {
 }
 
 
-const PROVIDER_TIMEOUT_MS = 300000; // 长任务/多工具链需要更长时间，5 分钟
+/* 2026-12-01 主人实测反馈：会话经常「超时之后就停止」，一次回退都没见过。
+   根因不是回退机制没实现，是这里的空闲上限比内核的重试+回退预算还短：
+   主模型整段不吐字节时，内核按 providers.<id>.request_timeout_seconds 判这一次
+   失败（现在 120s），重试 3 次约 390s 才切到备选；而这里 300s 就把上游 abort 掉、
+   把消息收成 provider_timeout，回退根本没机会发生（会话库里 65 条 provider_timeout
+   全是这么来的）。上限抬到 600s，让内核先把自己的账走完。
+   工具执行期本来就按 armTimeoutToolAware 顺延，不受这个值影响。 */
+const PROVIDER_TIMEOUT_MS = 600000; // 10 分钟：覆盖 3 次重试 + 切备选，再长就真该报错了
+/* 2026-12-01：面板「主模型与回退 → 备用顺序」每行都能填超时（秒），存进
+   providers.<id>.request_timeout_seconds。这里读出来给空闲计时器用；
+   没填（或填成非数字）就按上面的 10 分钟兜底。 */
+function providerTimeoutMs(provider) {
+  const direct = provider && provider.request_timeout_seconds;
+  const raw = (direct != null && direct !== '') ? direct : (provider && provider.extra && provider.extra.request_timeout_seconds);
+  const sec = Number(raw);
+  if (!Number.isFinite(sec) || sec <= 0) return 0;
+  return Math.max(10000, Math.round(sec * 1000));
+}
 /* clarify（等人点按钮）的等待窗口：取 config.yaml 的 agent.clarify_timeout，
  * 再留 2 分钟缓冲。读文件失败就退回 12 分钟。别把它并进 PROVIDER_TIMEOUT_MS——
  * 那是「模型不出数据」的判据，等人不算模型卡住。 */
@@ -2300,15 +2396,16 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
           saveSession(session);
         }
 
-        // 智能上下文：保留首条用户消息 + 最近 MAX_HISTORY_MESSAGES 条
-        // systemOverride（persona / 专家团提示）注入 system prompt，避免污染用户消息历史
-        const history = buildChatHistory(session, (systemOverride ? systemOverride + "\n\n" : "") + UI_CAPABILITIES_PROMPT);
+        const cfg = await getChatConfig();
+        const allProviders = resolveChatProviders(cfg, modelOverride);
+
+        // 智能上下文：保留首条用户消息 + 按模型窗口装历史（2026-12-01：原来写死「最近 200 条」，
+        // 长会话早期消息永远不发出去，进度条也跟着卡死）
+        const _win = contextWindowOf(allProviders);
+        const history = buildChatHistory(session, (systemOverride ? systemOverride + "\n\n" : "") + UI_CAPABILITIES_PROMPT, 200, { tokenBudget: Math.floor(_win * 0.72) });
 
         // 改动3（2026-09-21）：长任务先推占位消息，让用户知道模型在思考（deepseek 单请求 40-50s 不吐字）
         checkpointAssistantMessage(sessionId, "开始处理…", streamId, undefined, replyIdentity);
-
-        const cfg = await getChatConfig();
-        const allProviders = resolveChatProviders(cfg, modelOverride);
 
         let requestError = null;
         let hadToolCalls = false;
@@ -2326,6 +2423,8 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
           }
         }, 1000);
 
+        let rejectedByProvider = false;
+        let lastProviderError = null;
         for (let i = 0; i < allProviders.length; i++) {
           const provider = allProviders[i];
           const isFallback = i > 0;
@@ -2351,44 +2450,15 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
               (err) => { requestError = err; sendJSON({ error: err }); },
               (toolEvent) => {
                 hadToolCalls = true;
-                sendJSON({ tool_progress: toolEvent });
                 try {
                   const _tName = toolEvent.tool || toolEvent.label || toolEvent.command || "";
                   if (_tName) {
                     appendFileSync(`${DATA_DIR}/skill_usage.jsonl`, JSON.stringify({ ts: Date.now(), skill: String(_tName).slice(0, 100), session_id: sessionId, toolCallId: toolEvent.toolCallId || "", status: toolEvent.status || "done" }) + String.fromCharCode(10));
                   }
                 } catch (e) {}
-                const _tid = toolEvent.toolCallId || toolEvent.tool || "tool";
-                const _ex = responseTools.find(t => (t.toolCallId || t.tool) === _tid);
-                if (_ex) {
-                  /* 2026-12-01：耗时随卡片一起落盘。前端只把 _ms 记在内存里，刷新页面
-                     或换设备就没了（主人今天点的「工具上的时间也没有了」）。这里在卡片
-                     首次出现时打 started_at，终态事件到了折算 duration_ms，随后由
-                     checkpointAssistantMessage / finalize 写进会话 JSON。 */
-                  if (!_ex.started_at) _ex.started_at = Date.now();
-                  if (toolEvent.status) _ex.status = toolEvent.status;
-                  if (toolEvent.result) _ex.result = String(toolEvent.result).slice(0, 4000);
-                  if (toolEvent.emoji) _ex.emoji = toolEvent.emoji;
-                  const _lbl = toolEvent.label || toolEvent.command || toolEvent.summary;
-                  if (_lbl) _ex.label = _lbl;
-                  if (toolEvent.toolZh) _ex.toolZh = toolEvent.toolZh;
-                  if (toolEvent.args && !_ex.args) _ex.args = toolEvent.args;
-                  if (!_ex.duration_ms && /^(done|completed|complete|success|error|failed|interrupted|cancelled|canceled)$/i.test(String(_ex.status || ""))) {
-                    _ex.duration_ms = Math.max(0, Date.now() - _ex.started_at);
-                  }
-                } else {
-                  responseTools.push({
-                    tool: toolEvent.tool,
-                    toolCallId: toolEvent.toolCallId,
-                    status: toolEvent.status || "done",
-                    emoji: toolEvent.emoji || "",
-                    label: toolEvent.label || toolEvent.command || toolEvent.summary || "",
-                    toolZh: toolEvent.toolZh || toolEvent.tool || "工具",
-                    args: toolEvent.args || null,
-                    result: (toolEvent.result || "").slice(0, 4000),
-                    started_at: Date.now(),
-                  });
-                }
+                /* 合并 + 算耗时 + 只发一次（合并后的事件里已带 duration_ms）。
+                   原来这里发的是原始事件（没有耗时），前端只能自己掐表，掐不到就空着。 */
+                sendJSON({ tool_progress: _applyToolEvent(responseTools, toolEvent) });
                 checkpointAssistantMessage(sessionId, fullReply || "开始处理…", streamId, responseTools, replyIdentity);
               },
               (usage) => {
@@ -2440,14 +2510,31 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
             break;
 
           } catch (e) {
+            /* 2026-12-01：以前这里只看 e.message —— 是个字符串，status/code 全丢了。
+               供应商 400（内容审核拒绝）和网络超时被当成一回事，既无法在界面
+               说清「是模型那边拒了」还是「压根没连上」，也没法据此决定要不要切下一路。
+               现在把 HTTP 状态挂在 error 上，交给统一的 classifyProviderError 归类。 */
             const errMsg = e.message || String(e);
-            log(`Chat provider "${provider.name}" failed: ${errMsg}`);
+            e.status = e.status || e.statusCode || 0;
+            log(`Chat provider "${provider.name}" failed: status=${e.status || '-'} ${errMsg}`);
             requestError = errMsg;
+            lastProviderError = e;
+            /* 供应商主动回 400（内容审核/请求形状不接受）不是「主模型超时」，
+               换一个模型重发同一段内容照样会被拒；而且往往一句话不说就失败，
+               主人只看到一片空白。这类错误直接收口，并明确告诉他是被拒了。 */
+            if (isRejectedByProvider(e)) {
+              rejectedByProvider = true;
+              sendJSON({ info: `主模型拒绝了这个请求（HTTP ${e.status}），没有换用备选` });
+              break;
+            }
             if (isFallback) sendJSON({ info: `备选 "${provider.name}" 失败: ${errMsg}` });
           }
         }
         clearInterval(checkpointInterval);
 
+        /* 2026-12-01：给「主模型被拒、没换备选」留一句正文。原来失败就只剩
+           `(请求失败: ...)` 或干脆空回复，主人无从判断是内容被拒还是服务挂了。
+           走 chip 而不是全靠正文：tabs.js 的 splitSysMarkers 会抽成「本轮被拒」。 */
         if (requestError !== null) {
           if (_isStale(sessionId, myGen)) {
             log(`[SSE] stale stream discarded session=${sessionId} gen=${myGen}`);
@@ -2457,9 +2544,12 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
             return;
           }
           // 即使失败，也要把已生成的部分回复保存下来，避免用户消息白发
-          const partialContent = fullReply || `(请求失败: ${requestError})`;
+          const failText = rejectedByProvider
+            ? `主模型（${allProviders[0] && (allProviders[0].model || allProviders[0].name) || '主模型'}）直接拒绝了这一轮请求（HTTP ${(lastProviderError && lastProviderError.status) || 400}）：供应商把这次输入判为不合规，或者请求形状它不接受。换备选也一样会被拒，所以没有自动切换 —— 改一下措辞、去掉大段粘贴内容，或者新建一个会话让它不再重发被标记的历史，再试一次。`
+            : null;
+          const partialContent = fullReply || failText || `(请求失败: ${requestError})`;
           finalizeAssistantMessage(sessionId, partialContent, { tools: interruptPendingTools(responseTools), systemOverride, identity: replyIdentity }, streamId);
-          sendJSON({ error: `所有模型均失败: ${requestError}` });
+          sendJSON({ error: rejectedByProvider ? `本轮被供应商拒绝（HTTP ${(lastProviderError && lastProviderError.status) || 400}），未切换备选` : `所有模型均失败: ${requestError}` });
           // SSE 路径也写入缓存
           const sseCache = _streamResultCache.get(sessionId) || { status: 'error', reply: '', tools: [], error: '', waiters: [] };
           sseCache.status = 'error'; sseCache.error = requestError; sseCache.reply = fullReply; sseCache.msgFp = myFp;
@@ -2740,15 +2830,18 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
       saveSession(session);
     }
 
-    // 智能上下文：保留首条用户消息 + 最近 MAX_HISTORY_MESSAGES 条
-    // systemOverride（persona / 专家团提示）注入 system prompt，避免污染用户消息历史
-    const history = buildChatHistory(session, (systemOverride ? systemOverride + "\n\n" : "") + UI_CAPABILITIES_PROMPT);
+    const cfg = await getChatConfig();
+    const allProviders = resolveChatProviders(cfg, modelOverride);
+    /* 2026-12-01：链长必须留痕。这一晚上查"为什么没有备选"全靠猜，
+       加这行以后 hermes.log 直接看得到本次是几条候选、都是谁。 */
+    log(`[Chat] 候选链 ${allProviders.length} 条: ${allProviders.map((p,ix)=>`${ix}:${p.name}/${p.model}`).join(' → ')}${modelOverride?' (会话已选模型)':''}`);
+
+    // 智能上下文：保留首条用户消息 + 按模型窗口装历史（2026-12-01：写死 200 条会让长会话失忆）
+    const _win = contextWindowOf(allProviders);
+    const history = buildChatHistory(session, (systemOverride ? systemOverride + "\n\n" : "") + UI_CAPABILITIES_PROMPT, 200, { tokenBudget: Math.floor(_win * 0.72) });
 
     // 改动3（2026-09-21）：长任务先推占位消息
     checkpointAssistantMessage(sessionId, "开始处理…", streamId, undefined, replyIdentity);
-
-    const cfg = await getChatConfig();
-    const allProviders = resolveChatProviders(cfg, modelOverride);
 
     let requestError = null;
     let hadToolCalls = false;
@@ -2795,14 +2888,22 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
     const _stopToolHeartbeat = () => {
       if (toolHeartbeatTimer) { clearInterval(toolHeartbeatTimer); toolHeartbeatTimer = null; }
     };
+    /* 记下最终是哪一路答完的：>0 说明中途切过，正文末尾要留一句降级事实 */
+    let usedIdx = -1;
     for (let i = 0; i < allProviders.length; i++) {
       if (stopCtrl.signal.aborted) break;
       const provider = allProviders[i];
       const isFallback = i > 0;
+      /* 超时切到下一路这句必须留得住：以前它只是流头一句 info，备选一开始吐字就
+         被前端清空，主人永远看不到换成了谁。前端把它折成 chip，这里只管发一次。 */
       if (isFallback) sendJSON({ info: `主模型超时，切换备选: ${provider.name}...` });
 
       let timeoutTimer;
       timedOutByTimer = false;
+      /* 2026-12-01：主人要「在面板主模型与回退里设超时」。判据是
+         providers.<id>.request_timeout_seconds（面板卡片本来就有这一栏，
+         monitor 一直没读）。读不到就退回 PROVIDER_TIMEOUT_MS（10 分钟）。 */
+      let attemptMs = PROVIDER_TIMEOUT_MS;
       try {
         requestError = null;
         hadToolCalls = false;
@@ -2819,7 +2920,7 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
            续命，别在工具执行中途关掉上游。工具全跑完才回到标称窗口。 */
         const armTimeoutToolAware = (ms) => {
           if (timeoutTimer) clearTimeout(timeoutTimer);
-          const base = ms || PROVIDER_TIMEOUT_MS;
+          const base = ms || attemptMs || PROVIDER_TIMEOUT_MS;
           const wait = runningTools.size ? Math.min(base, 60000) : base;
           timeoutTimer = setTimeout(() => {
             if (runningTools.size) {
@@ -2835,7 +2936,8 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
           }, wait);
         };
         _armTimeoutRef.fn = armTimeoutToolAware;
-        armTimeoutToolAware();
+        attemptMs = providerTimeoutMs(provider) || PROVIDER_TIMEOUT_MS;
+        armTimeoutToolAware(attemptMs);
         const signal = combineSignals([timeoutController.signal, stopCtrl.signal]);
 
         const upstream = await chatRequest(provider, normalizedMessage, history, signal, sessionId);
@@ -2863,35 +2965,9 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
                 _startToolHeartbeat();
               }
             } catch (e) {}
-            sendJSON({ tool_progress: toolEvent });
-            const _tid = toolEvent.toolCallId || toolEvent.tool || "tool";
-            const _ex = responseTools.find(t => (t.toolCallId || t.tool) === _tid);
-            if (_ex) {
-              /* 同上（WS 路径）：耗时落盘，别只留内存 */
-              if (!_ex.started_at) _ex.started_at = Date.now();
-              if (toolEvent.status) _ex.status = toolEvent.status;
-              if (toolEvent.result) _ex.result = String(toolEvent.result).slice(0, 4000);
-              if (toolEvent.emoji) _ex.emoji = toolEvent.emoji;
-              const _lbl = toolEvent.label || toolEvent.command || toolEvent.summary;
-              if (_lbl) _ex.label = _lbl;
-              if (toolEvent.toolZh) _ex.toolZh = toolEvent.toolZh;
-              if (toolEvent.args && !_ex.args) _ex.args = toolEvent.args;
-              if (!_ex.duration_ms && /^(done|completed|complete|success|error|failed|interrupted|cancelled|canceled)$/i.test(String(_ex.status || ""))) {
-                _ex.duration_ms = Math.max(0, Date.now() - _ex.started_at);
-              }
-            } else {
-              responseTools.push({
-                tool: toolEvent.tool,
-                toolCallId: toolEvent.toolCallId,
-                status: toolEvent.status || "done",
-                emoji: toolEvent.emoji || "",
-                label: toolEvent.label || toolEvent.command || toolEvent.summary || "",
-                toolZh: toolEvent.toolZh || toolEvent.tool || "工具",
-                args: toolEvent.args || null,
-                result: (toolEvent.result || "").slice(0, 4000),
-                started_at: Date.now(),
-              });
-            }
+            /* 同上（WS 路径）：合并 + 算耗时，事件里带上 duration_ms 再发。
+               原来发原始事件，前端掐不到表就留空 —— 主人看到的「有的有时间有的没有」。 */
+            sendJSON({ tool_progress: _applyToolEvent(responseTools, toolEvent) });
             cacheEntry.tools = responseTools.slice();
             checkpointAssistantMessage(sessionId, fullReply || "开始处理…", streamId, responseTools, replyIdentity);
           },
@@ -2935,16 +3011,26 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
         }
 
         if (!requestError) requestError = null;
+        usedIdx = i;
         break;
       } catch (e) {
+        const _hasNext = i + 1 < allProviders.length;
         const errMsg = timedOutByTimer
-          ? `模型 ${Math.round(PROVIDER_TIMEOUT_MS / 60000)} 分钟没有返回任何数据（超时中断）`
+          ? `模型${attemptMs >= 60000 ? Math.round(attemptMs / 60000) + ' 分钟' : Math.round(attemptMs / 1000) + ' 秒'}没有返回任何数据${_hasNext ? '（已切换下一路）' : '（没有更多备选，本轮中断）'}`
           : (e.message || String(e));
         log(`Chat provider "${provider.name}" failed: ${errMsg}`);
         requestError = errMsg;
         if (isFallback) sendJSON({ info: `备选 "${provider.name}" 失败: ${errMsg}` });
-        // Once tools or content appeared, retrying on another provider may repeat side effects.
-        if (fullReply || hadToolCalls || stopCtrl.signal.aborted) break;
+        /* 2026-12-01 修「回退从来没真正生效」：原判据 `fullReply || hadToolCalls`
+           只要本轮跑过工具就直接放弃，备选 provider 一次都没被请求过
+           （hermes.log 里 "切换备选" 计数 0，全部超时都挂在第一个 provider 上），
+           而文案还写着「已切换下一路」——主人看到的就是「切了还报错」。
+           新判据：已有可见文字不切（换路会从头重生成）；工具还在跑不切（会留半截）；
+           只有工具调用没有文字 → 切下一路续跑。工具结果在内核会话里
+           （X-Hermes-Session-Id 透传），换路等价于用户手动发「继续」，不重放工具调用。 */
+        if (stopCtrl.signal.aborted) break;
+        if (fullReply) break;
+        if (runningTools.size) break;
       } finally {
         clearTimeout(timeoutTimer);
         _stopToolHeartbeat();
@@ -2970,7 +3056,14 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
       sendJSON({ error: `所有模型均失败: ${requestError}` });
       cacheEntry.status = 'error'; cacheEntry.error = requestError; cacheEntry.reply = fullReply;
     } else {
-      finalizeAssistantMessage(sessionId, fullReply || (hadToolCalls ? "（已执行工具，未生成文字回复）" : "（模型没有返回内容）"), { tools: responseTools, systemOverride, identity: replyIdentity, queueStatus:fullReply||hadToolCalls?'done':'failed' }, streamId);
+      /* 中途切过就留一句事实：tabs.js 的 splitSysMarkers 会把它抽成「本轮降级 · X」chip，
+         正文里不留这行字。格式必须与内核 conversation_loop 一致，否则正则不认。 */
+      let replyText = fullReply;
+      if (usedIdx > 0 && fullReply && !requestError) {
+        const up = allProviders[usedIdx] || {};
+        replyText = fullReply.replace(/\s+$/, '') + `\n\n本轮已降级到 ${up.model || up.name || '备选模型'}（${up.name || '备选'}）`;
+      }
+      finalizeAssistantMessage(sessionId, replyText || (hadToolCalls ? "（已执行工具，未生成文字回复）" : "（模型没有返回内容）"), { tools: responseTools, systemOverride, identity: replyIdentity, queueStatus:fullReply||hadToolCalls?'done':'failed' }, streamId);
       if (!fullReply && !hadToolCalls) { requestError='模型没有返回内容';sendJSON({error:requestError}); }
       cacheEntry.status = requestError ? 'error' : 'done'; cacheEntry.error = requestError || ''; cacheEntry.reply = fullReply; cacheEntry.tools = responseTools;
     }
@@ -3098,7 +3191,15 @@ function sessionActivity(){
  actCache={at:now,value};
  return value;
 }
-const panelRuntime=new PanelRuntime({receipt:createRestartReceipt({python:join(VENV_BIN,PY_BIN),app:APP_DIR,home:DATA_DIR,varDir:VAR_DIR}),drain:panelDrain,prepare:()=>serviceHealth.refresh(),observation:()=>serviceHealth.snapshot(),activity:sessionActivity,quietSeconds:90,recovery:()=>panelConfigRecovery.status(),root:join(VAR_DIR,'panel-state'),source:GITEA_REPO_DIR,started:START_TIME,available:()=>{const s=serviceHealth.snapshot();return s.gateway.healthy&&s.dashboard.healthy;},busy:()=>serviceHealth.snapshot().gateway.busy===true||activeChatStreams.size>0||panelChatQueue.workers.size>0||panelLibraryReviews.workers.size>0||panelModelChecks.workers.size>0});
+/* 桌面版重启握手（2026-12-01）：Electron 版没有 fnOS、没有 cmd/main、没有 dev/*.sh，
+   面板点重启只能 503。这里只写一个请求文件，真正动手的是 Electron 主进程
+   （它是 monitor 的父进程，能 taskkill 整棵树并重新 spawn）。 */
+const DESKTOP_RESTART_REQUEST=join(VAR_DIR,'desktop-restart.request');
+/* 生产重启脚本必须落持久目录：panelRuntime.source 是 Gitea 裸库路径，里面没有 dev/，
+   而 /vol3/@appcenter/chates 会被 fpk 升级覆盖。这里指到 data/scripts/。 */
+const CHATES_RESTART_SCRIPT=process.env.CHATES_RESTART_SCRIPT||join(DATA_DIR,'scripts','chates-restart.sh');
+const deskRestartRequest=req=>{mkdirSync(VAR_DIR,{recursive:true,mode:0o700});writeFileSync(DESKTOP_RESTART_REQUEST,JSON.stringify({...req,monitor_pid:process.pid,at:new Date().toISOString()})+'\n',{mode:0o600});};
+const panelRuntime=new PanelRuntime({receipt:createRestartReceipt({python:join(VENV_BIN,PY_BIN),app:APP_DIR,home:DATA_DIR,varDir:VAR_DIR}),drain:panelDrain,prepare:()=>serviceHealth.refresh(),observation:()=>serviceHealth.snapshot(),activity:sessionActivity,quietSeconds:90,recovery:()=>panelConfigRecovery.status(),root:join(VAR_DIR,'panel-state'),source:GITEA_REPO_DIR,desktopRestart:process.env.CHATES_DESKTOP==='1'?deskRestartRequest:null,restartScript:CHATES_RESTART_SCRIPT,started:START_TIME,available:()=>{const s=serviceHealth.snapshot();return s.gateway.healthy&&s.dashboard.healthy;},busy:()=>serviceHealth.snapshot().gateway.busy===true||activeChatStreams.size>0||panelChatQueue.workers.size>0||panelLibraryReviews.workers.size>0||panelModelChecks.workers.size>0});
 const handlePanelRuntime=createRuntimeHandler({runtime:panelRuntime,checkToken});
 const handleRestartIngress=createRestartIngress({runtime:panelRuntime,checkToken});
 const observePanelChannels=createChannelRuntime({home:DATA_DIR,gatewayPid:()=>readPid(PID_GATEWAY),hermesBin:HERMES_BIN});
@@ -3437,6 +3538,11 @@ function getHermesTotalMemoryKB() {
 }
 
 let prevState = { gwRun: false, gwHealth: false, dbRun: false, dbHealth: false };
+/* 2026-12-01：健康探针是单发判据（2.5s 超时 + gateway_state 必须 running），
+   事件循环忙一下或 drain 一瞬间就会回落成 unhealthy。实测 00:49:03 判死、00:49:04 又「healthy」、
+   01:04:11 判死、01:04:13 又活 —— 两次都是 1~2 秒的抖动，日志却写成了宕机。
+   改成连续两次探针都判死才记一行，恢复行照旧。 */
+let healthStreak = { gw: 0, db: 0 };
 const spawnTimes = new Map();
 const GRACE_PERIOD_MS = 20000;
 
@@ -3779,13 +3885,15 @@ async function getStatus() {
       }, 3000);
     }
   }
+  healthStreak.gw = (gwRunning && !gwHealthy) ? healthStreak.gw + 1 : 0;
+  healthStreak.db = (dbRunning && !dbHealthy) ? healthStreak.db + 1 : 0;
   if (!prevState.gwRun && gwRunning) log("Gateway started (pid=" + gp + ")");
-  if (gwRunning && prevState.gwHealth && !gwHealthy) log("Gateway port unresponsive (pid=" + gp + ")");
+  if (gwRunning && prevState.gwHealth && !gwHealthy && healthStreak.gw >= 2) log("Gateway port unresponsive (pid=" + gp + ")");
   if (gwRunning && !prevState.gwHealth && gwHealthy) log("Gateway is healthy (pid=" + gp + ")");
 
   if (prevState.dbRun && !dbRunning) log("Dashboard stopped (pid gone)");
   if (!prevState.dbRun && dbRunning) log("Dashboard started (pid=" + dp + ")");
-  if (dbRunning && prevState.dbHealth && !dbHealthy) log("Dashboard port unresponsive (pid=" + dp + ")");
+  if (dbRunning && prevState.dbHealth && !dbHealthy && healthStreak.db >= 2) log("Dashboard port unresponsive (pid=" + dp + ")");
   if (dbRunning && !prevState.dbHealth && dbHealthy) log("Dashboard is healthy (pid=" + dp + ")");
 
   prevState = { gwRun: gwRunning, gwHealth: gwHealthy, dbRun: dbRunning, dbHealth: dbHealthy };
@@ -8955,13 +9063,19 @@ function _saveChannelChanges(id, body){
       } catch {}
     }
     const persona = EXT_PERSONAS[ext.persona] || {};
+    // 窗口问模型自己：面板里填的上下文长度，取不到才回落 128k
+    let _win = DEFAULT_CONTEXT_WINDOW;
+    try {
+      const cfg = await getChatConfig();
+      _win = contextWindowOf(resolveChatProviders(cfg, s.model_override || s.modelOverride || undefined));
+    } catch (_) {}
     const usage = computeSessionUsage(s, {
       extensions: ext,
       persona,
       systemPrompt: UI_CAPABILITIES_PROMPT,
       memoryText,
       localSkillCount,
-      contextWindow: DEFAULT_CONTEXT_WINDOW,
+      contextWindow: _win,
     });
     return new Response(JSON.stringify({ ok: true, usage }), { headers: jsonHeaders() });
   }

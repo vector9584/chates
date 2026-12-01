@@ -16,8 +16,11 @@ var _chatHTML = {};
 var _winFrom = {}, _winTotal = {}, _winBusy = {};
 var CHAT_PAGE = 60;   // 与 MAX_VISIBLE_MSGS 对齐：反正超过 60 条也要折叠
 function _winUrl(sid){
-  if(_winFrom[sid] === undefined) return '/api/sessions/'+encodeURIComponent(sid)+'?tail='+CHAT_PAGE;
-  return '/api/sessions/'+encodeURIComponent(sid)+'?from='+_winFrom[sid];
+  /* 2026-12-01：chan: 只是标签栏的键，后端会话文件叫 <id>.json。带前缀直接问服务端会撞
+     safeId 校验，回 400「无效的记录标识」，控制台一屏红。 */
+  var _rid = _channelRealSid(sid);
+  if(_winFrom[sid] === undefined) return '/api/sessions/'+encodeURIComponent(_rid)+'?tail='+CHAT_PAGE;
+  return '/api/sessions/'+encodeURIComponent(_rid)+'?from='+_winFrom[sid];
 }
 function _winTake(sid, win, count){
   if(win && typeof win.total === 'number'){ _winTotal[sid] = win.total; _winFrom[sid] = win.from; return; }
@@ -862,6 +865,8 @@ function switchSession(aid, sid, e){
 async function delSession(sid, e){
   if(e) e.stopPropagation();
   if(!(await ui.confirm('归档该会话？聊天记录、归类和会话文件会一起保留，可从“已归档”恢复。'))) return;
+  /* 渠道会话是只读预览，不在后端会话表里，归档请求一律不发（2026-12-01，原来会吃 400） */
+  if(_isChannelSid(sid)) { closeTab(sid); return; }
   fetch(apiUrl('/api/sessions/'+encodeURIComponent(sid)), { method:'DELETE', headers: monitorToken?{'X-Monitor-Token':monitorToken}:{} })
     .then(function(r){
       if(!r.ok) return r.json().catch(function(){return {};}).then(function(j){ throw new Error(j.error||'归档失败'); });
@@ -1053,6 +1058,9 @@ function loadSessionMessages(sid, silent, keepScroll, appendOnly){
 function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
   var body = document.getElementById('chatBody');
   if(!body) return;
+  /* 渠道会话的正文只走 /api/workspace-ui/channel-context，通用会话接口里没有这条记录
+     （它在 data/sessions/<归类>/<id>，不在 chat/sessions）——2026-12-01 起直接让出。 */
+  if(_isChannelSid(sid)) return Promise.resolve(false);
   return fetch(apiUrl(_winUrl(sid)), { cache:'no-store', headers: monitorToken?{'X-Monitor-Token':monitorToken}:{} })
     .then(function(r){ if(!r.ok) throw new Error('load'); return r.json(); })
     .then(function(s){
@@ -1201,6 +1209,7 @@ function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
 function patchLastMessage(sid){
   var body = document.getElementById('chatBody');
   if(!body) return;
+  if(_isChannelSid(sid)) return;   /* 渠道会话只读，正文走 channel-context（2026-12-01） */
   return fetch(apiUrl('/api/sessions/'+encodeURIComponent(sid)+'?tail=1'), { cache:'no-store', headers: monitorToken?{'X-Monitor-Token':monitorToken}:{} })
     .then(function(r){ return r.ok ? r.json() : null; })
     .then(function(s){
@@ -1303,7 +1312,7 @@ function loadOlderMessages(sid){
   sid = sid || currentSession;
   var from = _winFrom[sid] || 0;
   var body = document.getElementById('chatBody');
-  if(!from || !body || _winBusy[sid]) return Promise.resolve(false);
+  if(!from || !body || _winBusy[sid] || _isChannelSid(sid)) return Promise.resolve(false);
   var take = Math.min(CHAT_PAGE, from), start = from - take;
   _winBusy[sid] = 1;
   var bar = document.getElementById('chatOlderBar');
@@ -1439,6 +1448,7 @@ function pollSessionSync(){
   if(_channelViewActive) return;
   var sid = currentSession;
   if(!sid) return;
+  if(_isChannelSid(sid)) return;   /* 渠道会话没有 /sync 可言，原来每 3 秒吃一次 400（2026-12-01） */
   // 本窗口正在流式 / 圆桌运行中：DOM 已实时，跳过
   if(_tabStreaming[sid] || (_rtState && _rtState.active && _rtState.sessionId === sid)) return;
   fetch(apiUrl('/api/sessions/'+encodeURIComponent(sid)+'/sync'), { cache:'no-store', headers: monitorToken?{'X-Monitor-Token':monitorToken}:{} })
@@ -1644,6 +1654,23 @@ var SYS_MARKER_PATTERNS = [
 ];
 function splitSysMarkers(text){
   var out = { text: String(text==null ? '' : text), flags: [] };
+  /* 2026-12-01（主人要求）：内核切了备选模型，会在交付正文末尾留一行
+     「本轮已降级到 <模型>（<provider>）」（conversation_loop.py:7115）。
+     以前这行字一直挂在正文最底下，主人一次都没注意到 —— 现在抽成 chip，
+     就排在 .msg-flags 里「上下文已压缩」旁边。历史消息同样生效（正则扫正文）。
+     正文里聊到这句话不会误伤：必须整行、必须以「本轮已降级到」开头。 */
+  out.text = out.text.replace(/^[ \t]*(?:🔄[ \t]*)?本轮已降级到[ \t]*(.+?)[ \t]*（([^）\n]*)）[ \t]*$/gm,
+    function(_, model, prov){
+      var m = String(model||'').trim();
+      var p = String(prov||'').trim().replace(/^custom[:_]/,'');
+      var same = null;
+      for(var k=0;k<out.flags.length;k++) if(out.flags[k].key==='degraded') same = out.flags[k];
+      if(same){ same.count += 1; }
+      else out.flags.push({ key:'degraded', tone:'info', icon:'🔀',
+        label:'本轮降级 · ' + m,
+        hint:'主模型连续失败，这一轮由备选「' + m + '」接的（' + p + '）' });
+      return '';
+    });
   for(var i=0;i<SYS_MARKER_PATTERNS.length;i++){
     var p = SYS_MARKER_PATTERNS[i], n = 0;
     out.text = out.text.replace(p.re, function(){ n++; return ''; });
@@ -2051,14 +2078,19 @@ function _imgSizing(src){
    渲染前把没量过的缩略图用离屏 Image 先量一遍（最多 40 张、最多等 800ms），
    量到就把框占好再画，画面从第一帧起就不动。 */
 var _dimTried = {};
+/* 2026-12-01：这里也从原文扒 `![](...)`，但**不经过 markdown 的 src 守卫**——占位写法
+   `![图](图片地址)` 会被当成相对路径拿去离屏 new Image() 预量，于是每次进会话都 GET
+   /app/chates/%E5%9B%BE%E7%89%87%E5%9C%B0%E5%9D%80 → 404（渲染那条早降级成文字了，请求却照发）。
+   放行规则与 markdown.js 的守卫保持同一套：http(s)/data:/blob:/绝对路径/相对 ./ ../。 */
+function _imgSrcOk(u){ return /^(?:https?:|data:|blob:|\/|\.\.?\/)/i.test(String(u || '')); }
 function _msgImgUrls(m){
   /* 图片不是独立字段：贴纸/图片是正文里的 markdown，老附件走 splitContent。
      两条都要扒，否则量尺寸的量一批、渲染的渲染另一批，等于白量。 */
   var out = [], c = (m && m.content) || '', re = /!\[[^\]]*\]\(([^)\s]+)\)/g, mm;
-  while((mm = re.exec(c))) { if(mm[1]) out.push(mm[1]); }
+  while((mm = re.exec(c))) { if(mm[1] && _imgSrcOk(mm[1])) out.push(mm[1]); }
   try{
     var p = splitContent(c);
-    (p.images || []).forEach(function(u){ if(u) out.push(chatThumbSrc(u)); });
+    (p.images || []).forEach(function(u){ if(u && _imgSrcOk(u)) out.push(chatThumbSrc(u)); });
   }catch(e){}
   var seen = {}, uniq = [];
   out.forEach(function(u){ if(u && !seen[u]){ seen[u] = 1; uniq.push(u); } });

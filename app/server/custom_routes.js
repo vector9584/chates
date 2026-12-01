@@ -25,6 +25,8 @@ import {
   oauthConfig,
   startAuth,
   handleCallback,
+  lastPendingState,
+  probeGistAccess,
   createIssueAsUser,
   buildIssueBody,
   areaToLabel,
@@ -42,6 +44,7 @@ import { createGhSession } from "./gh-session.js";
 import { lastProfileSync } from "./panel-workspace.js";
 import * as nodeFs from "node:fs";
 import * as nodePath from "node:path";
+import { startPreview, stopPreview, previewState, servePreview } from "./preview_server.js";
 
 /* ── 拉回来的内容怎么落地 ───────────────────────────────────────
  *
@@ -1478,6 +1481,29 @@ async function handleCustomRouteScoped(req) {
   //      落 DATA_DIR/var/issues/issues.jsonl，前端再静默推一份到星图（REPORT_URL）。
   //   ② GitHub OAuth（下面的 /api/issue/github）：登录后以本人名义直接建 issue。
   // 全量开发仓（本机自用）只留 ②；发布版必须留 ①，否则新用户一件都提不了。
+  // ── 本地预览服务（单实例，2026-12-01）──
+  // POST   /api/preview-server {dir}  启动或切换预览目录（复用同一 token，不产生第二个实例）
+  // GET    /api/preview-server        查当前状态
+  // DELETE /api/preview-server        停止
+  // GET    /pf/<token>/<subpath>      直出静态文件，供 iframe 内嵌浏览器使用
+  if (path === "/api/preview-server") {
+    try {
+      if (method === "GET") return new Response(JSON.stringify({ ok: true, state: previewState() }), { headers: jsonHeaders() });
+      if (method === "DELETE") return new Response(JSON.stringify({ ok: true, stopped: stopPreview() }), { headers: jsonHeaders() });
+      if (method === "POST") {
+        const body = await req.json().catch(() => ({}));
+        const r = startPreview(String(body.dir || ""));
+        return new Response(JSON.stringify({ ok: true, ...r }), { headers: jsonHeaders() });
+      }
+    } catch (e) {
+      return new Response(JSON.stringify({ ok: false, error: e?.message || "启动失败" }), { status: 400, headers: jsonHeaders() });
+    }
+  }
+  {
+    const previewResponse = await servePreview(path);
+    if (previewResponse) return previewResponse;
+  }
+
   if (path === "/api/issue/taxonomy" && method === "GET") {
     return new Response(JSON.stringify({ ok: true, taxonomy: ISSUE_TAXONOMY }), { headers: jsonHeaders() });
   }
@@ -1569,6 +1595,16 @@ async function handleCustomRouteScoped(req) {
       });
     }
     return new Response(null, { status: 302, headers: { Location: a.url, "Cache-Control": "no-store" } });
+  }
+
+  /* 中转模式下前端拿不到 state：授权页在 <chates-relay-host> 上显示「授权成功」就停住，
+     不回跳本机，而 state 只在那一跳的地址栏里，弹窗跨域读不到。
+     前端点完登录后问一次这里，拿到 state 再去 /poll 要 token —— 少了这一步，
+     用户看到的永远是「GitHub 说授权成功，面板还是没登录」。 */
+  if (path === "/api/auth/github/pending" && method === "GET") {
+    return new Response(JSON.stringify({ ok: true, state: lastPendingState() }), {
+      headers: jsonHeaders({ "Cache-Control": "no-store" }),
+    });
   }
 
   if (path === "/api/auth/github/callback" && method === "GET") {
@@ -1799,16 +1835,23 @@ async function handleCustomRouteScoped(req) {
       );
     }
     // gist 权限是后加的：老 cookie 里的 token 只有 public_repo，推上去会 404。
-    // 这里先判 scope，缺了就明确告诉用户"重新授权"，不要让他看到一个莫名其妙的错误。
+    // 而且中转模式下 cookie 里的 scope 字段可能本来就是空串（取不到），据此拒绝
+    // 会误伤明明有权限的 token。所以字符串只当快路径，真判据是下面这次探针。
+    // 拿不到 scope），而 token 本身未必没有权限。字符串说了不算，拿 token 打一次
+    // /gists 才是真的：200 就放行，401/403 才让用户重新授权。
     if (!String(sess.scope || "").split(/[,\s]+/).includes("gist")) {
-      return new Response(
-        JSON.stringify({
-          ok: false,
-          need_reauth: true,
-          error: "当前登录没有 gist 权限，请退出后重新登录授权",
-        }),
-        { status: 403, headers: jsonHeaders({ "Cache-Control": "no-store" }) }
-      );
+      const probe = await probeGistAccess(sess.token);
+      if (!probe.ok) {
+        const reauth = probe.status === 401 || probe.status === 403;
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            need_reauth: reauth,
+            error: probe.error || "当前登录没有 gist 权限，请退出后重新登录授权",
+          }),
+          { status: 403, headers: jsonHeaders({ "Cache-Control": "no-store" }) }
+        );
+      }
     }
     const r = await pushAll(sess.token, {
       dataDir: DATA_DIR,

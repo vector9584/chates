@@ -333,6 +333,14 @@ function renderMarkdown(text, streaming){
   }
   catch(e){ html = escapeHtml(src); }
   html = window.DOMPurify ? window.DOMPurify.sanitize(html, { ADD_ATTR:['target'] }) : html;
+  /* 2026-12-01：src 里只有一个词（`![图](图片地址)` 这种占位）根本不是图片，浏览器会当相对
+     路径去 GET，于是 /app/chates/%E5%9B%BE%E7%89%87%E5%9C%B0%E5%9D%80 404。注释那条已在
+     预处理里剥掉，这里是兜底：只放行 http(s)/data:/blob:/绝对路径/相对 ./ ../，其余降级成文字。 */
+  html = html.replace(/<img\b[^>]*\bsrc="([^"]*)"[^>]*>/gi, function(tag, s){
+    if(/^(?:https?:|data:|blob:|\/|\.\.?\/)/i.test(s)) return tag;
+    var alt = (tag.match(/\balt="([^"]*)"/i) || [])[1] || '';
+    return '<span class="md-img-broken">' + (alt && typeof escapeHtml === 'function' ? escapeHtml(alt) : (alt || s)) + '</span>';
+  });
   html = inlineAudioPlayers(html);
   html = html.replace(/<a[^>]*href="mailto:[^"]*"[^>]*>(.*?)<\/a>/gi, '$1');
   // Use a stable URL for generated pictures even when emitted as Markdown.

@@ -337,13 +337,41 @@ export function resolveModelRoutes(config,override){
   if(!provider||!provider.enabled)throw Error('会话所选模型服务已停用或不存在，请重新选择');
   const model=override.model&&override.model!=='auto'?override.model:provider.model;
   if(!provider.models.some(m=>m.id===model&&m.enabled!==false))throw Error('会话所选模型已停用或不在列表中，请重新选择');
-  return [{...provider,model,viaGateway:true,gatewayProvider:'custom:'+provider.id}];
+  /* 2026-12-01【一晚上回退全失效的真因】
+     这个分支原来直接 return 单条 —— 会话只要在面板上选过模型/服务，就会进这里，
+     面板配的「备用顺序」完全不参与，于是主模型一超时就是「没有更多备选，本轮中断」。
+     实测：无 override 链长 4 条；带 override 链长 1 条。12 次超时全撞在这。
+     现在：会话所选排第一，后面照常接 config.fallbacks（跳过自己、去重）。 */
+  const _chain=[{...provider,model,viaGateway:true,gatewayProvider:'custom:'+provider.id}];
+  for(const fb of (Array.isArray(config.fallbacks)?config.fallbacks:[])){
+   const pid=String(fb.provider||'').replace(/^custom:/,'');
+   if(pid===provider.id)continue;
+   const p=config.providers.find(x=>x.id===pid);
+   if(!p||!p.enabled)continue;
+   const m=fb.model||p.model;
+   if(!p.models.some(x=>x.id===m&&x.enabled!==false))continue;
+   if(_chain.some(c=>c.id===p.id&&c.model===m))continue;
+   _chain.push({...p,model:m,viaGateway:true,gatewayProvider:'custom:'+p.id});
+  }
+  return _chain;
  }
  if(!config.primary?.provider||!config.primary?.model)throw Error('请先设置默认服务和模型');
  const primaryId=config.primary.provider.replace(/^custom:/,'');
  const provider=config.providers.find(p=>p.id===primaryId);
  if(provider&&(!provider.enabled||!provider.models.some(m=>m.id===config.primary.model&&m.enabled!==false)))throw Error('默认模型路线已失效，请检查模型配置');
- // Gateway owns its fallback chain. Monitor must not retry the entire agent
- // conversation against another provider after tools may already have run.
- return [{...(provider||{id:config.primary.provider,name:config.primary.provider}),model:config.primary.model,viaGateway:true}];
+ // 2026-12-01：主人「我只要回退有用就行」。原来这里只返回主模型一条，注释写着
+ // 「Gateway owns its fallback chain」——但实测网关对「上游一直不吐字节」的流
+ // 没有任何判定，它就一直等；hermes.log 里 fallback 计数常年 0，回退链等于不存在。
+ // 现在把 config.fallbacks 一起返回：monitor 自己的 provider 循环在空闲超时后
+ // 会 abort 这一条并接着打下一个（界面上会看到「主模型超时，切换备选: X」）。
+ const chain=[{...(provider||{id:config.primary.provider,name:config.primary.provider}),model:config.primary.model,viaGateway:true}];
+ for(const fb of (Array.isArray(config.fallbacks)?config.fallbacks:[])){
+  const pid=String(fb.provider||'').replace(/^custom:/,'');
+  const p=config.providers.find(x=>x.id===pid);
+  if(!p||!p.enabled)continue;
+  const model=fb.model||p.model;
+  if(!p.models.some(m=>m.id===model&&m.enabled!==false))continue;
+  chain.push({...p,model,viaGateway:true,gatewayProvider:'custom:'+p.id});
+ }
+ return chain;
 }
