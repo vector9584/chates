@@ -436,8 +436,35 @@ function createMainWindow() {
     if (url.startsWith(`http://${HOST}:${PORT}`)) {
       return { action: 'allow' };
     }
+    // 2026-12-01 修正：以前这里对非本机地址一律「打开系统浏览器 + 拒绝新窗」。
+    // GitHub 登录是 window.open(name) 之后靠脚本再设 location 跳转的，Electron 拿到
+    // 的首个地址是 about:blank（不带 http 前缀），于是走进了这个分支 —— 弹窗被 deny，
+    // 用户看到的就是一扇停在 about:blank 的空窗：既不跳 GitHub，也不会自己关，
+    // 授权页根本没出现。about:blank / data:text/html 这类空白起始页必须放行，
+    // 后面的真实跳转由 will-navigate 判站内外。
+    if (url === 'about:blank' || url.startsWith('data:text/html')) {
+      return { action: 'allow' };
+    }
     shell.openExternal(url);
     return { action: 'deny' };
+  });
+
+  // 放行进来之后，真正的跳转在这里分拣：GitHub 授权页留在小窗里（要用户输账号、
+  // 要接回跳），其他站外地址仍旧交给系统浏览器，小窗自己关掉。
+  mainWindow.webContents.on('did-create-window', (child) => {
+    const wc = child.webContents;
+    const isAuthFlow = (u) =>
+      /^https:\/\/([a-z]+\.)?github\.com\//.test(u) ||
+      /^https:\/\/agent\.ruibing\.wang\//.test(u) ||
+      u.startsWith(`http://${HOST}:${PORT}`);
+    wc.on('will-navigate', (e, u) => {
+      if (isAuthFlow(u)) return;
+      e.preventDefault();
+      try { shell.openExternal(u); } catch {}
+      try { child.close(); } catch {}
+    });
+    // 同一个 window.open(name) 复用已有窗口时不会再触发 did-create-window，
+    // 所以这里的监听只负责「第一次开窗」；后续跳转仍走 will-navigate。
   });
 
   // 窗口可见性必须可观测。`ready-to-show` 只在页面完成首帧绘制后才触发，
