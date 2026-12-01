@@ -111,10 +111,25 @@ function termAppend(raw){
   }
   _termAppendMark=last;
   if(html) el.insertAdjacentHTML('beforeend', html);
-  // 未上滚时跟随底部
-  if(el.scrollTop+el.clientHeight>=el.scrollHeight-60) el.scrollTop=el.scrollHeight;
+  /* 2026-12-01（主人第 1 条）：以前只在「已经贴底」时跟随，可面板藏在别的 tab 里时
+     clientHeight/scrollHeight 都是 0 —— 判断恒为 false，scrollTop 永远停在 0，
+     切回终端看到的是缓冲区最顶上那片空白，得自己往下拖才看得见提示符。
+     现在：不可见（clientHeight=0）就记待跟随，真正显示时由 termEnsureBottom 补一次。 */
+  if(!el.clientHeight){ _termPendingBottom=true; return; }
+  if(el.scrollTop+el.clientHeight>=el.scrollHeight-60 || _termPendingBottom){
+    el.scrollTop=el.scrollHeight; _termPendingBottom=false;
+  }
 }
 var _termAppendMark=0;
+var _termPendingBottom=false;
+/* 面板/tab 刚变成可见时调用：布局还没算完，等两帧再贴底 */
+function termEnsureBottom(){
+  function hit(){ var el=document.getElementById('termOutput'); if(!el) return; el.scrollTop=el.scrollHeight; _termPendingBottom=false; }
+  hit();
+  try{ requestAnimationFrame(function(){ hit(); requestAnimationFrame(hit); }); }catch(_){}
+  setTimeout(hit,120);
+  if(typeof termResize==='function') termResize(true);
+}
 function termConnect(){
   if(_termWs && _termWs.readyState<=1) return;
   var proto = location.protocol==='https:'?'wss:':'ws:';
@@ -185,7 +200,11 @@ function termSend(){
   var cmd=input.value;
   input.value='';
   if(!_termWs||_termWs.readyState!==1){ toast('终端未连接','error'); return; }
-  _termWs.send(JSON.stringify({type:'input',data:cmd+'\n'}));
+  /* 2026-12-01（主人第 1 条）：原来发 '\n'。ConPTY（Windows）只把 CR 当成回车键，
+     单个 LF 进了输入缓冲区却不提交 —— 字全上屏、命令一条也不执行，正是「lsdirslsclean」
+     连成一串的由来。改发 '\r'（等同真按 Enter）；POSIX 侧 tty 的 ICRNL 会把它翻成换行，两边都通。 */
+  _termWs.send(JSON.stringify({type:'input',data:cmd+'\r'}));
   // PTY 下 bash 自行回显，无需本地回显（否则会重复显示）
   if(cmd.trim()){ _termHist.push(cmd); if(_termHist.length>100) _termHist.shift(); _termHistIdx=-1; }
+  try{ input.focus(); }catch(_){}
 }

@@ -16,19 +16,59 @@ function syncWorkspaceEdge(){
     for(let element of chat.querySelectorAll('.chat-header, .session-tabs')) observer.observe(element);
   }
 }
-function toggleWorkspace(){
+function wsPanelOpen(){
+  var panel=document.getElementById('workspacePanel');
+  return !!(panel&&panel.classList.contains('open'));
+}
+function openWorkspace(){
   var panel=document.getElementById('workspacePanel');
   if(!panel) return;
-  panel.classList.toggle('open');
-  var btn=document.getElementById('wsPanelToggle');
-  if(btn) btn.classList.toggle('active', panel.classList.contains('open'));
-  if(panel.classList.contains('open')){
-    syncWorkspaceEdge();
-    if(panel.querySelector('#ws-files.active')) fmRefresh();
-    else if(panel.querySelector('#ws-outline.active')) loadOutline();
-  }
-  /* 2026-12-01：面板开合会改变聊天区可用宽度，拖拽条跟着显隐。 */
+  panel.classList.add('open');
+  syncWorkspaceEdge();
+  if(panel.querySelector('#ws-files.active')) fmRefresh();
+  else if(panel.querySelector('#ws-outline.active')) loadOutline();
+  else if(panel.querySelector('#ws-terminal.active')&&typeof termEnsureBottom==='function') termEnsureBottom();
   if(typeof wsSyncResizer==='function') wsSyncResizer();
+  syncWsToggleState();
+}
+function closeWorkspace(){
+  var panel=document.getElementById('workspacePanel');
+  if(!panel) return;
+  panel.classList.remove('open');
+  if(typeof wsSyncResizer==='function') wsSyncResizer();
+  syncWsToggleState();
+}
+function toggleWorkspace(){
+  if(wsPanelOpen()) closeWorkspace(); else openWorkspace();
+}
+/* 折叠按钮的三态显示（2026-12-01 主人第 7 条）：
+   data-ws-state 0=全收 1=只剩工作区 2=只剩预览 3=工作区+预览 */
+function syncWsToggleState(){
+  var btn=document.getElementById('wsPanelToggle');
+  if(!btn) return;
+  var ws=wsPanelOpen();
+  var pv=(typeof pfIsOpen==='function')&&pfIsOpen();
+  btn.classList.toggle('active',ws||pv);
+  var s=ws&&pv?3:(pv?2:(ws?1:0));
+  btn.setAttribute('data-ws-state',String(s));
+  btn.setAttribute('data-tip',s===3?'工作区 + 预览都开着 · 点击折叠工作区'
+    :s===2?'只剩预览 · 点击折叠预览'
+    :s===1?'只剩工作区 · 点击折叠工作区'
+    :'全部收起 · 点击打开工作区');
+}
+/* 三态循环（主人原话）：点一下折叠工作区 → 再点一下折叠预览（如果有页面打开）
+   → 再点一下工作区和预览都打开。没有预览时退化成开/关。 */
+async function cycleWorkspacePanels(){
+  var ws=wsPanelOpen();
+  var pv=(typeof pfIsOpen==='function')&&pfIsOpen();
+  if(ws&&pv){ closeWorkspace(); return; }
+  if(pv){ if(typeof pfClose==='function') pfClose(); return; }
+  if(!ws){
+    openWorkspace();
+    if(typeof pfHasPage==='function'&&pfHasPage()&&typeof pfReopen==='function') await pfReopen();
+    return;
+  }
+  closeWorkspace();
 }
 
 /* ── 拖拽分栏（2026-12-01）──
@@ -125,6 +165,9 @@ function wsSwitchTab(btn, key){
   btn.classList.add('active');
   document.querySelectorAll('.ws-pane').forEach(function(p){ p.classList.remove('active'); });
   var pane=document.getElementById('ws-'+key); if(pane) pane.classList.add('active');
+  /* 2026-12-01（主人第 1 条）：切到终端这一下才真正有高度，必须补一次贴底，
+     否则打开就看到缓冲区顶上的空白，要自己往下拖。 */
+  if(key==='terminal'&&typeof termEnsureBottom==='function') termEnsureBottom();
   if(key==='files') fmRefresh();
   if(key==='outline') loadOutline();
 }

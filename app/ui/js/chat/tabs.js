@@ -9,6 +9,8 @@ var _openTabs = [];
 var _tabDrafts = {};
 var _tabStreaming = {};
 var _chatHTML = {};
+/* 2026-12-01：每个会话「上次快照时间」，流式路径按 1s 节流序列化（见 panel-durable renderTurn） */
+var _chatSnapAt = {};
 /* 会话消息窗口化（2026-11-20 用户要求：别一次性注入全部消息）。
    进会话只取最后一页，滚到顶再往前取一页 —— 长会话/多图会话首屏不用再建几百个气泡，
    输入框不再等 2~3 秒。_winFrom 是已渲染窗口的起始序号（0 = 已经到第一条），

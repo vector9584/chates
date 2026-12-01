@@ -245,6 +245,18 @@
     } catch { /* 状态拿不到就走令牌，别把入口堵死 */ }
     if (!configured) { openTokenLogin(); return; }
     const url = API + '/auth/github/start?return_to=' + encodeURIComponent(back);
+    /* 2026-12-01 晚（对话 3）：移动端一律整页跳转，不开小窗。
+       `if (!w)` 这条兜底判的是「有没有拿到句柄」，而 iOS Safari / Android Chrome
+       拿到的是非 null 的 WindowProxy，只是对它的 location 赋值被拦下 —— 窗口停在
+       about:blank，手机上看到的就是一片白。只有微信/QQ 内置浏览器才真返回 null，
+       所以按句柄判空永远兜不到移动端。pointer:fine 判据顺带覆盖了平板和触屏笔电。 */
+    const isMobile = /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+      || (window.matchMedia && !window.matchMedia('(pointer:fine)').matches);
+    if (isMobile) {
+      try { sessionStorage.setItem('chates:gh-from-avatar', '1'); } catch { /* 隐私模式禁用存储，照跳 */ }
+      location.href = url;   // 整页跳转，回来靠 return_to 落回原页面
+      return;
+    }
     /* 2026-12-01：窗口先开空的，再设地址。直接 window.open(跨站地址) 时，
        桌面壳（Electron）拿到的是 about:blank、被窗口策略拒掉；网页端则会被浏览器
        的弹窗/跳转拦截按情况掐掉。先开空窗拿到句柄，再赋值 location，两边都是

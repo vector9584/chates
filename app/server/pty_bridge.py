@@ -296,7 +296,12 @@ def _main_win(args) -> int:
                 _log("控制帧执行失败: %s" % exc)
         if leftover:
             try:
-                proc.write(leftover.decode("utf-8", "replace"))
+                # 2026-12-01（主人第 1 条）：ConPTY 只把 CR 当回车提交；前端已改发 CR，
+                # 这里再兜一层 —— 粘贴/批量输入里的裸 LF 一律翻成 CRLF，否则只回显不执行。
+                txt = leftover.decode("utf-8", "replace")
+                if "\n" in txt:
+                    txt = txt.replace("\r\n", "\n").replace("\n", "\r\n")
+                proc.write(txt)
             except Exception as exc:
                 _log("ConPTY write 异常: %s" % exc)
                 break

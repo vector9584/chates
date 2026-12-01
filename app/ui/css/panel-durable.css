@@ -226,11 +226,12 @@ body.theme-dark #page-cron #cronTabs .btn.primary:hover{ color:var(--on-dark-ok)
    这里只把外壳 padding 收到与 .ws-outline-list 的 12px 水平内边距对齐。 */
 .rail-filter.ws-outline-filter{padding:10px 12px 0}
 .ws-outline-nomatch{padding:14px 4px;font-size:12px;color:var(--text3);text-align:center}
-/* ── 内嵌浏览器预览器（2026-12-01）──
-   PC：fixed 覆盖层，左边界由 JS 贴到 pane 右边界，向右铺满，像网页一样铺到右边。
-   移动端：底部 56vh，保留原来「预览在下方」的手感。
+/* ── 内嵌浏览器预览器（2026-12-01，主人第 2 条改版）──
+   位置：.page-container 的最后一个 flex 子节点 —— 工作区面板右边再开一栏，
+   和聊天区、工作区同一行，先天就在 global-topbar 下面，永远压不到 header。
+   工作区关掉时预览自动吃掉整行（flex:1 1 auto）。
    iframe 指 /pf/<token>/，页面里的 JS 能真跑（不像 /api/preview 那套带沙箱 CSP）。 */
-.pf-browser{position:fixed;top:0;right:0;bottom:0;z-index:60;display:flex;flex-direction:column;background:var(--bg2,#fff);border-left:1px solid var(--line,#e5e7eb);box-shadow:-8px 0 24px rgba(0,0,0,.08)}
+.page-container>.pf-browser{position:relative;inset:auto;flex:1 1 auto;min-width:300px;max-width:none;display:flex;flex-direction:column;background:var(--bg2,#fff);border-left:1px solid var(--line,#e5e7eb);z-index:2;box-shadow:none;overflow:hidden}
 .pf-browser[hidden]{display:none}
 .pf-bar{display:flex;gap:8px;align-items:center;padding:8px 10px;border-bottom:1px solid var(--line,#e5e7eb);flex-shrink:0}
 .pf-addr{flex:1;min-width:0;font:inherit;font-size:13px;padding:6px 10px;border:1px solid var(--line,#e5e7eb);border-radius:8px;background:var(--bg1,transparent);color:inherit}
@@ -241,12 +242,13 @@ body.theme-dark #page-cron #cronTabs .btn.primary:hover{ color:var(--on-dark-ok)
 .pf-code{flex:1;margin:0;padding:14px 16px;overflow:auto;font:12.5px/1.65 ui-monospace,Menlo,Consolas,"Courier New",monospace;white-space:pre;background:#0f1115;color:#e6edf3;tab-size:2}
 .pf-code[hidden]{display:none}
 @media (max-width:768px){
- .pf-browser{top:auto;left:0;right:0;bottom:0;height:56vh;border-left:0;border-top:1px solid var(--line,#e5e7eb);box-shadow:0 -8px 24px rgba(0,0,0,.12)}
+ /* 移动端：预览也是 header 以下整屏浮层，压在工作区之上（z 41 > 40），
+    关掉预览就退回工作区。绝不 fixed 到视口顶 —— 那会盖住 header。 */
+ .page-container>.pf-browser{position:absolute;inset:0;flex:none;width:auto;min-width:0;z-index:41;border-left:0}
 }
 
-/* 预览分栏（2026-12-01）：打开右侧浏览器时，文件列表让出 38% 给预览 */
-#ws-files.pf-split{max-width:38%;flex:0 0 38%}
-@media(max-width:768px){#ws-files.pf-split{max-width:none;flex:1 1 auto}}
+/* 预览分栏（2026-12-01）：真分栏之后文件列表不必再让宽度，这条规则只留给旧版兜底 */
+#ws-files.pf-split{max-width:none;flex:1 1 auto}
 
 /* 文件列表分页条（2026-12-01）：原本是个裸 div，贴在列表末尾跟着滚，
    在右下角像个野按钮。只有目录超过一页（80 项）才出现，改成吸在列表区底部。 */

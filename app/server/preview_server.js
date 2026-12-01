@@ -10,7 +10,8 @@
 //
 // 单实例语义：再次「启动服务」只换目录、不换 token。已打开的 iframe 地址不变，
 // 刷新就看到新目录的内容，不会在浏览器里堆出第二个预览实例。
-import { existsSync, statSync, readFileSync } from "node:fs";
+import { existsSync, statSync, readFileSync, createReadStream } from "node:fs";
+import { Readable } from "node:stream";
 import { join, extname, normalize, resolve as pathResolve, sep } from "node:path";
 import { randomBytes } from "node:crypto";
 
@@ -71,9 +72,12 @@ export function stopPreview() {
 // 返回 Response 表示已处理；返回 null 表示不是预览路由，交回上游。
 export async function servePreview(pathname) {
   if (!current) return null;
-  const prefix = `/pf/${current.token}/`;
-  if (!pathname.startsWith(prefix)) return null;
-  let rel = pathname.slice(prefix.length);
+  /* 2026-12-01（主人第 5 条）：NAS 走 /app/chates/ 门户前缀时，路径可能带着前缀进来。
+     不再要求 pathname 以 /pf/ 开头，而是就地定位 "<任意前缀>/pf/<token>/"，再切出相对路径。
+     token 不匹配（别的实例/旧地址）直接交回上游。 */
+  const m = new RegExp("/pf/" + current.token + "/").exec(pathname);
+  if (!m) return null;
+  let rel = pathname.slice(m.index + m[0].length);
   try {
     rel = decodeURIComponent(rel);
   } catch {
@@ -91,14 +95,22 @@ export async function servePreview(pathname) {
     if (!existsSync(file)) {
       return new Response(`not found: ${rel}`, { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
     }
-    const body = readFileSync(file);
+    const st = statSync(file);
+    /* 2026-12-01（主人第 6 条·内存）：以前一律 readFileSync 整份进内存再 new Response，
+       视频/大图/几十 MB 的 HTML 一次就把 RSS 顶上去。>1MB 改成流式直出。 */
+    const body = st.size > 1024 * 1024
+      ? Readable.toWeb(createReadStream(file))
+      : readFileSync(file);
     return new Response(body, {
       status: 200,
       headers: {
         "content-type": MIME[extname(file).toLowerCase()] || "application/octet-stream",
         // 边改边看：不留缓存，否则保存后刷新还是旧页面
         "cache-control": "no-store, must-revalidate",
-        "x-preview-root": base,
+        "content-length": String(st.size),
+        /* 原实现这里塞了 "x-preview-root": 绝对路径 —— 路径里有中文（未命名文件夹）
+           就撞上 HTTP header 只接受 ByteString 的硬限制，整条请求 500：
+           "character at index 51 has a value of 26410"（26410 = 未）。前端没读这个头，删掉。 */
       },
     });
   } catch (e) {

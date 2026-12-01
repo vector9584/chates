@@ -662,14 +662,31 @@
      * 成功；后端内部会在服务器上轮询，最长等 40 秒。
      */
     if (pending && !ok && !err) {
+      /* 2026-12-01 晚（对话 3）：头像菜单在移动端走整页跳转（见 panel-gh-user.js doLogin），
+         回来时不该顺手弹出「问题反馈」——他只点了个登录。带这个标记就只确认登录、
+         播一下结果，让头像自己刷新。桌面小窗那条路不受影响。 */
+      var fromAvatar = false;
+      try {
+        fromAvatar = sessionStorage.getItem('chates:gh-from-avatar') === '1';
+        if (fromAvatar) sessionStorage.removeItem('chates:gh-from-avatar');
+      } catch (e) { /* 存储被禁用就当没这个标记 */ }
       var ask = function () {
-        open();
+        if (!fromAvatar) open();
         var ov = document.querySelector('.pw-issue-ov');
         var card = ov && ov.querySelector('.pw-issue-card');
         if (card) showMsg(card, '正在确认 GitHub 授权…', '');
         fetch(url('/api/auth/github/poll?state=' + encodeURIComponent(pending)), {
           credentials: 'same-origin', cache: 'no-store'
         }).then(function (r) { return r.json(); }).then(function (j) {
+          if (fromAvatar) {
+            if (j && j.ok) {
+              try { window.dispatchEvent(new CustomEvent('chates:gh-login')); } catch (e) {}
+              if (typeof window.toast === 'function') window.toast('GitHub 已登录' + (j.login ? '：' + j.login : ''));
+            } else if (typeof window.toast === 'function') {
+              window.toast('GitHub 授权没有完成：' + ((j && j.error) || '未知原因'));
+            }
+            return;
+          }
           var c2 = document.querySelector('.pw-issue-card');
           if (!c2) return;
           if (j && j.ok) {

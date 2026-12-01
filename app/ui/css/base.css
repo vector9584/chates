@@ -1033,11 +1033,12 @@
       /* 工作区面板：桌面 340px 在 390 宽手机上几乎吃满屏（87%），显得过宽。
          手机端收窄到 min(78vw, 300px)：390 屏→300px(77%)，360 屏→281px，
          仍留出左侧聊天区可见。桌面不受影响。 */
-      /* 2026-12-01：移动端不并排、不拖拽 —— 整屏占满，聊天区与面板上下/前后切换。
-         竖线整条隐藏（拖拽在触摸屏上跟滚动打架）。 */
+      /* 2026-12-01（主人第 3 条）：移动端工作区 = header 以下整屏浮层。
+         absolute 定位在 .page-container 内（该容器本来就在 global-topbar 下方），
+         所以聊天区被完全盖住、输入框不会再被挤在左边一条缝里，也永远压不到 header。 */
       .ws-resizer{display:none!important}
-      .page-container>.workspace-panel{width:100%!important;flex:1 1 auto}
-      #workspacePanel.workspace-panel{width:min(78vw,300px);max-width:none}
+      .page-container>.workspace-panel{position:absolute;inset:0;width:100%!important;max-width:none;flex:none;z-index:40;border-left:0;box-shadow:none}
+      #workspacePanel.workspace-panel{width:100%;max-width:none}
       .chat-rail{position:fixed;left:0;top:0;height:100vh;height:100dvh;width:280px;z-index:200;transform:translateX(-100%);box-shadow:none}
       .chat-rail.hidden{width:280px;border-right:none}
       .chat-rail.open{transform:translateX(0);box-shadow:4px 0 24px rgba(0,0,0,.15)}
@@ -1586,7 +1587,7 @@
     .ws-preview-body .md-text pre{overflow:auto}
     .ws-term-toolbar{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border)}
     .ws-term-status{font-size:12px;color:var(--text2)}
-    .ws-term-output{flex:1;overflow-y:auto;padding:10px;font-family:'JetBrains Mono',monospace;font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-all;background:var(--term-bg);color:var(--term-text)}
+    .ws-term-output{flex:1;min-height:0;overflow-y:auto;padding:10px;font-family:'JetBrains Mono',monospace;font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-all;background:var(--term-bg);color:var(--term-text)}
     .ws-term-input-row{display:flex;align-items:center;gap:6px;padding:8px 10px;border-top:1px solid var(--border)}
     .ws-term-prompt{font-family:monospace;font-size:13px;color:var(--accent)}
     .ws-term-input{flex:1;background:transparent;border:none;outline:none;color:var(--text);font-family:'JetBrains Mono',monospace;font-size:13px}
@@ -2213,3 +2214,11 @@ body.theme-dark{
 .tool-code .hl-dec{color:var(--hl-dec)}
 /* 类型词标题省掉后，块值不必再留上方空隙 */
 .tool-f.no-k > .tool-f-v{margin-top:0}
+
+/* 2026-12-01（主人第 3 条·真因）：移动端的工作区覆盖规则原先写在文件前段（~1038 行），
+   被后段（~1543 行）同选择器的桌面规则按「后出现者赢」盖掉 —— 结果 position 还是 relative，
+   面板留在 flex 流里 width:100% ，聊天区被挤成 0 宽，输入框只剩 8px。
+   这里用 aside 提一级选择器 + !important 收口，且放在文件最后，保证赢。 */
+@media (max-width:768px){
+  .page-container>aside.workspace-panel{position:absolute!important;inset:0;width:100%!important;max-width:none!important;flex:none!important;z-index:40;border-left:0;box-shadow:none}
+}

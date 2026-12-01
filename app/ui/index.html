@@ -39,7 +39,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="小肥鱼">
-  <link rel="stylesheet" href="css/base.css?v=2409b06fb8">
+  <link rel="stylesheet" href="css/base.css?v=98e9ce4fdd">
   <link rel="stylesheet" href="css/ui-components.css?v=9ca04aa02d">
 <script src="scripts/marked.min.js?v=606c428a1a"></script>
 <script src="scripts/purify.min.js?v=fd4f07a2e5"></script>
@@ -153,8 +153,8 @@
               <button id="chReturnBtn" class="btn" style="display:none;margin-left:auto;flex-shrink:0" onclick="exitChannelView()" title="退出通道会话，返回正常会话">← 返回</button>
             </div>
             <div class="right">
-              <button class="tool-btn" id="wsPanelToggle" data-tip="工作区面板" onclick="toggleWorkspace()" style="width:32px;height:32px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg></button>
               <button class="tool-btn" id="multiTabsBtn" data-tip="多会话标签栏" aria-label="显示多会话标签" aria-expanded="false" aria-controls="sessionTabs" onclick="toggleSessionTabsBar()" style="width:32px;height:32px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></button>
+              <button class="tool-btn" id="wsPanelToggle" data-tip="工作区 / 预览（点击循环：工作区 → 预览 → 全开）" data-ws-state="0" aria-label="折叠或展开工作区与预览" onclick="cycleWorkspacePanels()" style="width:32px;height:32px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg></button>
             </div>
           </header>
 
@@ -788,9 +788,9 @@
 <script src="js/shared/tool-names.js?v=5c5647074f"></script>
 <script src="js/chat/toolcard.js?v=6c75a6acb5"></script>
 <script src="js/chat/bubble-status.js?v=c55f894b04"></script>
-<script src="js/chat/tabs.js?v=426e6b8e4a"></script>
-<script src="js/panels/workspace.js?v=c460ef2b8c"></script>
-<script src="js/panels/terminal.js?v=3d002036ff"></script>
+<script src="js/chat/tabs.js?v=7fce2cdb19"></script>
+<script src="js/panels/workspace.js?v=51863b7300"></script>
+<script src="js/panels/terminal.js?v=60c1bea28f"></script>
 <script src="js/chat/message-ops.js?v=ee9737528c"></script>
 <script src="js/chat/roundtable.js?v=7c608f510e"></script>
 <script src="js/chat/new-dialog.js?v=a241a71c0b"></script>
@@ -798,7 +798,7 @@
 <script src="js/chat/canvas.js?v=8c78f3a06f"></script>
 <script src="js/core/think-intensity.js?v=f00c2b2301"></script>
 <script src="js/core/mini-popup.js?v=3a1c46bcb9"></script>
-<script src="js/core/router.js?v=b117c07c3a"></script>
+<script src="js/core/router.js?v=532836f1ab"></script>
 <script src="js/panels/tunnel.js?v=fc7cf5cf49"></script>
 <script src="js/core/theme.js?v=b72699c451"></script>
 <script src="js/panels/overview.js?v=98a5e80aa8"></script>
@@ -821,8 +821,8 @@
 <script src="js/panel-workspace-ui.js?v=1d0d7051fa"></script>
 <script src="js/panel-compress-ui.js?v=ed61d9c5d3"></script>
 <script src="js/panel-slash.js?v=c162e6e9de"></script>
-<link rel="stylesheet" href="css/panel-durable.css?v=e84cfc882e">
-<script src="js/panel-durable.js?v=c298148dcc"></script>
+<link rel="stylesheet" href="css/panel-durable.css?v=79e9a6f977">
+<script src="js/panel-durable.js?v=9a4a063931"></script>
 <script src="js/panel-tooltip.js?v=5186ea2e28"></script>
 <script src="js/panel-cron-editor.js?v=742c2739cb"></script>
 <script src="js/panel-cron-hooks-ui.js?v=bed7905cb4"></script>
@@ -840,7 +840,7 @@
 <script src="js/panel-connectors-ui.js?v=8d109f7c12"></script>
 <script src="js/panel-capabilities-ui.js?v=2dca24aff8"></script>
 <script src="js/panel-auth-ui.js?v=a792fab99a"></script>
-<script src="js/panel-files-ui.js?v=c2742bc28c"></script>
+<script src="js/panel-files-ui.js?v=0c22ba5970"></script>
 <script src="js/panel-runtime-ui.js?v=f7c7bf5f7e"></script>
 <script src="js/panel-mcp-ui.js?v=58aad1241a"></script>
 <link rel="stylesheet" href="css/panel-channels.css?v=874f95db19">
@@ -878,8 +878,8 @@
 <script src="js/panel-chat-tail.js?v=8ea31e465f"></script>
   <script src="js/panel-discussion-tail.js?v=5a2458b27d"></script>
 <script src="js/panel-clarify.js?v=69b1e06e6f"></script>
-<script src="js/panel-issues-ui.js?v=8ec142e30f"></script>
-<script src="js/panel-gh-user.js?v=794690cbd6"></script>
+<script src="js/panel-issues-ui.js?v=58cd93b6f1"></script>
+<script src="js/panel-gh-user.js?v=9a8473b86a"></script>
 <script src="js/panel-push.js?v=8f7d9e91b9"></script>
 <script src="js/panel-unread-rail.js?v=82b1f98015"></script>
 <script src="js/panel-scroll-diag.js?v=b1fb1e7e33"></script>

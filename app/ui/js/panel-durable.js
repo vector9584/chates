@@ -801,8 +801,14 @@
     if(!text){view.toolSignature=null;bubble.innerHTML='<div class="durable-reply md-text"></div><div class="durable-reasoning"></div><div class="msg-statusbar" hidden></div><div class="durable-tools"></div><div class="chat-info"></div><div class="msg-flags" hidden></div>';text=bubble.querySelector('.durable-reply');}
     /* 服务端拼进正文的「（执行已中断）」「📦 已自动压缩」渲染前抽成 chip：不改后端、不用重启 monitor */
     const _mk=(typeof splitSysMarkers==='function')?splitSysMarkers(view.text||''):{text:view.text||'',flags:[]};
-    /* 本轮发生的「切到备选」由 onInfo 折成 chip 存这里，和正文抽出来的标记合成一排 */
-    if(view.sysFlags&&view.sysFlags.length)_mk.flags=view.sysFlags.concat(_mk.flags);
+    /* 本轮发生的「切到备选」由 onInfo 折成 chip 存这里，和正文抽出来的标记合成一排。
+       2026-12-01（主人第 9 条）：持久化之后正文里会带同一行标记，按 key 去重 ——
+       否则同一次降级会摆出两张一模一样的胶囊。 */
+    if(view.sysFlags&&view.sysFlags.length){
+      const _have={};(_mk.flags||[]).forEach(function(f){if(f&&f.key)_have[f.key]=1;});
+      const _extra=view.sysFlags.filter(function(f){return !(f&&f.key&&_have[f.key]);});
+      if(_extra.length)_mk.flags=_extra.concat(_mk.flags||[]);
+    }
     /* 流式这条路径也要去重：否则同一张图在生成过程中先闪两次，跑完重渲染才变成一次。 */
     const _mkBody=(typeof dedupeMarkdownImages==='function')?dedupeMarkdownImages(_mk.text):_mk.text;
     text.innerHTML=renderMarkdown(_mkBody,!terminal.has(view.status));
@@ -849,7 +855,13 @@
     }
     node.dataset.content=view.text||'';const _actBar=node.querySelector('.msg-actions');if(_actBar)_actBar.hidden=!terminal.has(view.status);
     if(view.usage){const meta=node.querySelector('.msg-meta');if(meta)meta.textContent=(view.identity?.sender||'Hermes')+' · '+fmtDateTime(view.created_at)+' · '+(view.usage.total_tokens??(view.usage.prompt_tokens||0)+(view.usage.completion_tokens||0))+' tokens';}
-    if(autoScrollActive())followChatBottom();_chatHTML[view.sid]=body.innerHTML;
+    /* 2026-12-01（主人第 6 条·卡顿）：这里是流式每一拍都会走的路径，以前每拍都
+       body.innerHTML 序列化整段聊天记录再按会话存一份字符串 —— 消息越长越贵，
+       PC 上和手机上都在为「切换会话能立刻显示」付 CPU 和内存。改成同一会话
+       1s 最多快照一次；收尾/切会话那几处仍然强制写，切走再回来不会丢内容。 */
+    if(autoScrollActive())followChatBottom();
+    var _now=Date.now();
+    if(!_chatSnapAt[view.sid]||_now-_chatSnapAt[view.sid]>1000){_chatHTML[view.sid]=body.innerHTML;_chatSnapAt[view.sid]=_now;}
   }
   document.addEventListener('hermes:display',function(){views.forEach(view=>{view.toolSignature=null;var node=document.querySelector('.msg.assistant[data-request-id="'+view.id+'"] .durable-tools');if(node)node.replaceChildren();renderTurn(view);});});
   // Discord 式状态文案：动词 + 目标（"读取 index.html" / "运行代码 import subprocess…"）
@@ -915,9 +927,12 @@
       }
       if(hit){
         view.sysFlags=view.sysFlags||[];
-        let f=null;for(let k=0;k<view.sysFlags.length;k++)if(view.sysFlags[k].label==='已切到 '+name)f=view.sysFlags[k];
+        /* 2026-12-01（主人第 9 条）：文案统一成历史气泡用的那一版「本轮降级 · X」。
+           两条渲染路径（流式 onInfo / 历史 splitSysMarkers）同一个 label，看起来才是同一个东西。 */
+        const lbl='本轮降级 · '+name;
+        let f=null;for(let k=0;k<view.sysFlags.length;k++)if(view.sysFlags[k].label===lbl)f=view.sysFlags[k];
         if(f)f.count=(f.count||0)+1;
-        else view.sysFlags.push({key:'degraded',tone:'info',icon:'🔀',label:'已切到 '+name,count:0,hint:s});
+        else view.sysFlags.push({key:'degraded',tone:'info',icon:'🔀',label:lbl,count:0,hint:s});
         view.info='';paint();return;}
       view.info=s;
       /* 真提示（连接中断/正在恢复）转成状态栏 alert 档，不再既占状态栏又占底部一行 */
@@ -1011,7 +1026,9 @@
     try{await refreshQueue(); window.bootMaskMark&&window.bootMaskMark('queue');}catch(e){}
     try{restoreDraft(currentSession||'new'); window.bootMaskMark&&window.bootMaskMark('draft');}catch(e){}
     resumeOutbox();
-    queueTimer=setInterval(()=>{refreshQueue();if(navigator.onLine)resumeOutbox();},4000);
+    /* 2026-12-01（主人第 6 条·手机烫）：页面在后台时这条 4s 轮询也在跑，网络+解析
+       一直烧电。隐藏就跳过（切回来时 visibilitychange 已经会立刻刷一次）。 */
+    queueTimer=setInterval(()=>{if(document.hidden)return;refreshQueue();if(navigator.onLine)resumeOutbox();},4000);
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>init().catch(()=>{}));else init().catch(()=>{});
 })();

@@ -132,7 +132,17 @@ pfActions.append(
 );
 pfBar.append(pfAddr,pfActions);
 pfBrowser.append(pfBar,pfFrame,pfCode);
-pane.append(listRegion,pagerBar,editorPane,pfBrowser);
+/* 2026-12-01（主人第 2 条）：预览不再是 fixed 覆盖层，而是 .page-container 里
+   工作区面板右边的第三个 flex 子节点 —— 天生在 global-topbar 下方，压不到 header。
+   不能塞进 #ws-files（那样会被工作区的窄栏裁掉）。 */
+(function(){
+ var host=(pane.closest&&pane.closest('.page-container'))||pane.parentNode||document.body;
+ host.appendChild(pfBrowser);
+})();
+/* 2026-12-01（回归修复）：上面把 pfBrowser 从 pane 里摘出去时，连
+   「listRegion/pagerBar/editorPane 挂回 pane」那半句也一起删了 —— 面板于是
+   只剩一个空壳，master 重启后 #ws-files 永远是空的。这三个必须回来。 */
+pane.append(listRegion,pagerBar,editorPane);
  manage.append(newFile,newDir,archiveView);paintSort();
  var title=node('h3'),editor=node('textarea'),editorFeedback=node('p','','pf-status'),actions=node('div',null,'pf-actions'),preview=node('div',null,'pf-preview');editor.spellcheck=false;editor.setAttribute('aria-label','文件内容');editorFeedback.setAttribute('role','status');
  /* markdown 渲染区：和档案页 .arc-md 完全同一套 DOM 与样式（archive.css 已全局加载），
@@ -425,6 +435,10 @@ function clearListing(){state.listing=null;headCount.textContent='';list.replace
 /* ══ 预览服务（2026-12-01）══════════════════════════════════════
    后端 server/preview_server.js：单实例，token 固定，换目录不换地址。
    /pf/<token>/<subpath> 直出静态文件（不带沙箱 CSP），所以页面里的 JS 真能跑。 */
+/* 2026-12-01（主人第 5 条）：NAS 上 app 挂在 /app/chates/ 前缀下，
+   直接拼 location.origin + '/pf/…' 会打到域名根 → 只有「页面不存在」。
+   统一走 apiUrl()（它已经处理 fnOS 门户前缀），这样根目录部署和子路径部署都能开。 */
+function pfHref(p){return location.origin+apiUrl(p);}
 async function startPreviewServer(dir,quiet){
  try{
   if(!quiet)feedback('正在启动预览服务…');
@@ -432,9 +446,10 @@ async function startPreviewServer(dir,quiet){
   var r=await res.json();
   if(!r.ok)throw Error(r.error||'启动失败');
   state.previewDir=r.dir||'';
-  state.previewUrl=location.origin+r.url;
+  state.previewPath=r.url||'';
+  state.previewUrl=pfHref(state.previewPath);
   if(!quiet){feedback('预览服务已启动 · '+(String(r.dir||'').split('/').pop()||''));openBrowser(state.previewUrl);}
-  return r.url;
+  return state.previewPath;
  }catch(e){feedback(e.message);throw e;}
 }
 /* 点 HTML 文件：启服务 → 直接把地址指到那个文件 */
@@ -443,29 +458,48 @@ async function previewFile(item){
   var dir=(state.listing&&state.listing.absolute_path)||('' );
   if(!dir)throw Error('拿不到当前目录');
   var path=await startPreviewServer(dir,true);
-  openBrowser(location.origin+path+encodeURI(item.name));
+  openBrowser(pfHref(path+encodeURI(item.name)));
   feedback('右侧预览 · '+item.name);
  }catch(_){}
 }
 function openBrowser(url){
  if(!url)return;
  state.previewUrl=url;pfAddr.value=url;
+ var m=String(url).match(/\/pf\/[0-9a-f]+\/(.*)$/);if(m)state.previewTail=m[1]||'';
  try{if(pfFrame.src!==url)pfFrame.src=url;}catch(_){pfFrame.src=url;}
  pfFrame.hidden=false;pfCode.hidden=true;if(pfCodeBtn)pfCodeBtn.textContent='源码';
- pfBrowser.hidden=false;pane.classList.add('pf-split');positionBrowser();setTimeout(positionBrowser,60);
+ pfBrowser.hidden=false;syncWsToggleState();
 }
-/* PC：左右分栏。原实现贴 pane 右边界，但工作区面板本身是撑满全宽的浮层，
-   pane.right 正好等于视口宽度 → 预览被推到屏外只剩 1px（2026-12-01 实测
-   left=1616 / 视口 1616 / rect 宽 1）。改成：右侧至少留 38% 起，列表让位。 */
-function positionBrowser(){
- if(!pfBrowser||pfBrowser.hidden)return;
- if(window.innerWidth<=768){pfBrowser.style.left='0';return;}
- var sw=window.innerWidth,left=Math.round(pane.getBoundingClientRect().right);
- if(sw-left<360)left=Math.round(sw*0.38);
- pfBrowser.style.left=left+'px';
+/* 2026-12-01（主人第 6/7 条）：预览关掉就停服务，不再留一个静态服务在后台空转/吃内存。
+   服务停了 token 作废，下次点 HTML 会重新起（单实例语义不变）。
+   关掉时把「目录里的哪个文件」记下来（state.previewTail），三态第三下恢复时还能指回同一页。 */
+function stopPreviewServer(){
+ state.previewPath='';state.previewUrl='';
+ try{return fetch(apiUrl('/api/preview-server'),{method:'DELETE',headers:{'X-Monitor-Token':monitorToken||''}}).catch(function(){});}catch(_){}
 }
-window.addEventListener('resize',function(){positionBrowser();});
-function closeBrowser(){pfBrowser.hidden=true;pfFrame.src='about:blank';pane.classList.remove('pf-split');}
+function closeBrowser(){
+ if(!pfBrowser.hidden){
+  pfBrowser.hidden=true;
+  try{pfFrame.src='about:blank';}catch(_){}
+ }
+ stopPreviewServer();
+ syncWsToggleState();
+}
+function pfIsOpen(){return !!(pfBrowser&&!pfBrowser.hidden);}
+function pfHasPage(){return !!(state.previewDir);}
+/* 三态循环第三下「都打开」：之前开过预览就一起恢复（服务已停则按原目录重启，再指回原文件） */
+async function pfReopen(){
+ if(!state.previewDir)return false;
+ try{
+  var res=await fetch(apiUrl('/api/preview-server'),{method:'POST',headers:{'X-Monitor-Token':monitorToken||'','Content-Type':'application/json'},body:JSON.stringify({dir:state.previewDir})});
+  var r=await res.json();
+  if(!r||!r.ok)return false;
+  state.previewPath=r.url||'';
+  openBrowser(pfHref(state.previewPath+(state.previewTail||'')));
+  return true;
+ }catch(_){return false;}
+}
+window.pfIsOpen=pfIsOpen;window.pfClose=closeBrowser;window.pfReopen=pfReopen;window.pfHasPage=pfHasPage;
 async function togglePreviewCode(){
  if(pfCode.hidden){
   /* 源码视图直接读同一份文件（预览服务本身就是文件直出），不额外开后端接口 */

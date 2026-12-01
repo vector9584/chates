@@ -49,6 +49,12 @@ function switchPage(name){
   var p=document.getElementById('page-'+name); if(p) p.classList.add('active');
   var rail=document.getElementById('chatRail');
   if(rail) rail.classList.toggle('hidden', name!=='chat');
+  /* 2026-12-01（主人第 4 条）：工作区/预览是聊天页的伴生面板，切到协作等页面不能跟过去。
+     离开 chat 就收起（回来不自动开，等他自己点），按钮三态同时归零。 */
+  if(name!=='chat'){
+    if(typeof closeWorkspace==='function') closeWorkspace();
+    if(typeof pfIsOpen==='function'&&pfIsOpen()&&typeof pfClose==='function') pfClose();
+  }
   if(name==='connectors'){ renderConnectors(); renderMcpServers(); }
   if(name==='comm') renderChannels();
   if(name==='tunnel') renderTunnelPage();

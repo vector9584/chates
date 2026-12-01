@@ -143,6 +143,21 @@ export function lastPendingState() {
   return best;
 }
 
+/**
+ * 只读 state 里存的 returnTo，不消费。
+ *
+ * 中转模式下 callback 那一跳是服务器发起的 302，得靠这里把用户送回点登录时所在的
+ * 页面（手机整页跳转会丢掉当前会话视图，落回首页等于「原来的会话全没了」）。
+ * 真正消费 state 的是后面的 /poll，所以这里只能读、不能删。
+ */
+export function peekReturnTo(state) {
+  const now = Date.now();
+  sweepStates(now);
+  const hit = stateStore.get(String(state || ''));
+  if (!hit || hit.exp <= now) return '';
+  return hit.returnTo || '';
+}
+
 /** 取走并销毁 state（无论调用方后续是否成功） */
 function consumeState(state) {
   const now = Date.now();

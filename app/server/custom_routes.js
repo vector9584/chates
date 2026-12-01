@@ -26,6 +26,7 @@ import {
   startAuth,
   handleCallback,
   lastPendingState,
+  peekReturnTo,
   probeGistAccess,
   createIssueAsUser,
   buildIssueBody,
@@ -1617,10 +1618,21 @@ async function handleCustomRouteScoped(req) {
     const relayMode = (process.env.GITHUB_OAUTH_RELAY || "1") !== "0";
     if (relayMode && !url.searchParams.get("code")) {
       const st = url.searchParams.get("state") || "";
+      /* 2026-12-01 晚（对话 3）：落回点登录时那一页，不再一律回首页。
+         手机端改成整页跳转后，落回首页等于把当前会话和草稿丢了。
+         state 里的 returnTo 这里只读不消费，真正吃掉它的是后面的 /poll。 */
+      let back = peekReturnTo(st);
+      if (!back || back.charAt(0) !== "/") back = BASE_PATH + "/";
+      let loc = `${BASE_PATH}/?gh_pending=${encodeURIComponent(st)}`;
+      try {
+        const bu = new URL(back, "http://x");
+        bu.searchParams.set("gh_pending", st);
+        loc = bu.pathname + (bu.search || "");
+      } catch { /* 拼不出就按老样子回首页 */ }
       return new Response(null, {
         status: 302,
         headers: {
-          Location: `${BASE_PATH}/?gh_pending=${encodeURIComponent(st)}`,
+          Location: loc,
           "Cache-Control": "no-store",
         },
       });
