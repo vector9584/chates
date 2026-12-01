@@ -51,6 +51,18 @@ if [ -n "$SEVEN" ]; then
     mkdir -p "$OUT/z"; tar xzf "$TGZ" -C "$OUT/z"
     [ -d "$OUT/z/app" ] || { echo "chates.tgz 内层不是 app/" >&2; exit 5; }
     mv "$OUT/z/app" "$OUT/app"
+  elif ls "$OUT"/y/resources/payload-app-*.tgz >/dev/null 2>&1; then
+    # 2026-12-01：build-exe 自 11-30 起改成 payload 分块（payload-app-NN.tgz
+    # 把 app/+data/ 切成 N 块，供 NSIS 逐块报进度 + runtime 按指纹跳过）。
+    # 单包 chates.tgz 已不再生成，本脚本当时漏改，导致发布闸在「包内容新鲜度
+    # 核对」一步以 exit 6 挂掉，exe/fpk 都构建成功却不发布。
+    # 修法：所有 app 块解到同一目录合并，再取 app/。
+    mkdir -p "$OUT/z"
+    for f in "$OUT"/y/resources/payload-app-*.tgz; do
+      tar xzf "$f" -C "$OUT/z"
+    done
+    [ -d "$OUT/z/app" ] || { echo "payload-app 块内层不是 app/" >&2; ls "$OUT/z" | head >&2; exit 8; }
+    mv "$OUT/z/app" "$OUT/app"
   elif [ -d "$OUT/y/resources/chates/app" ]; then
     cp -a "$OUT/y/resources/chates/app" "$OUT/app"
   else
