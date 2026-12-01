@@ -33,8 +33,8 @@
 
 | 你想要 | 去哪 |
 |---|---|
-| Windows 上双击就能用 | [下载 `CHATES-Setup-1.20.10.exe`](https://s27.fnnas.net/s/70bb0c6f5b3d4a88a6)（257 MB），一路下一步 |
-| fnOS 上装成应用中心里的一个 app | 同一个目录里拿 `chates_1.20.10.fpk`（60 MB），应用中心右上角「手动安装」 |
+| Windows 上双击就能用 | [下载 `CHATES-Setup-1.20.10.exe`](https://s27.fnnas.net/s/70bb0c6f5b3d4a88a6)（235 MB），一路下一步 |
+| fnOS 上装成应用中心里的一个 app | 同一个目录里拿 `chates_1.20.10.fpk`（33 MB），应用中心右上角「手动安装」 |
 | 只想在浏览器里点着看 | `node fpk-bin/hermes-panel.mjs --port 9000`，不装任何东西 |
 | 想改代码 | 看下面的[改代码](#改代码)和 [CONTRIBUTING.md](CONTRIBUTING.md) |
 
@@ -66,8 +66,8 @@
 
 | 形态 | 产物 | 装在哪 | 什么时候选它 |
 |---|---|---|---|
-| Windows 桌面 | `CHATES-Setup-<版本>.exe`（约 257 MB） | 用户目录，NSIS 安装，自带 Electron 与本机运行时 | 只想用，不想碰命令行 |
-| fnOS 应用 | `chates_<版本>.fpk`（约 60 MB） | `/vol1/@appcenter/chates`，桌面图标进面板 | NAS 常开机，要和影视、相册、笔记放一起 |
+| Windows 桌面 | `CHATES-Setup-<版本>.exe`（约 235 MB） | 用户目录，NSIS 安装，自带 Electron 与本机运行时 | 只想用，不想碰命令行 |
+| fnOS 应用 | `chates_<版本>.fpk`（约 33 MB） | `/vol1/@appcenter/chates`，桌面图标进面板 | NAS 常开机，要和影视、相册、笔记放一起 |
 | 纯网页 | `fpk-bin/hermes-panel.mjs` | 随便哪台机器，数据目录与代码分离 | 开发、只调样式、或在没装 fnOS 的机器上跑 |
 
 三个形态共用同一份 `app/ui` 与 `app/server`。区别只在宿主：Windows 走 Electron 主进程，fnOS 走应用 socket，纯网页走 TCP。

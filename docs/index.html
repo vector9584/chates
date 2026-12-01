@@ -280,6 +280,9 @@ canvas{display:block;width:100%;height:100%;touch-action:manipulation}
 .hero .cta a{font:10px var(--mono);letter-spacing:.08em;padding:9px 13px;border:1px solid var(--line);color:var(--ink);background:var(--card);transition:.2s}
 .hero .cta a:hover{border-color:var(--blue);color:var(--blue)}
 .hero .cta a.pri{background:var(--acc);border-color:var(--acc);color:#0b0e14}
+.hero .cta a.cta-com{display:inline-flex;align-items:center;gap:6px;font-weight:600}
+.hero .cta a.cta-com .ci{width:14px;height:14px;flex:none;stroke:currentColor;stroke-width:1.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.hero .cta a.cta-com:hover{background:var(--acc-hi);border-color:var(--acc-hi)}
 .hero .meta{font:9px var(--mono);letter-spacing:.1em;line-height:2.05;color:var(--faint);border-top:1px solid var(--line);padding-top:13px}
 .hero .meta b{color:var(--red);font-weight:500}
 .hero-spec{margin-top:clamp(30px,4vw,54px)}
@@ -969,7 +972,7 @@ body{
     <div class="rv" style="--d:130ms">
       <div style="height:1px;background:var(--line);margin-bottom:16px"></div>
       <p class="mini">不是聊天框。说一句，它去翻文件、改代码、开浏览器、敲命令，做完回来汇报。中间每一步都摊开，觉得不对随时喊停。</p>
-      <div class="cta"><a class="pri" href="#ch1">从面板开始 ↓</a><a href="https://github.com/vector9584/chates" target="_blank" rel="noopener">项目仓库 ↗</a><a href="#ch9">下载安装包 ↓</a></div>
+      <div class="cta"><a class="pri cta-com" href="https://agent.ruibing.wang/community/"><span>社区</span><svg class="ci" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="9" cy="8" r="3.2"/><path d="M2.6 19.4c0-3.3 2.9-5.4 6.4-5.4s6.4 2.1 6.4 5.4"/><circle cx="17.4" cy="9.6" r="2.5"/><path d="M15.6 13.9c3 0 5.8 1.8 5.8 4.6"/></svg></a><a href="https://github.com/vector9584/chates" target="_blank" rel="noopener">项目仓库 ↗</a><a href="#ch9">下载安装包 ↓</a></div>
     </div>
     <div class="meta rv" style="--d:180ms">
       <b>162</b> 会话按项目归档<br>
@@ -1320,11 +1323,11 @@ body{
       <div class="fb"><span id="dlVerBadge">—</span><span>GPL-3.0</span></div></div>
   </div>
   <div class="stage">
-    <aside class="side rv" id="side9"><div class="no">10</div><h2>拿去装</h2><p class="one">包里没有密钥，装完自己配模型；和原来的实例并存，端口互不抢。</p>
+    <aside class="side rv" id="side9"><div class="no">10</div><h2>拿去装</h2><p class="one">包里没有密钥，装完自己配模型；和原来的实例并存，端口互不抢。安装逐块报进度，断了下回接着来。</p>
       <div class="tags"><span>独立实例</span><span>包内无密钥</span><span>校验值</span></div><div class="hint"><i>↘</i> 下包 / 对校验 / 看入口</div></aside>
     <div class="rv" style="--d:90ms">
       <div class="spec">
-        <div class="spec-bar"><span class="nm">安装包 · v<span id="dlVerNm">—</span></span><span class="st" id="st9">63.1 MB</span></div>
+        <div class="spec-bar"><span class="nm">安装包 · v<span id="dlVerNm">—</span></span><span class="st" id="st9">32.8 MB</span></div>
         <div class="spec-body">
           <div class="chips dl-tabs" id="dlTabs"></div>
           <div id="dlPane"></div>

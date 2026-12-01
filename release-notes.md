@@ -143,8 +143,8 @@
 
 | 平台 | 架构 | 文件 |
 | --- | --- | --- |
-| Windows | x64 | `CHATES-Setup-1.20.10.exe`（257.1 MB） |
-| fnOS | x86_64 | `chates_1.20.10.fpk`（60.3 MB） |
+| Windows | x64 | `CHATES-Setup-1.20.10.exe`（234.8 MB） |
+| fnOS | x86_64 | `chates_1.20.10.fpk`（32.8 MB） |
 
 ## 文件校验
 
