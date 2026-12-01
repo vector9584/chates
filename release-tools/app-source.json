@@ -14,7 +14,7 @@
   "server/github-sync.js": "afb1626b01884a2684b0a5b1a72d981b200e09608a8cf3d1e7510b481db71aa6",
   "server/hermes-web-patch/index-hermes-0.19.0-patched.js": "0fa48e554b6811fc28a6aed3c1495da2b6266765d5b5b080c7b2ef5b7180875d",
   "server/market-data.js": "fd1965f9f3f3821df1089240eb14d17ff807396cebf890a4e77e8c3e1c30b194",
-  "server/monitor.js": "f52916f10531e4a359155a4c509ecdbce847e89ba824749cfe2f1e2892d60066",
+  "server/monitor.js": "78831dd4c7922392ac0c41d2091a0b8c95d511ec29f7030fadadbae1a5604c45",
   "server/panel-archive.js": "f919ee65cbcc383e5550ae24aa7177f70dadba4c6c7e7e6591e07e73d7ccc433",
   "server/panel-auth.js": "d75e7b07375967250d3da1b046dfae86fcd3936c78ebc3571a260c6bca108997",
   "server/panel-auxiliary.js": "9c11f15087afff93778e49aaca10430ee00ea33117a3e6f5cd7d868dbc305083",
@@ -112,7 +112,7 @@
   "server/panel_restart_receipt.py": "90329a99ef02264b3e8922ca26029db95c58348c949e171012c89c5283cba2cf",
   "server/preview_conv.py": "1e7e40a8771d90ba5fe8950f6c2562e80b2f6a69b8c1a6b6671f53b2a1794c8e",
   "server/preview_server.js": "b46d4df0caf96f77ebc049603ee3159acd839d64f10b7f651474ad5d17307033",
-  "server/pty_bridge.py": "e280b33317acc6aabd2ed9c33a2f0a5b0b5b13fc03a207761679be0511b2fdb2",
+  "server/pty_bridge.py": "e9eb79b879c34b3cd1d5fc5c64662a6be62557f3536f4dae2b78a95124bb6a1e",
   "server/python-runtime.js": "875b53a021c144bf70f839e914b72f2e9070c08129c5565183975f35adfc5465",
   "server/task-templates.json": "c94747ee5b0d17551803b57e8748326d7291ec26108dfd87871d6d5cfb99891e",
   "server/whatsapp-bridge/allowlist.js": "420b7cccf0888069de195825d726da76cc2dcf3f1fbd2e4ee163138eff83f9fb",
@@ -138,7 +138,7 @@
   "ui/css/panel-durable.css": "d3f673294633479f0cdd25ac75b4ead4f365b65927a0df4a29f8a1b7fbd2bb2e",
   "ui/css/panel-gh-user.css": "7422b3ec6020b7fbbc27fef40edd9e3477a64a685f696b13cac45ae6c7c05365",
   "ui/css/panel-issues.css": "0ce056d9ac441ae15321de01da1bd734aca45f9731feffe766b617cb45ac9cc6",
-  "ui/css/panel-maintenance.css": "da7dfcc993beb074b67a1bcfcaf1dfd0d900b08a645ac2de94e598d185a36590",
+  "ui/css/panel-maintenance.css": "5912d0f2f8f38e9d5a7c6965839aba12dfc0cd583010a143497e95720a44cd25",
   "ui/css/panel-model-deck.css": "74535d644acd64d7261b4ab1d209c96d62bbd695845402163947575b676079f2",
   "ui/css/panel-model-ref.css": "16f47abd85d9b7d29d4c35ecfb1e5537de16ef36863337ef9731c615eb8f5f5d",
   "ui/css/panel-navigation.css": "c2153b6d2d506d9c3ede25239063be1a605ba9d9ad5a81d88267d56b48bd8581",
@@ -211,7 +211,7 @@
   "ui/images/logo-hermes-word-light.png": "2191c6703db4a20b81fb521a19dd4a47f765305b162bdb0855012e5b519d1d1c",
   "ui/images/wordmark-chates-dark.png": "1918100264e42c5b125b424df8321e541cfdbf6c8cd9afeffc129b85af9fc9df",
   "ui/images/wordmark-chates-light.png": "503a6917a757e54f2e4f55c320c5cd520556a0b6e538bfe18dab295a763281fb",
-  "ui/index.html": "f2ebe96ed5e0d3fbe4bc3f29662810ec066595cb49798d04fbf9aa57d0463246",
+  "ui/index.html": "febad3870c438b936fe75b2b3530450a3dbfb38aa81da12ee0656ef480261ffe",
   "ui/js/ao_workflow_presets.js": "ee9cf5189b8ecd1474455e69d1c02534777b4bd59c35fcd4e456a344869fecf2",
   "ui/js/archive/archive-arch.js": "a25bca8a1da3cf1a8b01509d87915e5532dc61005401c6359ea082da05d4ad85",
   "ui/js/archive/archive-boot.js": "96873bbc75f0cd55c4bcff2ac30677006a620580a4e7b54c775402a8c9a9f4ac",
@@ -285,7 +285,7 @@
   "ui/js/panel-navigation.js": "a9787ec70408be5ebbf49db519920d8884867022e82fa9f1146ff2cdd6052e35",
   "ui/js/panel-plans-ui.js": "453fbbf4135d49fef07fed1162e5c7f4a8aa10c0cd660f2ec998463446a56f3b",
   "ui/js/panel-push.js": "48aeeda16a1ff5c5f4d89dd566a13cf85e4bdcb22cee926d55e66ce5b91b519a",
-  "ui/js/panel-rooms-ui.js": "7c54161e3a1066eba369ca9334b5eb0bdb2f6b8268c084c6079e60539359b8cb",
+  "ui/js/panel-rooms-ui.js": "6989eb13593bfc5374652237da4a05cb03649f87067801915be2f1ea4b221954",
   "ui/js/panel-runtime-ui.js": "9c98930a33d359f3afc541f6e6288618bd565e6969d4bfe40ab375f54d7b21e5",
   "ui/js/panel-scroll-diag.js": "98010feee21f1aa05051c0d9ebfbad79e8324d0943827f645592c6702af298a9",
   "ui/js/panel-settings.js": "f7d446c05edaaa6c5c1e393c89cdb034dda0e4ebfa0bf955299c5615cf3dade7",
@@ -315,6 +315,6 @@
   "ui/scripts/qrcode.min.js": "4a31bdf3e32772d5a3cfefd581a35f9bd8efe2ec6c50e194fc037e88f060d0e8",
   "ui/sw.js": "8a3d2166b04a6ba510dc4abd03ee2863466e12ba152a91f90811b724ea9e951a"
  },
- "fullHead": "f505c2ee691b39549d1535d0ed8bbddf2341a0b2",
- "generatedAt": "2026-12-01T11:26:21"
+ "fullHead": "dfa9eabc345416d79a3b97b572f1068d607922c8",
+ "generatedAt": "2026-12-01T14:37:22"
 }

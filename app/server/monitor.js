@@ -2890,6 +2890,10 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
     };
     /* 记下最终是哪一路答完的：>0 说明中途切过，正文末尾要留一句降级事实 */
     let usedIdx = -1;
+    /* 2026-12-01：与 SSE 路径对齐。供应商主动拒（HTTP 400/413/422/451）不该换备选
+       —— 换一路同样的内容照样被拒，还会让主人以为是主模型超时。 */
+    let rejectedByProvider = false;
+    let lastProviderError = null;
     for (let i = 0; i < allProviders.length; i++) {
       if (stopCtrl.signal.aborted) break;
       const provider = allProviders[i];
@@ -3020,6 +3024,14 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
           : (e.message || String(e));
         log(`Chat provider "${provider.name}" failed: ${errMsg}`);
         requestError = errMsg;
+        lastProviderError = e;
+        /* 2026-12-01：供应商主动拒（内容审核 / 请求形状不接受）→ 收口。
+           换备选重发同一段内容照样被拒；不换，并且把真实原因说出来。 */
+        if (isRejectedByProvider(e)) {
+          rejectedByProvider = true;
+          sendJSON({ info: `主模型拒绝了这个请求（HTTP ${Number(e.status) || 400}），没有换用备选` });
+          break;
+        }
         if (isFallback) sendJSON({ info: `备选 "${provider.name}" 失败: ${errMsg}` });
         /* 2026-12-01 修「回退从来没真正生效」：原判据 `fullReply || hadToolCalls`
            只要本轮跑过工具就直接放弃，备选 provider 一次都没被请求过
@@ -3049,11 +3061,15 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
       finalizeAssistantMessage(sessionId, (fullReply || '（执行已中断）') + (fullReply ? '\n\n（执行已中断）' : ''), {tools:interruptPendingTools(responseTools),identity:replyIdentity,systemOverride,queueStatus:'interrupted'},streamId);
       cacheEntry.status='error';cacheEntry.error='执行已中断';cacheEntry.reply=fullReply;
     } else if (requestError !== null) {
-      const partialContent = fullReply || (hadToolCalls
+      /* 2026-12-01：被供应商拒绝时正文要说清是被拒，不能退化成「请求失败」。 */
+      const _rejText = rejectedByProvider
+        ? `主模型（${allProviders[0] && (allProviders[0].model || allProviders[0].name) || '主模型'}）直接拒绝了这一轮请求（HTTP ${(lastProviderError && lastProviderError.status) || 400}）：供应商把这次输入判为不合规，或者请求形状它不接受。换备选也一样会被拒，所以没有自动切换。`
+        : null;
+      const partialContent = fullReply || _rejText || (hadToolCalls
         ? `（本轮中断：${requestError}；已执行 ${responseTools.length} 个工具调用，发「继续」接着跑）`
         : `(请求失败: ${requestError})`);
       finalizeAssistantMessage(sessionId, partialContent, { tools: interruptPendingTools(responseTools), systemOverride, identity: replyIdentity, queueStatus:'failed', errorCode: timedOutByTimer ? 'provider_timeout' : 'provider_error' }, streamId);
-      sendJSON({ error: `所有模型均失败: ${requestError}` });
+      sendJSON({ error: rejectedByProvider ? `本轮被供应商拒绝（HTTP ${(lastProviderError && lastProviderError.status) || 400}），未切换备选` : `所有模型均失败: ${requestError}` });
       cacheEntry.status = 'error'; cacheEntry.error = requestError; cacheEntry.reply = fullReply;
     } else {
       /* 中途切过就留一句事实：tabs.js 的 splitSysMarkers 会把它抽成「本轮降级 · X」chip，
@@ -9943,49 +9959,40 @@ function startServer() {
       if(requestedCwd){try{const ref=fileReference(requestedCwd.replace(/\\/g,"/")+"/file-placeholder",{roots:panelFileRoots,data:DATA_DIR,varDir:VAR_DIR});cwd=dirname(ref.absolute);}catch(e){log(`[TERMINAL] cwd 不可用，降级到默认目录 requested=${requestedCwd} (${e?.message||e})`);cwd=WORKSPACE_DIR;}try{if(!statSync(cwd).isDirectory())cwd=WORKSPACE_DIR;}catch{cwd=WORKSPACE_DIR;}}
       wss.handleUpgrade(req, socket, head, (ws) => {
         const termCwd = existsSync(cwd) ? cwd : WORKSPACE_DIR;
-        log(`[TERMINAL] new session cwd=${termCwd} mode=${IS_WIN ? "win-pipe" : "pty"}`);
+        log(`[TERMINAL] new session cwd=${termCwd} mode=${IS_WIN ? "conpty" : "pty"}`);
         // Unix：pty_bridge.py 用 pty.openpty + setsid + TIOCSCTTY 造真控制终端，
         //        bash -i 的 job control / Ctrl+C / vim 全屏都正常。
-        // Windows：标准库既没有 pty/fcntl/termios 也没有 fork —— pty_bridge.py 一启动就
-        //        ModuleNotFoundError 秒退，前端只看到「已断开」，这就是终端连不上的根因。
-        //        这里退回管道 shell：命令能跑、输出能看、Ctrl+C 有效，只少了 job control
-        //        和全屏程序。真要 ConPTY 得挂 node-pty 原生模块，先不背这个包袱。
-        const term = IS_WIN
-          ? spawn(process.env.ComSpec || "cmd.exe", ["/Q", "/K", "chcp 65001>nul"], {
-              cwd: termCwd,
-              env: { ...process.env, TERM: "xterm-256color" },
-              stdio: ["pipe", "pipe", "pipe"],
-              windowsHide: true,
-            })
-          : spawn(join(VENV_BIN, PY_BIN), [
-              `${APP_DIR}/server/pty_bridge.py`,
-              "--shell", "/bin/bash",
-              "--cwd", termCwd,
-            ], {
-              env: { ...process.env, TERM: "xterm-256color", LANG: "C.UTF-8" },
-              stdio: ["pipe", "pipe", "inherit"], // stderr 为 pty_bridge 日志，直接进 monitor 日志
-            });
-        // 2026-11-30：Windows 管道模式下 cmd 不打印提示符（提示符只在交互式 TTY 出），
-        // 用户点「连接终端」后屏幕是全空的，跟没连上一样。先发一条 banner，再主动执行一次
-        // cd 把当前目录打出来 —— 「已连接」得有看得见的证据。
-        if (IS_WIN) {
-          const banner = `[chates] 终端已连接（Windows 管道模式）\r\n目录: ${termCwd}\r\n输入命令后按 Enter 执行。\r\n\r\n`;
-          try { ws.send(JSON.stringify({ type: "output", data: banner })); } catch {}
-          try { term.stdin.write("cd\r\n"); } catch {}
-        }
+        // Windows：同一份脚本走 pywinpty（ConPTY），随包已带（runtime/python，2.0.15）。
+        //        2026-12-01 之前这里是 cmd.exe 管道 —— 命令能跑，但没有 job control、
+        //        跑不了全屏程序，还得靠假 banner 冒充「已连接」，那套已经删干净了。
+        // 2026-12-01：两个平台都走 pty_bridge.py。Windows 以前走 cmd.exe 管道（见上），
+        // 现在脚本内部按平台分派到 pywinpty/ConPTY —— job control、vim/top 全屏、
+        // 真实的 Ctrl+C 全都回来了，monitor 和前端不需要知道对面是哪套。
+        // --shell 传 POSIX 路径也无所谓：pty_bridge 在 Windows 会把它换成 ComSpec。
+        const term = spawn(join(VENV_BIN, PY_BIN), [
+          `${APP_DIR}/server/pty_bridge.py`,
+          "--shell", IS_WIN ? (process.env.ComSpec || "cmd.exe") : "/bin/bash",
+          "--cwd", termCwd,
+        ], {
+          env: { ...process.env, TERM: "xterm-256color", ...(IS_WIN ? {} : { LANG: "C.UTF-8" }) },
+          stdio: ["pipe", "pipe", "inherit"], // stderr 为 pty_bridge 日志，直接进 monitor 日志
+          windowsHide: true,
+        });
+        // 2026-12-01：banner 和「主动 cd」都删了。那是管道模式的补丁 —— 管道里的 cmd
+        // 不打印提示符，屏幕一片空白才需要假 banner 冒充「已连接」。ConPTY 下 cmd 是
+        // 真 TTY，提示符自己会出来，再发一段 banner 反而像个不存在的假外壳。
         // PTY 输出可能含二进制（颜色/全屏程序），以二进制帧下发，前端做流式 UTF-8 解码
         term.stdout.on("data", (d) => { try { ws.send(d); } catch {} });
-        // Windows 管道模式下 stderr 是独立流，不接住 cmd 的报错就全丢了
-        if (IS_WIN) term.stderr.on("data", (d) => { try { ws.send(d); } catch {} });
+        // stderr 走 spawn 的 inherit（直接进 monitor 日志），不再单独接流 ——
+        // 2026-12-01 起两个平台用同一份 stdio 配置。
         term.on("close", (code) => { try { ws.send(JSON.stringify({ type: "exit", code })); ws.close(); } catch {} });
         term.on("error", (err) => { try { ws.send(JSON.stringify({ type: "output", data: `\r\n[ERROR] ${err.message}\r\n` })); } catch {} });
         ws.on("message", (msg) => {
           try {
             const data = JSON.parse(msg.toString());
             if (data.type === "input" && term.stdin.writable) term.stdin.write(data.data);
-            // RESIZE 控制帧只有 pty_bridge 认；Windows 管道没有 TTY，塞进去会把这串
-            // 转义序列当命令打进 shell
-            if (data.type === "resize" && !IS_WIN && term.stdin.writable) {
+            // RESIZE 控制帧现在两个平台都认（Windows 走 ConPTY setwinsize）
+            if (data.type === "resize" && term.stdin.writable) {
               // 以控制帧透传窗口尺寸 → pty_bridge 调 TIOCSWINSZ + SIGWINCH
               const rows = Math.max(2, Math.min(parseInt(data.rows, 10) || 24, 32767));
               const cols = Math.max(2, Math.min(parseInt(data.cols, 10) || 80, 32767));
@@ -9997,9 +10004,19 @@ function startServer() {
           }
         });
         ws.on("close", () => {
+          // 2026-12-01：先关 stdin。pty_bridge 读到 EOF 会自己收尾（断 master →
+          // SIGTERM → Windows 上 terminate ConPTY），这条路径两平台一致。
+          try { term.stdin.end(); } catch {}
           if (!IS_WIN) { try { term.kill("SIGHUP"); } catch {} return; }
-          // cmd 会带出子进程，单 kill 父进程会留孤儿，必须整棵树收掉
-          try { execFile("taskkill", ["/PID", String(term.pid), "/T", "/F"], { windowsHide: true }, () => {}); } catch {}
+          // Windows 兜底：ConPTY 里挂着的 cmd 及其子进程，光靠 python 自己收不一定干净。
+          // 半秒后还在就把整棵树 taskkill（/T 带子进程），否则会留孤儿 cmd.exe。
+          setTimeout(() => {
+            try {
+              if (term.exitCode === null && !term.killed) {
+                execFile("taskkill", ["/PID", String(term.pid), "/T", "/F"], { windowsHide: true }, () => {});
+              }
+            } catch {}
+          }, 500);
         });
       });
       return;

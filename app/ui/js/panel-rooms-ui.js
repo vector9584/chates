@@ -129,7 +129,21 @@ var topbar=el('div',undefined,'discussion-topbar'),topbarLead=el('div','参与�
  function showDraftConflict(id){status.replaceChildren(el('span','另一设备保存了不同的讨论草稿。'));var resolve=el('button','查看并合并草稿','btn');resolve.onclick=function(){var remote=draftConflicts[id],d=el('dialog',undefined,'navigation-dialog');d.setAttribute('aria-label','合并讨论草稿');d.append(el('h2','合并讨论草稿'));var content=el('textarea');content.rows=8;content.setAttribute('aria-label','合并后的内容');var texts=[local('panel-discussion-draft:'+id,{}).text,remote.text,...remote.conflicts.map(c=>c.text)];content.value=[...new Set(texts.filter(Boolean))].join('\n\n');d.append(content);var save=el('button','保存合并草稿'),close=el('button','稍后处理'),feedback=el('p');close.onclick=()=>{d.close();d.remove();};save.onclick=async()=>{save.disabled=true;close.disabled=true;try{var result=await api('/api/panel-rooms/'+id+'/draft','PUT',{revision:remote.revision,text:content.value,options:remote.options,resolve_key:remote.conflicts[0]?.key});draftVersions[id]=result.draft.revision;delete draftConflicts[id];var cached=local('panel-discussion-draft:'+id,{});cached.text=content.value;cached.synced=true;write('panel-discussion-draft:'+id,cached);if(id===selected){restoreDraft();status.textContent='讨论草稿已合并保存';}d.close();d.remove();if(result.draft.conflicts.length){draftConflicts[id]=result.draft;if(id===selected)showDraftConflict(id);}}catch(error){feedback.textContent=error.message;if(error.data?.draft)remote=error.data.draft;}finally{save.disabled=false;close.disabled=false;}};d.append(feedback,save,close);document.body.append(d);d.showModal();};status.append(resolve);}
 
  function restoreDraft(){var draft=local(draftKey(),{});input.value=draft.text||'';rounds.value=String(draft.rounds||1);choose.querySelectorAll('input').forEach(n=>n.checked=draft.members?draft.members.includes(n.value):true);}
- input.oninput=rounds.onchange=saveDraft;input.onkeydown=function(event){if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)){event.preventDefault();form.requestSubmit();}};
+ /* 输入框行为对齐对话那条（compose.js 的 autoResize / onKey）：
+    高度跟着内容长、桌面 Enter 发送 Shift+Enter 换行、窄屏回车换行、
+    输入法组词期间的 Enter 是选字不是发送。原来只有 Ctrl+Enter，
+    打字打一半想换行得先想起来按 Shift，跟对话那边手感对不上。 */
+ function autoGrow(){input.style.height='auto';input.style.height=Math.min(input.scrollHeight,168)+'px';}
+ input.oninput=function(){saveDraft();autoGrow();};
+ rounds.onchange=saveDraft;
+ input.onkeydown=function(event){
+   if(event.isComposing||event.keyCode===229)return;
+   if(event.key!=='Enter'||event.shiftKey)return;
+   /* 窄屏回车留给换行，发送只认按钮；Ctrl/Cmd+Enter 在窄屏仍算发送 */
+   if(window.innerWidth<=820&&!(event.ctrlKey||event.metaKey))return;
+   event.preventDefault();form.requestSubmit();
+ };
+ autoGrow();
  history.onscroll=function(){follow=history.scrollHeight-history.scrollTop-history.clientHeight<60;};
  /* 2026-11-29 第九次：分组改成按真实状态分，不再按人数切
      主人：「专家讨论和多人讨论区别是什么？不要乱分类」
@@ -291,7 +305,45 @@ sec.append(head,kids);tree.append(sec);});}
   shell.body.append(nameLabel,modelLabel,el('p','修改模型仅影响之后提交的讨论；已排队的讨论保留原设定。','modal-hint'),feedback);
   shell.foot.append(close,save);
   save.disabled=true;fillModels(model,room.model?JSON.stringify({provider:room.provider||'',model:room.model}):'').then(()=>save.disabled=false).catch(error=>feedback.textContent=error.message);close.onclick=()=>{d.close();};save.onclick=async()=>{save.disabled=true;close.disabled=true;try{await api('/api/panel-rooms/'+id+'/settings','POST',{revision:revision,title:name.value,...(model.value?JSON.parse(model.value):{provider:'',model:''})});d.close();await load();}catch(error){feedback.textContent=error.message;}finally{save.disabled=false;close.disabled=false;}};document.body.append(d);d.showModal();}
- attach.onclick=function(){var picker=el('input');picker.type='file';picker.onchange=async function(){var file=this.files[0];if(!file)return;var id=selected;try{var data=new FormData();data.append('file',file);await fetchToken();var r=await fetch(apiUrl(/^image\//.test(file.type)?'/api/chat/upload-image':'/api/chat/upload-file'),{method:'POST',headers:{'X-Monitor-Token':monitorToken||''},body:data}),result=await r.json();if(!r.ok||!result.url)throw Error(result.error||'附件上传失败');var link=(/^image\//.test(file.type)?'!':'')+'['+file.name.replace(/[\[\]]/g,'')+']('+result.url+')';if(selected===id){input.value+=(input.value?'\n':'')+link;saveDraft();}else{var draft=local('panel-discussion-draft:'+id,{});draft.text=(draft.text||'')+'\n'+link;write('panel-discussion-draft:'+id,draft);}status.textContent='附件已加入讨论草稿';}catch(error){status.textContent=error.message;}};picker.click();};
+ /* 附件：单文件上传抽成 uploadInto，选文件与粘贴图片共用。原来一次只能选一个、
+    粘贴图片完全不管。上传是异步的，期间可能切走别的讨论，用 id 快照记住落点。 */
+ async function uploadInto(file,id){
+   var data=new FormData();data.append('file',file);
+   await fetchToken();
+   var r=await fetch(apiUrl(/^image\//.test(file.type)?'/api/chat/upload-image':'/api/chat/upload-file'),{method:'POST',headers:{'X-Monitor-Token':monitorToken||''},body:data});
+   var result=await r.json();
+   if(!r.ok||!result.url)throw Error(result.error||'附件上传失败');
+   var link=(/^image\//.test(file.type)?'!':'')+'['+file.name.replace(/[\[\]]/g,'')+']('+result.url+')';
+   if(selected===id){input.value+=(input.value?'\n':'')+link;saveDraft();autoGrow();}
+   else{var draft=local('panel-discussion-draft:'+id,{});draft.text=(draft.text||'')+'\n'+link;write('panel-discussion-draft:'+id,draft);}
+   return link;
+ }
+ attach.onclick=function(){
+   var picker=el('input');picker.type='file';picker.multiple=true;
+   picker.onchange=async function(){
+     var files=[...this.files];if(!files.length)return;
+     var id=selected;
+     try{
+       for(var i=0;i<files.length;i++)await uploadInto(files[i],id);
+       status.textContent=files.length>1?('已加入 '+files.length+' 个附件到讨论草稿'):'附件已加入讨论草稿';
+     }catch(error){status.textContent=error.message;}
+   };
+   picker.click();
+ };
+ /* 截图直接 Ctrl+V 是最高频的贴图方式，原来这里什么都不发生 */
+ input.addEventListener('paste',function(event){
+   var cd=event.clipboardData||window.clipboardData;if(!cd||!cd.items)return;
+   var files=[];for(var i=0;i<cd.items.length;i++){var it=cd.items[i];if(it.kind==='file'){var f=it.getAsFile();if(f)files.push(f);}}
+   if(!files.length)return;
+   event.preventDefault();
+   var id=selected;
+   (async function(){
+     try{
+       for(var j=0;j<files.length;j++)await uploadInto(files[j],id);
+       status.textContent='已粘贴 '+files.length+' 个附件到讨论草稿';
+     }catch(error){status.textContent=error.message;}
+   })();
+ });
  async function createDialog(preselect,targetId){
   var canChoose=!!preselect&&!targetId,label=canChoose?'加入专家讨论':targetId?'添加讨论成员':'新建讨论';
   /* 补上 .modal-panel —— 站内弹窗骨架（base.css:1370）。
