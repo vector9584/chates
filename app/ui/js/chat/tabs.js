@@ -274,16 +274,18 @@ function switchTabCore(sid) {
       while (body.firstChild) body.removeChild(body.firstChild);
       body.appendChild(_fragBack);
       body.setAttribute('data-sid', sid);
+      _markReshaped();
       if(window.ToolUI) ToolUI.paintAll(body);
-      followChatBottom();
+      followChatBottom(true);
       loadSessionMessages(sid, true);
     } else if (cached) {
       // 命中内存快照：立即恢复渲染（0 延迟），后台静默拉取最新消息覆盖，避免显示过期内容
       body.innerHTML = cached;
       body.setAttribute('data-sid', sid);
+      _markReshaped();
       _settleUntil = Date.now() + 1600;   /* 快照图重新解码也要沉降，别一张一贴 */
       if(window.ToolUI) ToolUI.paintAll(body);
-      followChatBottom();
+      followChatBottom(true);
       loadSessionMessages(sid, true);
     } else {
       /* 2026-11-20 修闪动：原本先塞「加载中…」，高度从三万多掉到 0，scrollTop 被钳到 0，
@@ -1072,7 +1074,7 @@ function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
       var anchor=captureScrollAnchor(body);
       var following=autoScrollActive();
       var msgs = dedupeGhostMsgs(s.messages || []);
-      if(!msgs.length){ body.innerHTML = welcomeHTML(); body.setAttribute('data-sid', sid); _renderOlderBar(sid); return; }
+      if(!msgs.length){ body.innerHTML = welcomeHTML(); body.setAttribute('data-sid', sid); _markReshaped(); _renderOlderBar(sid); return; }
       if(!_renderedKeys[sid] && !_dimTried[sid]){
         var _pu = [];
         msgs.forEach(function(m){ _pu = _pu.concat(_msgImgUrls(m)); });
@@ -1166,6 +1168,7 @@ function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
         }
         body.innerHTML = newHtml;
         body.setAttribute('data-sid', sid);
+        _markReshaped();
         /* 整片新建的这 2.6 秒内，图片一张张解码会把内容一档档撑长；这段里别逐张贴底，
            等安静下来贴最后一次（见 body load 里的 _settleFollow）。 */
         _applyImgSizing(body);   /* 已知尺寸的图先占位，别等解码撑开 */
@@ -1194,7 +1197,23 @@ function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
          否则刚锚好的位置又被折叠推走（实测差 47px，元素高度没变、总高也没变，就是折叠挪的）。 */
       condenseChatBody();
       _renderOlderBar(sid);
-      if(!following) restoreScrollAnchor(body, anchor, prevTop); else followChatBottom();
+      if(!following) restoreScrollAnchor(body, anchor, prevTop); else followChatBottom(true);
+      /* 【2026-12-02 修「回复完跳到最顶部」】
+         重绘刚写完的那一刻，容器高度往往还没撑开（实测 scrollHeight 只有 6646，
+         真正渲染完是 18960）。followChatBottom 老老实实把 scrollTop 写成"当时的底部"，
+         等图片/折叠把高度撑回去，位置就停在半途，而且紧接着的 scroll 事件里
+         chatAtBottom 为 false、_follow 被打死 —— 于是永久停在中间偏上。
+         所以归位不能只做一次，要在接下来几帧里反复对齐，直到高度稳定。 */
+      if(_follow){
+        var _pinSid=sid, _pinN=0;
+        var _pin=function(){
+          var _b=document.getElementById('chatBody');
+          if(!_b || !_follow || userBusy() || currentSession!==_pinSid) return;
+          _b.scrollTop = _b.scrollHeight;
+          if(++_pinN < 24) setTimeout(_pin, 120);   /* 约 2.9 秒，覆盖图片解码沉降期 */
+        };
+        setTimeout(_pin, 60);
+      }
       scheduleChatFollow();
       /* 整片重绘会连排队那一层的 DOM 一起换掉：呼吸灯、取消按钮、只在本地的占位气泡、
          正在跑那条的状态栏全没了，只能等下一轮 refreshQueue（4s）才回来——用户看到的
@@ -2443,17 +2462,32 @@ var _blockedWrites = [];   /* 手指在屏上时被闸掉的滚动写入，随�
 function userBusy(){
   return _touchActive || (Date.now() < _touchUntil);
 }
-function followChatBottom(){
+function followChatBottom(force){
   var body=document.getElementById('chatBody');
-  if(!body || !_follow || userBusy()) return;
+  /* 【2026-12-02 修「回复完瞬间跳到最顶部」】
+     force=true 是「重绘归位」专用：body.innerHTML=... 那一刻容器高度归零，
+     浏览器把 scrollTop 钳到 0，这不是用户在滚，是我们在搬 DOM。
+     这时如果因为 userBusy()（手指刚离开 400ms 内）直接 return，就等于把用户
+     扔在顶部不管了 —— 之后 endTouch 里 chatAtBottom 又是 false，_follow 被打死，
+     于是永久停在最上面。所以这一路必须允许越过 userBusy，把位置补回来。
+     用户真在滚的时候不会有 innerHTML 整片重写，所以这个口子不会被手指抢滚动。 */
+  if(!body || !_follow) return;
+  if(!force && userBusy()) return;
   body.scrollTop=body.scrollHeight;
   _chatScroll.lastTop=body.scrollTop;
   hideScrollBtn();
 }
 var _settleUntil = 0, _settleT = null;
+/* 【2026-12-02】整片重绘（innerHTML=）会让容器高度瞬间归零、scrollTop 被钳到 0。
+   记一下「刚刚搬过 DOM」，供 endTouch 判断这次的位移是谁造成的。 */
+var _reshapedAt = 0;
+function _markReshaped(){ _reshapedAt = Date.now(); }
+function _reshapedRecently(){ return Date.now() - _reshapedAt < 5000; }
 function _settleFollow(){
   clearTimeout(_settleT);
-  _settleT = setTimeout(function(){ if(_follow) followChatBottom(); }, 260);
+  /* 沉降期（重绘后图片一张张解码把高度撑开）这一次贴底同样不能受 userBusy 限制：
+     它对应的场景是我们自己刚搬完 DOM，不是用户在滚。 */
+  _settleT = setTimeout(function(){ if(_follow) followChatBottom(true); }, 260);
 }
 function scheduleChatFollow(){
   if(_chatScroll.frame) return;
@@ -2526,7 +2560,15 @@ function initChatScroll(){
     _touchActive=false; _touchUntil=Date.now()+400;
     body.style.overflowAnchor = _follow ? 'none' : 'auto';
     /* 松手后确实停在底部 → 恢复自动跟随，不然流式回复再也不跟着走了 */
-    setTimeout(function(){ if(!_touchActive && body && chatAtBottom(body)) _follow=true; },430);
+    /* 【2026-12-02】判据补一条：松手时如果离底部还很远，但「这一屏的位移是我们自己
+       重绘钳出来的」（重绘中 _follow 一直为 true，scrollTop 被浏览器打到 0），
+       也应当回到跟随。否则 _follow 被下面的 scroll 事件打死，用户永久停在顶部。
+       真往上翻历史时 _follow 早就是 false，不会走到这一支。 */
+    setTimeout(function(){
+      if(_touchActive || !body) return;
+      if(chatAtBottom(body)){ _follow=true; followChatBottom(true); return; }
+      if(_follow && _reshapedRecently()){ followChatBottom(true); }
+    },430);
   }
   body.addEventListener('touchend',endTouch,{passive:true});
   body.addEventListener('touchcancel',endTouch,{passive:true});
@@ -2539,6 +2581,16 @@ function initChatScroll(){
     var at=chatAtBottom(body);
     /* 回弹期间不认「到底了」：手还在动的时候 at 会反复为 true，认了就是抢滚动。
        松手 400ms 后如果确实停在底部，下一次滚动/渲染自然会把它设回 true。 */
+    /* 【2026-12-02】整片重绘（innerHTML=）会让高度瞬间缩水再撑回，
+       这中间的 scroll 不是用户滚出来的。若此时把 _follow 打成 false，
+       之后哪怕内容撑回来也再没人贴底 —— 用户看到的就是「回复完跳到上面去了」。
+       所以重绘后 3 秒内，只要 _follow 还是 true，就无视这次 scroll 的重算。 */
+    if(_follow && !userBusy() && _reshapedRecently()){
+      /* 只跳过 _follow 的重算，滚动锚定与按钮状态照旧维护 */
+      body.style.overflowAnchor = 'none';
+      hideScrollBtn(); _pushRead();
+      return;
+    }
     _follow = at && !userBusy();
     /* 2026-11-20 闪动根因：Safari 的滚动锚定（overflow-anchor 默认 auto）和我们的
        「贴底跟随」抢同一件事 —— 一张图解码出来把高度顶高 239px，锚定先把 scrollTop

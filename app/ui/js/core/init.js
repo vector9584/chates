@@ -107,6 +107,14 @@ document.addEventListener('DOMContentLoaded', function(){
     renderOverview();
     tickStatus();
     setInterval(tickStatus, 3000);   // 轻量周期轮询：状态变化（重启/启动/停止后）自动反映，无需阻塞等待
+    /* 后台暂停轮询后，回前台必须立刻补一次，否则顶栏状态停在离开那一刻（可能是「已停止」）。
+       只在真回到可见时补，不重复绑。 */
+    if(!window.__statusVisBound){
+      window.__statusVisBound = true;
+      document.addEventListener('visibilitychange', function(){
+        if(!document.hidden && typeof tickStatus === 'function') tickStatus();
+      });
+    }
   }).catch(function(){
     toast('无法连接后端，已进入本地预览（数据不可用）。');
     renderRail();

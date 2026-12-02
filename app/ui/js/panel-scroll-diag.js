@@ -90,6 +90,7 @@
   /* 闸门记账不会触发 scroll 事件，单独看一眼：有新的被拦记录就采一次现场 */
   var _blockedSeen = 0;
   setInterval(function () {
+    if (document.hidden) return;
     var n = (window.__scrollBlocked || []).length;
     if (n > _blockedSeen) { _blockedSeen = n; capture('write-blocked'); }
   }, 1500);
@@ -134,7 +135,7 @@
         capture('rerender');
       }
     }).observe(body, { childList: true });
-    setInterval(function () { prev = snap('poll'); }, 500);
+    setInterval(function () { if (document.hidden) return; prev = snap('poll'); }, 500);
   })();
 
   document.addEventListener('scroll', onScroll, { passive: true, capture: true });

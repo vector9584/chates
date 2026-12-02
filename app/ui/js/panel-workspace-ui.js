@@ -62,7 +62,17 @@ window.pwSessionContext=async function(sid){await ready;const meta=state.session
 function avatarShapeClass(){return state.identity?.avatar_shape==='circle'?' circle':'';}
 function avatarHTML(value,shape){shape=shape||state.identity?.avatar_shape;var cls='pw-avatar-image'+(shape==='circle'?' circle':'');
  var v=String(value==null?'':value);
- if(/^\/api\/workspace-ui\/avatars\/[a-f0-9]{64}\.(png|jpg|gif|webp)$/.test(v))return '<img class="'+cls+'" src="'+E(apiUrl(v))+'" alt="" loading="lazy">';
+ /* 本地头像：聊天区/侧栏一律请求缩略版 <sha>-s.webp（80px，GIF 保留动效）。
+    2026-12-02 修正：以前这里拼原图 URL，指望服务端「有缩略就偷着换」，
+    但那个 URL 的 Cache-Control 是 immutable 一年、内容寻址又用的是原图哈希，
+    改前访问过的浏览器把原图缓存死、永远看不到缩略版（实测 220 个头像全走
+    原图、/avatars/ 请求 0 条）。现在前端自己拼缩略名，服务端按名给文件，
+    两边的哈希约定一致，缓存不会串。已经是 -s.webp 的输入原样放行。 */
+ if(/^\/api\/workspace-ui\/avatars\/[a-f0-9]{64}(\.(png|jpg|gif|webp)|-s\.webp)$/.test(v)){
+   var _tv=v.replace(/\.[a-z0-9]+$/i,'')+'-s.webp';   // <sha>.gif → <sha>-s.webp
+   if(/-s\.webp$/.test(v))_tv=v;
+   return '<img class="'+cls+'" src="'+E(apiUrl(_tv))+'" alt="" loading="lazy" data-full="'+E(apiUrl(v))+'">';
+ }
  // 外链头像：浏览器直接取远端图；referrerpolicy 不把面板地址带给图床，图片挂了退化成图标
  if(/^https?:\/\//i.test(v))return '<img class="'+cls+'" src="'+E(v)+'" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.outerHTML=\'🖼️\'">';
  return E(v||'🤖');}
@@ -180,27 +190,27 @@ window.renameSession=window.__pwRenameSession;  /* 兼容旧调用；index.html 
 function avatarField(label,id,value,shape){return '<div class="field pw-avatar-field"><label>'+E(label)+'</label><div class="pw-avatar-input"><span class="pw-avatar '+(shape==='circle'?'circle':'')+'" id="'+id+'Preview">'+avatarHTML(value,shape)+'</span><div class="pw-avatar-actions"><button type="button" class="btn pw-avatar-pick" data-pick="'+id+'">选择图片</button><span class="pw-avatar-tip">PNG/JPG/WebP/GIF<br>&gt;5 MB 自动压缩 · GIF 保动图</span></div><input type="file" id="'+id+'File" accept="image/png,image/jpeg,image/webp,image/gif" hidden><input type="hidden" id="'+id+'" value="'+E(value)+'"></div></div>';}
 function bindAvatar(d,id){var _fi=d.querySelector('#'+id+'File');if(!_fi)return;
  function _apply(url){d.querySelector('#'+id).value=url;var _pv=d.querySelector('#'+id+'Preview');_pv.innerHTML=avatarHTML(url);var _ck=d.querySelector('[name="pwAvatarShape"]:checked');_pv.classList.toggle('circle',!!_ck&&_ck.value==='circle');}
- async function _upload(file){var form=new FormData();form.append('file',file,file.name||'avatar.png');var r=await fetch(apiUrl('/api/workspace-ui/avatars'),{method:'POST',headers:{'X-Monitor-Token':monitorToken||''},body:form});var out=await r.json();if(!r.ok)throw Error(out.error||'头像上传失败');_apply(out.url);}
+ async function _upload(file,crop){var form=new FormData();form.append('file',file,file.name||'avatar.png');
+  if(crop){var _s=Math.round(Math.min(crop.natW||0,crop.natH||0)*crop.size);
+   form.append('crop_x',String(Math.round(crop.x*(crop.natW||0))));
+   form.append('crop_y',String(Math.round(crop.y*(crop.natH||0))));
+   form.append('crop_size',String(_s));}
+  var r=await fetch(apiUrl('/api/workspace-ui/avatars'),{method:'POST',headers:{'X-Monitor-Token':monitorToken||''},body:form});var out=await r.json();if(!r.ok)throw Error(out.error||'头像上传失败');_apply(out.url);}
  var _pb=d.querySelector('[data-pick="'+id+'"]');if(_pb)_pb.onclick=function(e){e.preventDefault();_fi.click();};
  _fi.onchange=async function(){var file=this.files[0];if(!file)return;try{
   /* accept 只是选择器的筛选提示，用户可以切到"所有文件"，所以这里必须硬拦类型 */
   if(!file.type||file.type.indexOf('image/')!==0)throw Error('只能上传图片文件（PNG / JPEG / WebP / GIF）');
-  if(file.type==='image/gif'){
-   /* GIF 绝不能过 canvas：createImageBitmap 只给首帧，画出来就是静态图。原样上传保动图 */
-   if(file.size>6*1024*1024)throw Error('GIF 动图最大 6 MB（压缩会丢动画，请先裁小再传）');
-   this.disabled=true;await _upload(file);
-  }else{
-   /* 非 GIF 一律居中裁方 + 缩到 256×256 PNG，>5 MB 的大图在这里被压到几十 KB，不再报错 */
-   var bitmap=await createImageBitmap(file).catch(function(){throw Error('这张图片解不开，换一张或转成 PNG 再传');});
-   var canvas=document.createElement('canvas');canvas.width=canvas.height=256;
-   var ctx=canvas.getContext('2d'),side=Math.min(bitmap.width,bitmap.height);
-   ctx.drawImage(bitmap,(bitmap.width-side)/2,(bitmap.height-side)/2,side,side,0,0,256,256);bitmap.close();
-   var blob=await new Promise(function(resolve){canvas.toBlob(resolve,'image/png')});
-   if(!blob)throw Error('图片压缩失败，换一张试试');
-   this.disabled=true;await _upload(blob);
-  }
+  if(file.type==='image/gif'&&file.size>6*1024*1024)throw Error('GIF 动图最大 6 MB（压缩会丢动画，请先裁小再传）');
+  /* 2026-12-03：先弹裁剪框，用户自己定中心。
+     GIF 绝不能过 canvas（createImageBitmap 只给首帧，画出来就是静态图），
+     所以动图只算裁切参数交给服务端 Pillow 裁方；静态图在浏览器里裁好再传。 */
+  if(typeof window.pwCropAvatar!=='function')throw Error('裁剪组件没加载，刷新页面重试');
+  var picked=await window.pwCropAvatar(file,{aspect:1,output:512});
+  if(!picked)return;                    /* 用户点了取消 */
+  this.disabled=true;
+  await _upload(picked.blob,picked.crop);
   if(_pb){_pb.textContent='重新选择';}
-  try{if(window.ui&&ui.toast)ui.toast('头像已上传，点保存生效');}catch(_){}
+  try{if(window.ui&&ui.toast)ui.toast(picked.animated?'头像已上传（动图在服务端裁方）':'头像已上传，点保存生效');}catch(_){}
  }catch(e){fail(e);}finally{this.disabled=false;}};}
 /* 头像设置：scope='me' 只给我的那半，'bot' 只给当前角色那半，不传则两栏都给。
    聊天里点头像就是按这个分流——点自己的头像不该看见"默认助手"的字段。 */

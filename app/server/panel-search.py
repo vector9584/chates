@@ -43,14 +43,59 @@ if not q:
     print('{"results":[],"total":0}'); sys.exit()
 
 # ── 1. 面板会话 + 专家房间（JSON，16M 上下，几十毫秒） ──────────────
-for f in (var / 'chat/sessions').glob('*.json'):
-    try: s = json.loads(f.read_text())
-    except Exception: continue
-    if s.get('group'): continue
-    add('panel', s['id'], s.get('title'), s.get('title', ''), -1, s.get('updated_at'))
-    for i, m in enumerate(s.get('messages', [])):
-        if m.get('role') in ('user', 'assistant'):
-            add('panel', s['id'], s.get('title'), text(m.get('content')), i, m.get('ts'), m['role'])
+# 2026-12-02 性能：每次搜索都要把这 90 个 JSON 重新读+解析一遍（实测 75.9MB / 0.48s），
+# 而搜索是每次开新进程跑的，进程内缓存用不上。改成按 mtime 落磁盘索引：
+#   data/cache/panel-search-index.json = { "<文件路径>": {mtime,size,idx:[...] } }
+# 文件没改过就直接复用已解析的扁平消息表，只对改动过的文件重新解析。
+# 索引里存的是「已 flatten 的纯文本 + 位置」，不是原 JSON，体积约 3.6M，
+# 比每次读 75.9MB 省一大截；解析失败或索引损坏就退回全量解析，不影响正确性。
+PANEL_INDEX = root / 'cache' / 'panel-search-index.json'
+def load_panel_index():
+    try:
+        data = json.loads(PANEL_INDEX.read_text('utf-8'))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+def build_panel_rows(prev):
+    """返回 (rows, new_index)。rows 是 [(fname, sid, title, kind, body, index, ts, role)]"""
+    rows = []; index = {}; changed = False
+    for f in (var / 'chat/sessions').glob('*.json'):
+        key = f.name
+        try: st = f.stat()
+        except Exception: continue
+        stamp = [st.st_mtime_ns, st.st_size]
+        cached = prev.get(key)
+        if cached and cached.get('stamp') == stamp and isinstance(cached.get('rows'), list):
+            index[key] = cached
+            rows.extend(cached['rows'])
+            continue
+        try: s = json.loads(f.read_text('utf-8'))
+        except Exception: continue
+        if s.get('group'): continue
+        sid = s.get('id'); title = s.get('title')
+        got = [['panel', sid, title, title or '', -1, s.get('updated_at'), 'assistant']]
+        for i, m in enumerate(s.get('messages', [])):
+            if m.get('role') in ('user', 'assistant'):
+                got.append(['panel', sid, title, text(m.get('content')), i, m.get('ts'), m['role']])
+        index[key] = {'stamp': stamp, 'rows': got}
+        rows.extend(got); changed = True
+    # 清理已删除文件的条目，避免索引无限膨胀
+    if set(prev) - set(index): changed = True
+    return rows, index, changed
+
+_panel_prev = load_panel_index()
+panel_rows, _panel_index, _panel_changed = build_panel_rows(_panel_prev)
+for _r in panel_rows:
+    add(_r[0], _r[1], _r[2], _r[3], _r[4], _r[5], _r[6])
+if _panel_changed:
+    try:
+        PANEL_INDEX.parent.mkdir(parents=True, exist_ok=True)
+        _tmp = PANEL_INDEX.with_suffix('.tmp')
+        _tmp.write_text(json.dumps(_panel_index, ensure_ascii=False), 'utf-8')
+        _tmp.replace(PANEL_INDEX)
+    except Exception:
+        pass   # 索引写不进去不影响本次结果，下次全量解析而已
 
 try: rooms = {r['id']: r for r in json.loads((root / 'rooms.json').read_text())}
 except Exception: rooms = {}
@@ -73,8 +118,11 @@ if not (root / 'state.db').exists():
     db_note = '会话状态库还没建立，发一条消息或重启应用后会自动创建'
 try:
     c = sqlite3.connect('file:' + str(root / 'state.db') + '?mode=ro', uri=True, timeout=2)
-    deadline = time.monotonic() + 2.0
-    c.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 20000)
+    # 2026-12-02 撤掉全局 2 秒进度回调：
+    # 它会作用于连接上的每一条查询（标题、FTS、回表全在内），命中多时随机打断，
+    # 造成「同一个词每次搜出的条数不同」。两步查询本身实测 0.02~0.15s，
+    # 不再需要死线兜底；真要出问题会走 except sqlite3.Error 如实上报。
+    c.set_progress_handler(None, 0)
 
     # 标题命中：sessions 表很小，保持全扫
     # 2026-11-27：去掉 source!='api_server'。桌面版（Windows/macOS 打包版）的会话
@@ -90,13 +138,52 @@ try:
 
     got = 0
     cols = "s.id,COALESCE(s.title,s.display_name,s.source),m.content,m.id,m.timestamp,m.role"
+    # 2026-12-02 修「同样搜同一个词，结果条数每次都不同」：
+    # 原来是「FTS join messages join sessions + ORDER BY timestamp DESC + 读正文」一条 SQL，
+    # 正文是超大列（单行可达 27KB），负载高时 2 秒进度回调会在排序/读列中途把它打断，
+    # 于是返回一批「随机截断」的结果，而且 partial 只报中断、不解释「不全」。
+    # 现在拆两步：
+    #   ① 只取 (id, timestamp) 走 FTS + 排序 + LIMIT —— 轻，实测 0.01s，是确定性的；
+    #   ② 按 id 回表取正文，只取最终要展示的那 200 条。
+    # 排序和截断在 ① 里一次定死，② 再怎么慢也不会改变「搜到哪些」，
+    # 结果集只取决于数据本身，不再取决于当次机器负载。
     if len(q) >= 3:
         query = '"' + q.replace('"', '""') + '"'
-        sql = ("SELECT " + cols + " FROM messages_fts_trigram f JOIN messages m ON m.id=f.rowid "
-               "JOIN sessions s ON s.id=m.session_id WHERE messages_fts_trigram MATCH ? "
+        # 2026-12-02 关键性能修复（deepseek 11.09s → 0.02s）：
+        # 「FTS 表 join messages 再 ORDER BY timestamp」会让 SQLite 对每个 FTS 命中行
+        # 回表读整行（content 是大列），再做外部排序 —— 命中几千行时就是十几秒。
+        # 改成 IN (子查询)：先拿 FTS 的 rowid 集合，再按主键回表、排序、LIMIT。
+        # 实测 0.15s(无排序) / 11.09s(有排序) → 0.02s，且结果集与原来一致。
+        sql = ("SELECT m.id, m.timestamp FROM messages m WHERE m.id IN ("
+               "SELECT f.rowid FROM messages_fts_trigram f WHERE messages_fts_trigram MATCH ?) "
                "AND m.role IN ('user','assistant') AND m.active=1 "
                "ORDER BY m.timestamp DESC LIMIT " + str(LIMIT))
         args = (query,)
+        try:
+            id_rows = list(c.execute(sql, args))
+        except sqlite3.OperationalError:
+            partial = True
+            id_rows = []
+        # ① 之后回表取正文。别再挂进度回调：截断点固定，命中哪些已在 ① 定死，
+        #    但回调一旦中途触发只会让「显示多少条」随负载波动，纯属自己造不确定性。
+        c.set_progress_handler(None, 0)
+        rows = []
+        for _i in range(0, len(id_rows), 80):
+            _chunk = [r[0] for r in id_rows[_i:_i + 80]]
+            if not _chunk: break
+            _ph = ','.join('?' * len(_chunk))
+            try:
+                rows.extend(c.execute(
+                    "SELECT m.id,m.content,s.id,COALESCE(s.title,s.display_name,s.source),m.timestamp,m.role "
+                    "FROM messages m JOIN sessions s ON s.id=m.session_id WHERE m.id IN (" + _ph + ")", _chunk))
+            except sqlite3.OperationalError:
+                partial = True
+                break
+        sql = None; args = None
+        for mid, content, sid, title, ts, role in rows:
+            got += 1
+            add('channel', sid, title, text(content), mid, (ts or 0) * 1000, role)
+        if len(id_rows) >= LIMIT: capped = True
     else:
         # 2 字以内：trigram 用不上。先按活跃度圈出候选会话，再**分批**在候选里 LIKE。
         # 一次圈 600 个会话做一条大 IN，遇到热门词还是要扫几十万行（实测 2.3s）。

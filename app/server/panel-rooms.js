@@ -117,7 +117,22 @@ export class RoomRunner{
      request.active_step=step;request.active_execution=executionId;
      if(!room.messages.some(m=>m.id===stepMessageId))room.messages.push({id:stepMessageId,request_id:requestId,execution_id:executionId,kind:'assistant',from:member.key,label:member.label,expert_revision:member.expert_revision||'',system_snapshot:member.system||'',text:'',reasoning:'',tools:[],status:'running',ts:Date.now()});
     });
-    const room=this.store.get(id),context=room.messages.filter(m=>m.id!==stepMessageId&&m.kind==='assistant'&&m.status!=='running').slice(-12).map(m=>m.label+'：'+m.text).join('\n\n').slice(-24000);
+    /* 2026-12-02：原来 `.join('\n\n').slice(-24000)` 是「先拼完整串再截尾」——
+       房间变长后单条回复就可能几十 KB，拼出来的中间串远超 24000，白白分配再把大部分丢掉。
+       改成先逐条截断、从尾部往前取，总量控制在 CONTEXT_MAX 以内再 join。 */
+    const room=this.store.get(id);
+    const CONTEXT_MAX=24000;
+    const picked=[];
+    let used=0;
+    const recent=room.messages.filter(m=>m.id!==stepMessageId&&m.kind==='assistant'&&m.status!=='running').slice(-12);
+    for(let ri=recent.length-1;ri>=0;ri--){
+      const m=recent[ri];
+      const piece=m.label+'：'+m.text;
+      if(piece.length>=CONTEXT_MAX){picked.unshift(piece.slice(-CONTEXT_MAX));used=CONTEXT_MAX;break;}
+      if(used+piece.length+2>CONTEXT_MAX){picked.unshift(piece.slice(-(CONTEXT_MAX-used-2)));used=CONTEXT_MAX;break;}
+      picked.unshift(piece);used+=piece.length+2;
+    }
+    const context=picked.join('\n\n');
     const progress={text:'',reasoning:'',tools:[]};
     const emit=packet=>{
      if(progressError)throw progressError;
@@ -126,8 +141,18 @@ export class RoomRunner{
      if(packet.tool_progress){const t=packet.tool_progress,index=progress.tools.findIndex(item=>(item.toolCallId||item.tool)===(t.toolCallId||t.tool));if(index<0)progress.tools.push(clone(t));else progress.tools[index]={...progress.tools[index],...clone(t)};}
      checkpoint=clone(progress);if(packet.tool_progress)flush();else if(!flushTimer)flushTimer=setTimeout(()=>{try{flush();}catch(_){}},150);
     };
+    /* 2026-12-02：讨论笔记也先截断再拼。原来 notes.map(...).join().slice(-24000)
+       同样是「拼完整串再截尾」，笔记多/长时白分配。从尾部取到 24000 以内。 */
+    const NOTES_MAX=24000;
+    const notePicked=[];let noteUsed=0;
+    for(let ni=(request.notes||[]).length-1;ni>=0;ni--){
+      const piece=String(request.notes[ni].text||'');
+      if(noteUsed+piece.length+2>NOTES_MAX){notePicked.unshift(piece.slice(-(NOTES_MAX-noteUsed-2)));noteUsed=NOTES_MAX;break;}
+      notePicked.unshift(piece);noteUsed+=piece.length+2;
+    }
+    const noteBlock=notePicked.join('\n\n');
     const result=await this.execute({id:executionId,room_id:id,request_id:requestId,step,attempt,member:clone(member),model:member.model||request.model,provider:member.provider||request.provider,
-      message:request.text+((request.notes||[]).length?'\n\n【发送时的讨论笔记，仅作参考】\n'+request.notes.map(n=>n.text).join('\n\n').slice(-24000):'')+(context?'\n\n【其他成员已保存的讨论内容，仅作参考】\n'+context:''),system:member.system||''},{signal:worker.controller.signal,emit});
+      message:request.text+(noteBlock?'\n\n【发送时的讨论笔记，仅作参考】\n'+noteBlock:'')+(context?'\n\n【其他成员已保存的讨论内容，仅作参考】\n'+context:''),system:member.system||''},{signal:worker.controller.signal,emit});
     flush();if(progressError)throw progressError;
     const successful=result.status==='done'&&!worker.controller.signal.aborted;
     this.store.updateRequest(id,requestId,(request,room)=>{

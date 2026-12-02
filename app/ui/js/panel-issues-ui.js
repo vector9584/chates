@@ -245,10 +245,11 @@
         }
         btn.disabled = false;
         btn.textContent = '提交';
-        /* 发布版没有 GitHub OAuth 凭据（公开包不能带 secret），login_url 为空。
-           这时退回面板自己的本地收件箱，普通用户照样能提，不至于点了没反应。
-           全量开发仓会配 OAuth，走不到这里。 */
-        postIssueLocal(card, payload, btn);
+        /* 发布包不带 GitHub OAuth secret，login_url 为空 ⇒ 服务器配不了授权。
+           以前这里退回归本地收件箱（/api/issue），2026-12-03 起收件箱已整体删除，
+           改成明确告诉用户去哪提，并把人导到仓库 Issues 页。 */
+        saveDraft(card);
+        postIssueFallback(card);
         return;
       }
 
@@ -280,46 +281,19 @@
   /* ─── 草稿：跳授权前暂存，回来回填 ───────────────────────────── */
   var DRAFT_KEY = 'chates.issue.draft';
 
-  /* 本地收件箱兜底：/api/issue 是面板自己的 JSONL（不需要 GitHub 账号）。
-     发布包不带 OAuth secret，login_url 恒为空，所以这条路是普通用户的主路。
-     表单新版不再问名字、板块也可空，这里按后端校验补齐：名字给默认值，
-     板块落到「其他 · 其他」，标题/描述本来就必填。 */
-  function postIssueLocal(card, payload, btn) {
-    var body = {
-      name: payload.name || '未登录用户',
-      category: payload.area || 'other-misc',
-      title: payload.title || '',
-      detail: payload.detail || ''
-    };
-    fetch(url('/api/issue'), {
-      method: 'POST',
-      headers: headers(),
-      credentials: 'same-origin',
-      body: JSON.stringify(body)
-    }).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (j) {
-        return { ok: r.ok, status: r.status, body: j };
-      });
-    }).then(function (res) {
-      var j = res.body || {};
-      btn.disabled = false;
-      btn.textContent = '提交';
-      if (res.ok && j.ok) {
-        clearDraft();
-        card.querySelector('#pwIssueTitle').value = '';
-        card.querySelector('#pwIssueDetail').value = '';
-        card.querySelector('#pwIssueArea').value = '';
-        var m = card.querySelector('#pwIssueMsg');
-        if (m) { m.innerHTML = '已收下' + (j.id ? (' · ' + esc(String(j.id))) : ''); m.className = 'pw-issue-msg ok'; }
-        fireworks(btn);
-      } else {
-        showMsg(card, j.error || '提交失败，请稍后再试', 'err');
-      }
-    }).catch(function () {
-      btn.disabled = false;
-      btn.textContent = '提交';
-      showMsg(card, '网络不通，没能提交', 'err');
-    });
+  /* 无法在站内提交时的引导（2026-12-03 起）。
+     收件箱删掉以后，没配 OAuth 的部署只剩一条路：去 GitHub 仓库开 issue。
+     草稿已经存进 localStorage，跳过去重新粘贴即可，不至于白填。 */
+  function postIssueFallback(card) {
+    var m = card.querySelector('#pwIssueMsg');
+    if (!m) return;
+    /* 地址写死而不是引变量：这个模块是 IIFE，没有注入点；
+       指向的是脱敏仓（github.com/vector9584/chates），发布包用户的 issue 落在那里。 */
+    var href = 'https://github.com/vector9584/chates/issues/new/choose';
+    m.innerHTML = '当前部署没开 GitHub 授权，内容已存本地草稿。'
+      + '可以 <a href="' + esc(href) + '" target="_blank" rel="noopener">到 GitHub 提 issue</a>'
+      + '（草稿在浏览器里，复制过去就行）。';
+    m.className = 'pw-issue-msg err';
   }
 
   function saveDraft(card) {

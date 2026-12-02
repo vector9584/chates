@@ -12,7 +12,16 @@
 
  function key(doc){return 'panel-file-draft:'+doc.root+':'+doc.path;}
  function localDraft(doc,text){try{localStorage.setItem(key(doc),JSON.stringify({text:text,base_revision:doc.revision,root_revision:doc.root_revision}));}catch(_){feedback('浏览器空间不足，请保存文件或下载草稿');}}
- async function api(action,body,write){var query=new URLSearchParams(body||{}),response=await fetch(apiUrl('/api/files'+(action?'/'+action:'')+(write?'':'?'+query)),{method:write?'POST':'GET',headers:{'Content-Type':'application/json','X-Monitor-Token':monitorToken||''},body:write?JSON.stringify(body):undefined,cache:'no-store'});var out=await response.json();if(!response.ok||!out.ok){var error=Error(out.error||'文件操作失败');error.status=response.status;throw error;}return out;}
+ // 合并仍在途的相同目录请求；不缓存已完成结果，写后刷新与外部文件变化仍现查。
+ var pendingReads=new Map();
+ function api(action,body,write){
+  var coalesce=!write&&(action===''||action==='roots');
+  var key=coalesce?action+'|'+JSON.stringify(body||{}):'';
+  if(coalesce&&pendingReads.has(key))return pendingReads.get(key);
+  var task=(async function(){var query=new URLSearchParams(body||{}),response=await fetch(apiUrl('/api/files'+(action?'/'+action:'')+(write?'':'?'+query)),{method:write?'POST':'GET',headers:{'Content-Type':'application/json','X-Monitor-Token':monitorToken||''},body:write?JSON.stringify(body):undefined,cache:'no-store'});var out=await response.json();if(!response.ok||!out.ok){var error=Error(out.error||'文件操作失败');error.status=response.status;throw error;}return out;})();
+  if(coalesce){pendingReads.set(key,task);task.then(function(){if(pendingReads.get(key)===task)pendingReads.delete(key);},function(){if(pendingReads.get(key)===task)pendingReads.delete(key);});}
+  return task;
+ }
  pane.replaceChildren();
 
  /* ── 图标：一套描边 SVG，颜色只跟 --text3/--accent 走，不搞彩虹 ── */

@@ -12,6 +12,7 @@ import { createRequire } from "module";
 import { Readable } from "stream";
 import { writeFileSync, readFileSync, unlinkSync, existsSync, mkdirSync, statSync, symlinkSync, watch, chmodSync, chownSync, readdirSync, createReadStream, openSync, readSync, closeSync, rmSync, copyFileSync, appendFileSync, renameSync, cpSync } from "fs";
 import { randomBytes, createHash } from "crypto";
+import { brotliCompressSync, gzipSync, constants as zlibConstants } from "zlib";
 import { networkInterfaces } from "os";
 import { resolve as resolvePath, dirname, join, basename } from "path";
 import { fileURLToPath } from "url";
@@ -46,7 +47,6 @@ import { createConnectorToolsHandler } from "./panel-connector-tools.js";
 import { ConnectorStore, createConnectorHandler } from "./panel-connectors.js";
 import { createConnectorProbeHandler } from "./panel-connector-probe.js";
 import { createMaintenanceHandler } from "./panel-maintenance.js";
-import { createIssueStore, createIssueHandler } from "./panel-issues.js";
 import { createEchoHandler } from "./panel-echo.js";
 import { PanelAuth, panelPath } from "./panel-auth.js";
 import {dispatchPanel,authorizePanelUpgrade} from "./panel-http.js";
@@ -67,6 +67,7 @@ import { CONNECTOR_CATALOG, getConnector, callConnectorTool, probeConnector } fr
 import { BUILTIN_EXPERTS_ALL } from "./experts-data.js";
 import { interruptAssistantMessage, recoverInterruptedAssistantMessage } from "./panel-chat-recovery.js";
 import {LogClearStore} from './panel-log-clear.js';
+import { decideSwitch, switchWhyText } from "./fallback-decision.js";
 
 // 加载 vendor 目录内置的 ws 库（Node.js 无内置 WebSocket 服务器）
 const _require = createRequire(import.meta.url);
@@ -2091,6 +2092,24 @@ function providerTimeoutMs(provider) {
   if (!Number.isFinite(sec) || sec <= 0) return 0;
   return Math.max(10000, Math.round(sec * 1000));
 }
+/* 2026-12-02：把「一路失败」按该怎么处理分成四类。原来是两分（拒了 / 其他都算超时），
+   于是 401 失效 key 和真·网络超时走同一条路 —— 前者每轮白撞一次 10 分钟预算，
+   主人看到的就是「第 6 次超时了」。分类在这里定，上层只拿来决定要不要切、要不要重试。 */
+const AUTH_STATUS = new Set([401, 403]);
+function isAuthError(e) {
+  if (!e) return false;
+  const st = Number(e.status || e.statusCode || 0);
+  if (AUTH_STATUS.has(st)) return true;
+  const msg = String(e.message || "");
+  return /invalid_api_key|invalid api key|authentication|unauthori[sz]ed|凭证暂不可用|已失效|已停用/i.test(msg);
+}
+/* 首字节窗口：连接/等第一个字节的时限。这段时间内上游可能还在排队，
+   但这个时限一过就该判「这条路不通」并切下一路，而不是继续干等。 */
+function firstByteTimeoutMs(provider) {
+  const per = providerTimeoutMs(provider);
+  if (per > 0) return Math.min(per, 180000);
+  return 120000;
+}
 /* clarify（等人点按钮）的等待窗口：取 config.yaml 的 agent.clarify_timeout，
  * 再留 2 分钟缓冲。读文件失败就退回 12 分钟。别把它并进 PROVIDER_TIMEOUT_MS——
  * 那是「模型不出数据」的判据，等人不算模型卡住。 */
@@ -2279,6 +2298,21 @@ function finalizeAssistantMessage(sessionId, content, options = {}, streamId) {
 }
 
 
+/* 2026-12-02：区分「模型真的说了话」和「只剩系统提示」。
+   12:33:35 那轮 456 秒就是这么死的：内核把 `📦 **本会话已自动压缩**（更早对话已归档…）`
+   拼进了正文，fullReply 因此非空 → 触发「已有可见文字不换路」→ 备选一次都没试。
+   但那句是系统噪音，不是模型输出；它后面一个字都没有，换路不会丢任何用户内容。
+   判据：把已知系统标记剥离后还剩不剩实质文字。
+
+   必须放模块级：SSE（createChatStream）和 WS（runChatWS）两条流都要用，
+   原来只定义在 SSE 那个函数里，WS 路径一调用就是 ReferenceError
+   —— 报成「流式处理异常中断: hasRealReply is not defined」，把本来要降级的轮次直接打死。 */
+const SYS_NOTE_RE = /^[ \t]*>?[ \t]*(?:📦[ \t]*)?\*{0,2}本会话已自动压缩\*{0,2}（更早对话已归档[^）\n]*）[ \t]*$/gm;
+function _hasRealReply(text) {
+  if (!text) return false;
+  return String(text).replace(SYS_NOTE_RE, "").replace(/[\s>]*/g, "").length > 0;
+}
+
 function createChatStream(sessionId, message, reqSignal, systemOverride, modelOverride) {
   const replyIdentity = sessionIdentity(sessionId, systemOverride);
   systemOverride = sessionSystem(sessionId, systemOverride || "");
@@ -2377,17 +2411,7 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
       let checkpointInterval = null;
       let fullReply = "";
       let responseTools = [];
-      /* 2026-12-02：区分「模型真的说了话」和「只剩系统提示」。
-         12:33:35 那轮 456 秒就是这么死的：内核把 `📦 **本会话已自动压缩**（更早对话已归档…）`
-         拼进了正文，fullReply 因此非空 → 触发「已有可见文字不换路」→ 备选一次都没试。
-         但那句是系统噪音，不是模型输出；它后面一个字都没有，换路不会丢任何用户内容。
-         判据：把已知系统标记剥离后还剩不剩实质文字。 */
-      const SYS_NOTE_RE = /^[ \t]*>?[ \t]*(?:📦[ \t]*)?\*{0,2}本会话已自动压缩\*{0,2}（更早对话已归档[^）\n]*）[ \t]*$/gm;
-      const hasRealReply = () => {
-        if (!fullReply) return false;
-        const stripped = String(fullReply).replace(SYS_NOTE_RE, "").replace(/[\s>]*/g, "");
-        return stripped.length > 0;
-      };
+      const hasRealReply = () => _hasRealReply(fullReply);
       try {
         const normalizedMessage = await normalizeMessage(message);
         const session = getSession(sessionId);
@@ -2436,6 +2460,7 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
 
         let rejectedByProvider = false;
         let lastProviderError = null;
+        let authFailedProvider = null;
         for (let i = 0; i < allProviders.length; i++) {
           const provider = allProviders[i];
           const isFallback = i > 0;
@@ -2445,13 +2470,16 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
 
           try {
  
+            /* 2026-12-02：每路一套独立控制器。
+               原来是循环外一个 timeoutController，超时 abort 后 signal 永久 aborted，
+               下一路拿着同一条已废的 signal 去请求 —— 看着切了，实际下一路必失败。
+               控制器必须在循环体内新建，超时只影响自己这一路。 */
             const timeoutController = new AbortController();
-            const timeoutTimer = setTimeout(() => timeoutController.abort(), PROVIDER_TIMEOUT_MS);
             const signal = combineSignals([timeoutController.signal, stopCtrl.signal]);
+            const firstByteMs = firstByteTimeoutMs(provider);
 
             const upstream = await chatRequest(provider, normalizedMessage, history, signal, sessionId);
             {const linked=getSession(sessionId);if(linked&&recordGatewaySession(linked,upstream,{streamId}))saveSession(linked);}
-            clearTimeout(timeoutTimer);
 
             hadToolCalls = false;
             let usageReported = false;
@@ -2489,27 +2517,57 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
 
             const reader = upstream.body.getReader();
             const localDecoder = new TextDecoder();
-            // 【2026-11-04 修复】reader.read 无数据超时保护：gateway 的 agent 循环若长时间不吐数据
-            //（超长工具调用串行 / gateway 被杀连接半开），reader.read 会永久挂起，消息卡在 streaming。
-            // 这里 180 秒没收到任何字节就 cancel reader，让 read 返回 done，走 finalize 落盘已生成部分。
-            const IDLE_TIMEOUT_MS = 180000;
+            /* 2026-12-02：三层计时，语义各不相同，别再混成一个数：
+               ①首字节 —— 从发出请求到收到第一个字节，超时 = 这条路根本不通，立刻切。
+               ②流内静默 —— 已经在吐字又停下来，超时 = 上游中途死了，也要切（续写不丢内容）。
+               ③整轮总预算 —— 只在真的要兜底时报错，不再是唯一的判据。
+               原来只有一个 180s 的 IDLE，而且是 reader.cancel()（正常 done），
+               会让循环走 break 跳出所有 provider，切路逻辑完全绕过 —— 这是「6 次超时
+               备用模型一次没试过」的直接原因。现在两处超时都抛带 firstByteTimeout/
+               idleTimeout 标记的错误，交给 catch 走切路。 */
+            const IDLE_TIMEOUT_MS = firstByteMs;
             let idleTimer = null;
+            let gotFirstByte = false;
+            const _timeoutErr = (kind, ms) => {
+              const err = new Error(kind === 'first'
+                ? `首字节超时（${Math.round(ms / 1000)} 秒没有收到任何数据）`
+                : `流内静默超时（${Math.round(ms / 1000)} 秒没有新数据）`);
+              err.status = 0;
+              err.firstByteTimeout = kind === 'first';
+              err.idleTimeout = kind === 'idle';
+              err.timeoutMs = ms;
+              return err;
+            };
             const resetIdle = () => {
               if (idleTimer) clearTimeout(idleTimer);
-              idleTimer = setTimeout(() => { idleTimedOut = true; try { reader.cancel(); } catch {} }, IDLE_TIMEOUT_MS);
+              idleTimer = setTimeout(() => {
+                idleTimedOut = true;
+                try { timeoutController.abort(); } catch {}
+                try { reader.cancel().catch(() => {}); } catch {}
+              }, IDLE_TIMEOUT_MS);
             };
             try {
               resetIdle();
               while (true) {
                 const { done, value } = await reader.read();
                 if (done) break;
+                gotFirstByte = true;
                 resetIdle();
                 localParser.feed(localDecoder.decode(value, { stream: true }));
               }
             } catch (e) {
               if (e.name !== "AbortError") throw e;
+              /* abort 由计时器发起：按「有没有收到过字节」判是哪一层超时 */
+              throw _timeoutErr(gotFirstByte ? 'idle' : 'first', IDLE_TIMEOUT_MS);
             } finally {
               if (idleTimer) clearTimeout(idleTimer);
+            }
+            /* 计时器已经 abort 但 read 返回 done 的情况（cancel 生效）：同样要切路，
+               不能静默 break —— 空回复 + 超时标记，信息更清楚。 */
+            if (idleTimedOut && !hasRealReply()) {
+              throw _timeoutErr(gotFirstByte ? 'idle' : 'first', IDLE_TIMEOUT_MS);
+            }
+            {
               localParser.flush();
               reader.releaseLock();
             }
@@ -2538,7 +2596,21 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
               sendJSON({ info: `主模型拒绝了这个请求（HTTP ${e.status}），没有换用备选` });
               break;
             }
+            /* 2026-12-02：凭证失效（401/403）不是「这条路慢」，是「这条路已经废了」。
+               这一类不论第几路都必须立刻切下一路，绝不能再耗满整轮预算 ——
+               GPT6.1 那把 key 从 18:46 起就 401，面板每轮仍从它开始干等 10 分钟，
+               主人看到的就是连续「第 N 次超时」。 */
+            if (isAuthError(e)) {
+              authFailedProvider = provider.name;
+              sendJSON({ info: `「${provider.name}」凭证失效（HTTP ${e.status || 'auth'}），立即切下一路` });
+              if (!hasRealReply()) { /* 没有正文才能安全换路 */ }
+              continue;
+            }
+            /* 首字节 / 流内静默超时：同样是「这条路不通」，切下一路。
+               有正文的情况下先保住已有内容不丢，交给上层 finalize。 */
+            if ((e.firstByteTimeout || e.idleTimeout) && hasRealReply()) break;
             if (isFallback) sendJSON({ info: `备选 "${provider.name}" 失败: ${errMsg}` });
+            else sendJSON({ info: `主路 "${provider.name}" 失败（${errMsg}），切换下一路` });
           }
         }
         clearInterval(checkpointInterval);
@@ -2557,7 +2629,9 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
           // 即使失败，也要把已生成的部分回复保存下来，避免用户消息白发
           const failText = rejectedByProvider
             ? `主模型（${allProviders[0] && (allProviders[0].model || allProviders[0].name) || '主模型'}）直接拒绝了这一轮请求（HTTP ${(lastProviderError && lastProviderError.status) || 400}）：供应商把这次输入判为不合规，或者请求形状它不接受。换备选也一样会被拒，所以没有自动切换 —— 改一下措辞、去掉大段粘贴内容，或者新建一个会话让它不再重发被标记的历史，再试一次。`
-            : null;
+            : (authFailedProvider && !hasRealReply())
+              ? `「${authFailedProvider}」的凭证已失效（HTTP ${(lastProviderError && lastProviderError.status) || 401}），这一路直接跳过。后面几路也没能给出回复 —— 去面板「模型」里把这一路的 API Key 换成可用的，或者把主模型切到正常的那条线。`
+              : null;
           const partialContent = fullReply || failText || `(请求失败: ${requestError})`;
           finalizeAssistantMessage(sessionId, partialContent, { tools: interruptPendingTools(responseTools), systemOverride, identity: replyIdentity }, streamId);
           sendJSON({ error: rejectedByProvider ? `本轮被供应商拒绝（HTTP ${(lastProviderError && lastProviderError.status) || 400}），未切换备选` : `所有模型均失败: ${requestError}` });
@@ -2905,6 +2979,7 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
        —— 换一路同样的内容照样被拒，还会让主人以为是主模型超时。 */
     let rejectedByProvider = false;
     let lastProviderError = null;
+    let authFailedProvider = null;
     for (let i = 0; i < allProviders.length; i++) {
       if (stopCtrl.signal.aborted) break;
       const provider = allProviders[i];
@@ -3037,19 +3112,21 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
         break;
       } catch (e) {
         const _rejected = isRejectedByProvider(e);
-        const _aborted = stopCtrl.signal.aborted;
-        const _hasNext = i + 1 < allProviders.length;
-        /* 2026-12-02：原来 _hasNext 只按索引算，而下面三个 break（已取消 / 已有可见文字 /
-           工具还在跑）照样会跳过备选，日志却已经把「已切换下一路」写死了 —— 话说了没做。
-           先把「这一轮到底会不会真切」算出来，文案跟着真值走。 */
-        const _canSwitch = _hasNext && !_rejected && !_aborted && !hasRealReply() && !runningTools.size;
-        const _why = _canSwitch
-          ? '（已切换下一路）'
-          : _rejected ? '（供应商拒绝，不换路）'
-          : _aborted ? '（已取消，不换路）'
-          : !_hasNext ? '（没有更多备选，本轮中断）'
-          : hasRealReply() ? '（已输出部分内容，换路会整段重写，本轮中断）'
-          : '（工具仍在执行，本轮中断）';
+        /* 2026-12-02：原来只看 stopCtrl —— 而 execution 被 abort（面板停用/接管/连接
+           撤销）时是走 abortExecution 把它转发到 stopCtrl 的，这条路径本来也在，
+           但更细的一条是「工具还在跑」和「已经吐了文字」会各自 break。三个 break
+           合起来才决定这一轮到底切不切；判据收进 fallback-decision.js，好在 node
+           里直接跑断言，不再靠 log 文案自己声称。 */
+        const _cancelled = stopCtrl.signal.aborted || !!(execution.signal && execution.signal.aborted);
+        const _decision = decideSwitch({
+          hasMore: i + 1 < allProviders.length,
+          providerRejected: _rejected,
+          cancelled: _cancelled,
+          realReply: _hasRealReply(fullReply),
+          toolsRunning: runningTools.size > 0,
+        });
+        const _canSwitch = _decision.switch;
+        const _why = switchWhyText(_decision.why);
         const errMsg = timedOutByTimer
           ? `模型${attemptMs >= 60000 ? Math.round(attemptMs / 60000) + ' 分钟' : Math.round(attemptMs / 1000) + ' 秒'}没有返回任何数据${_why}`
           : (e.message || String(e));
@@ -3064,6 +3141,24 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
           sendJSON({ info: `主模型拒绝了这个请求（HTTP ${Number(e.status) || 400}），没有换用备选` });
           break;
         }
+        /* 2026-12-02：凭证失效（401/403）→ 这一路已经废了，不是「慢」。
+           必须先于 decideSwitch 判掉：decideSwitch 的理由会写成「主模型超时」，
+           而真相是凭证失效 —— 主人看到「超时」就永远查不到 key 已经换了。
+           这类错误直接切下一路，不占满整轮预算；全 auth 失败才收口。 */
+        if (isAuthError(e)) {
+          authFailedProvider = provider.name;
+          const _more = i + 1 < allProviders.length;
+          log(`Chat provider "${provider.name}" auth failed: status=${e.status || '-'} ${e.message || ''}`);
+          sendJSON({
+            info: _more
+              ? `「${provider.name}」凭证失效（HTTP ${e.status || 'auth'}），立刻切下一路`
+              : `「${provider.name}」凭证失效（HTTP ${e.status || 'auth'}），后面没有可用线路了`,
+            auth_failed: provider.name,
+          });
+          requestError = `凭证失效: ${e.message || e.status}`;
+          lastProviderError = e;
+          continue;
+        }
         if (isFallback) sendJSON({ info: `备选 "${provider.name}" 失败: ${errMsg}` });
         /* 2026-12-01 修「回退从来没真正生效」：原判据 `fullReply || hadToolCalls`
            只要本轮跑过工具就直接放弃，备选 provider 一次都没被请求过
@@ -3072,8 +3167,8 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
            新判据：已有可见文字不切（换路会从头重生成）；工具还在跑不切（会留半截）；
            只有工具调用没有文字 → 切下一路续跑。工具结果在内核会话里
            （X-Hermes-Session-Id 透传），换路等价于用户手动发「继续」，不重放工具调用。 */
-        if (stopCtrl.signal.aborted) break;
-        if (hasRealReply()) break;
+        if (_cancelled) break;
+        if (_hasRealReply(fullReply)) break;
         if (runningTools.size) break;
       } finally {
         clearTimeout(timeoutTimer);
@@ -3112,7 +3207,14 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
         replyText = fullReply.replace(/\s+$/, '') + `\n\n本轮已降级到 ${up.model || up.name || '备选模型'}（${up.name || '备选'}）`;
       }
       finalizeAssistantMessage(sessionId, replyText || (hadToolCalls ? "（已执行工具，未生成文字回复）" : "（模型没有返回内容）"), { tools: responseTools, systemOverride, identity: replyIdentity, queueStatus:fullReply||hadToolCalls?'done':'failed' }, streamId);
-      if (!fullReply && !hadToolCalls) { requestError='模型没有返回内容';sendJSON({error:requestError}); }
+      if (!fullReply && !hadToolCalls) {
+        /* 2026-12-02：全路失败时把真实原因写出来。原来一律「模型没有返回内容」，
+           凭证失效和网络挂掉长得一样，主人只能一遍遍重试。 */
+        requestError = authFailedProvider
+          ? `「${authFailedProvider}」凭证已失效（HTTP ${(lastProviderError && lastProviderError.status) || 401}），这条线路需要换 Key 或换模型`
+          : '模型没有返回内容';
+        sendJSON({ error: requestError });
+      }
       cacheEntry.status = requestError ? 'error' : 'done'; cacheEntry.error = requestError || ''; cacheEntry.reply = fullReply; cacheEntry.tools = responseTools;
     }
 
@@ -4542,6 +4644,32 @@ function createLogStream(req, lastOffset) {
 }
 
 // ─── 静态文件服务 ─────────────────────────────────────────────────────
+/* 2026-12-02：静态资源压缩。
+   背景：首屏 89 个 script + css 合计 2.3 MB，全部明文传输（响应头没有
+   Content-Encoding），这就是「每次打开页面都要刷新半天、还费流量」的主因。
+   做法：按 Accept-Encoding 选 br > gzip，压完再发；ETag 里带上编码标识，
+   否则客户端拿 gzip 的 ETag 会换到未压缩内容。
+   只压文本类（js/css/html/json/svg/md/txt/xml），图片视频已压过，再压是白烧 CPU。
+   压缩结果按 (路径,大小,mtime,编码) 缓存，进程内 LRU 上限 64 条，避免每次请求重压。 */
+const COMPRESSIBLE_EXT = new Set(['js','mjs','css','html','htm','json','svg','md','txt','xml','map','webmanifest']);
+const compressCache = new Map();
+const COMPRESS_CACHE_MAX = 64;
+const COMPRESS_MIN_BYTES = 1024;
+
+function pickEncoding(req) {
+  const ae = String(req?.headers?.get?.('accept-encoding') || '').toLowerCase();
+  if (!ae) return null;
+  if (/\bbr\b/.test(ae)) return 'br';
+  if (/\bgzip\b/.test(ae)) return 'gzip';
+  return null;
+}
+
+function compressBody(buf, encoding) {
+  return encoding === 'br'
+    ? brotliCompressSync(buf, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 5 } })
+    : gzipSync(buf, { level: 6 });
+}
+
 function serveFile(filePath, contentType, opts={}) {
   let opened;
   try { opened=openStaticFile(opts.root || STATIC_DIR,filePath,{allowHardlinks:!!opts.stickerSource});
@@ -4550,12 +4678,53 @@ function serveFile(filePath, contentType, opts={}) {
     } }
   catch(error){return new Response(error.status===403?'Forbidden':'Not Found',{status:error.status||404});}
   const {fd,stat}=opened;
-  const etag='W/"'+stat.size.toString(16)+'-'+Math.floor(stat.mtimeMs).toString(16)+'"';
+  /* HEAD：头必须和 GET 一致（Content-Length/Content-Type/ETag），body 必须为空。
+     2026-12-02 修：以前这里不判 method，HEAD 请求也回整条 body——curl -I 拿到的是
+     正文而不是头，监控探活/CDN 预检/浏览器预加载全被这个多出来的 body 干扰。
+     Content-Length 显式补上（压缩分支给压缩后的长度），304 分支本来就没 body。 */
+  const isHead = opts.req?.method === 'HEAD';
+  const ext = String(filePath).split('.').pop().toLowerCase();
+  const encoding = (COMPRESSIBLE_EXT.has(ext) && stat.size >= COMPRESS_MIN_BYTES && !opts.noCompress)
+    ? pickEncoding(opts.req) : null;
+  // ETag 带编码后缀：压缩与否是两种表现，不能共用一个 ETag
+  const etag='W/"'+stat.size.toString(16)+'-'+Math.floor(stat.mtimeMs).toString(16)+(encoding?'-'+encoding:'')+'"';
   const headers={'Content-Type':contentType,'ETag':etag,'Last-Modified':stat.mtime.toUTCString(),
-    'Cache-Control':opts.privateMedia?'private, no-store':opts.cacheable?'public, max-age=3600':'no-cache', 'X-Content-Type-Options':'nosniff'};
+    'Cache-Control':opts.privateMedia?'private, no-store':opts.cacheable?'public, max-age=3600':'no-cache',
+    'X-Content-Type-Options':'nosniff'};
+  if (encoding) { headers['Content-Encoding'] = encoding; headers['Vary'] = 'Accept-Encoding'; }
   const match=opts.req?.headers.get('if-none-match');
   if(match&&(match===etag||match.trim()==='*')){closeSync(fd);return new Response(null,{status:304,headers});}
-  return new Response(Readable.toWeb(createReadStream(filePath,{fd,autoClose:true})),{headers});
+  if (!encoding) {
+    if (isHead) { closeSync(fd); headers['Content-Length']=String(stat.size); return new Response(null,{headers}); }
+    return new Response(Readable.toWeb(createReadStream(filePath,{fd,autoClose:true})),{headers});
+  }
+  /* 压缩分支：文件不大（文本资源上限 52MB 已在读取处拦截），一次读进内存后压缩。
+     stat.size 超过 8MB 的文本资源走明文，避免一次吃掉几十 MB 堆内存。 */
+  try {
+    if (stat.size > 8 * 1024 * 1024) {
+      delete headers['Content-Encoding']; delete headers['Vary'];
+      if (isHead) { closeSync(fd); headers['Content-Length']=String(stat.size); return new Response(null,{headers}); }
+      return new Response(Readable.toWeb(createReadStream(filePath,{fd,autoClose:true})),{headers});
+    }
+    const key = filePath + '|' + stat.size + '|' + Math.floor(stat.mtimeMs) + '|' + encoding;
+    let body = compressCache.get(key);
+    if (body) {
+      compressCache.delete(key); compressCache.set(key, body);   // 命中即提到最新（LRU）
+    } else {
+      const raw = readFileSync(filePath);
+      body = compressBody(raw, encoding);
+      compressCache.set(key, body);
+      if (compressCache.size > COMPRESS_CACHE_MAX) {
+        compressCache.delete(compressCache.keys().next().value);
+      }
+    }
+    closeSync(fd);
+    if (isHead) { headers['Content-Length']=String(body.length); return new Response(null,{headers}); }
+    return new Response(body, {headers});
+  } catch (error) {
+    try { closeSync(fd); } catch {}
+    return new Response("Not Found", {status:404});
+  }
 }
 
 /* ═══ 安全网关 v1（tool_guard）：拦截危险操作 / 标记敏感信息 ═══
@@ -4691,10 +4860,9 @@ const handleCronUpdate = createCronUpdateHandler({
 });
 
 
-/* 站内问题反馈：落 <DATA_DIR>/var/issues/issues.jsonl，不依赖 GitHub 账号。
-   发布版必须有这条（普通用户提反馈的默认路径）；本机全量仓 2026-11-29 已改成只走 GitHub。 */
-const issueStore = createIssueStore({ home: DATA_DIR });
-const handleIssue = createIssueHandler({ store: issueStore, checkToken });
+/* 站内问题反馈已于 2026-12-03 整体删除：不再有本地收件箱（var/issues/issues.jsonl），
+   提交只走 GitHub OAuth（/api/issue/github，用户在浏览器里以本人身份建 issue）。
+   发布版的普通用户没有 GitHub 登录时，前端引导去仓库 Issues 页，不再落本地。 */
 
 async function handleFetch(req) {
   const configRW=configReaderWriter({python:join(VENV_BIN,PY_BIN),serverRoot:join(APP_DIR,'server'),state:join(VAR_DIR,'panel-state'),getFile:()=>_runtimeConfigPath(),reason:'面板服务配置'});
@@ -4716,8 +4884,14 @@ async function handleFetch(req) {
   if(path==='/api/mcp-servers'||path.startsWith('/api/mcp-servers/'))return new Response(JSON.stringify({ok:false,error:'请刷新面板后使用工具服务管理'}),{status:410,headers:{'Content-Type':'application/json'}});
   const maintenanceResponse = await handleMaintenance(req, path);
   if (maintenanceResponse) return maintenanceResponse;
-  const issueResponse = await handleIssue(req, path);
-  if (issueResponse) return issueResponse;
+  /* 本地收件箱已删除（2026-12-03）：留着一条显式 410，比静默 404 更好排查。
+     前端新版不会再打这几个地址；命中多半是旧缓存页面还没刷。 */
+  if (path === '/api/issue' || path === '/api/issue/summary' || path === '/api/issue/list') {
+    return new Response(JSON.stringify({
+      ok: false,
+      error: '站内反馈收件箱已停用，请刷新面板后通过 GitHub 提交',
+    }), { status: 410, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
+  }
   const modelChecksResponse = await handleModelChecks(req, path);
   if (modelChecksResponse) return modelChecksResponse;
   const auxiliaryResponse = await handleAuxiliary(req, path);
@@ -9179,6 +9353,54 @@ function _saveChannelChanges(id, body){
     try { b = await req.json(); } catch { return new Response(JSON.stringify({ error: "invalid body" }), { status: 400, headers: jsonHeaders() }); }
     try { purgeCompressedArchives(String(b.id || "")); return new Response(JSON.stringify({ ok: true }), { headers: jsonHeaders() }); }
     catch (e) { return new Response(JSON.stringify({ error: e.message || "删除失败" }), { status: e.status || 500, headers: jsonHeaders() }); }
+  }
+
+  // ─── 大纲索引（轻量）：只返回每条的序号/角色/摘要，不吐正文 ───
+  // 背景：前端 loadOutline() 原先拉整会话（最长会话 9.2MB），而大纲只要 51 条用户提问的
+  // 前 80 字 = 6.3KB，浪费 1491 倍。云服务器 20G 带宽就是被这条吃掉的。
+  // 返回结构刻意最小化：{ index, role, text, ts, tools } —— tools 只给数量不给出内容。
+  const outlineMatch = path.match(/^\/api\/sessions\/([^/]+)\/outline$/);
+  if (outlineMatch && req.method === "GET") {
+    const sid = decodeURIComponent(outlineMatch[1]);
+    const s = getSession(sid);
+    if (!s) return new Response(JSON.stringify({ error: "not found" }), { status: 404, headers: jsonHeaders() });
+    const msgs = Array.isArray(s.messages) ? s.messages : [];
+    const OUTLINE_TEXT_CAP = 120; // 摘要上限：够渲染两行标题，再多就是浪费
+
+    const _textOf = (m) => {
+      let t = "";
+      if (typeof m.content === "string") t = m.content;
+      else if (Array.isArray(m.content)) {
+        t = m.content.map(p => {
+          if (!p) return "";
+          if (typeof p === "string") return p;
+          if (p.type === "text" || p.type === "input_text") return p.text || "";
+          return "";
+        }).join(" ");
+      }
+      return String(t).replace(/\s+/g, " ").trim().slice(0, OUTLINE_TEXT_CAP);
+    };
+
+    const items = msgs.map((m, i) => ({
+      index: i,
+      role: m.role || "assistant",
+      text: _textOf(m),
+      ts: m.ts || null,
+      tools: Array.isArray(m.tools) ? m.tools.length : 0,
+      streaming: !!m._streaming,
+    }));
+
+    const uN = items.filter(x => x.role === "user").length;
+    const aN = items.filter(x => x.role === "assistant").length;
+    const toolN = items.reduce((n, x) => n + x.tools, 0);
+
+    return new Response(JSON.stringify({
+      id: sid,
+      title: s.title || "",
+      total: msgs.length,
+      summary: { user: uN, assistant: aN, tools: toolN },
+      items,
+    }), { headers: jsonHeaders() });
   }
 
   // 匹配 /api/sessions/:id

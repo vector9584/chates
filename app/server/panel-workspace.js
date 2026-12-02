@@ -171,6 +171,31 @@ function save(d){
  }
  overlay.write(o);
 }
+/* ── 工具进度提示（2026-12-03）─────────────────────────────────────────
+ * 为什么走 Python 子进程而不是 JS 改 YAML：
+ *   config.yaml 996 行、全由程序生成、零注释，但结构深（providers/models/display…）。
+ *   JS 里没有 round-trip safe 的 YAML 编辑器，手写正则会改坏别处。
+ *   panel_display_progress.py 做 safe_load → 改一个键 → safe_dump → 回读比对。
+ * 失败必须抛出，不能让面板显示"已保存"而内核没读到。 */
+const DISPLAY_PROGRESS_SCRIPT=()=>join(SERVER_ROOT,'server/panel_display_progress.py');
+async function readDisplayProgress(){
+ try{
+  const st=await run(PYTHON,[DISPLAY_PROGRESS_SCRIPT(),'get'],{timeout:15000,maxBuffer:1024*1024});
+  const r=JSON.parse(st.stdout);
+  if(!r.ok)throw stateError(r.error||'读取进度提示设置失败',500);
+  return {ok:true,mode:r.mode};
+ }catch(e){if(e.statusCode)throw e;throw stateError('读取进度提示设置失败：'+e.message,500);}
+}
+async function saveDisplayProgress(mode){
+ const m=String(mode||'').trim().toLowerCase();
+ if(!['off','new','all','verbose'].includes(m))throw stateError('请选择有效的进度提示方式');
+ try{
+  const st=await run(PYTHON,[DISPLAY_PROGRESS_SCRIPT(),'set',m],{timeout:20000,maxBuffer:1024*1024});
+  const r=JSON.parse(st.stdout);
+  if(!r.ok)throw stateError(r.error||'进度提示设置未生效',500);
+  return {ok:true,mode:r.mode};
+ }catch(e){if(e.statusCode)throw e;throw stateError('保存进度提示设置失败：'+e.message,500);}
+}
 export function sessionSnapshot(sid,system=''){
  const d=readWorkspace(),meta=d.sessions[sid]||{};
  // 头像/名称单一来源（2026-11-19）：只给发送者类型，不给头像快照。
@@ -221,7 +246,7 @@ function avatar(value){const v=String(value||'').trim();
   if(host==='localhost'||host==='::1'||/^127\./.test(host)||/^0\.0\.0\.0$/.test(host)||/^10\./.test(host)||/^192\.168\./.test(host)||/^169\.254\./.test(host)||/^172\.(1[6-9]|2\d|3[01])\./.test(host))throw stateError('不支持内网地址，请用公网图片网址');
   return v;
  }
- if(v.startsWith('/api/workspace-ui/avatars/')){if(!/^\/api\/workspace-ui\/avatars\/[a-f0-9]{64}\.(png|jpg|gif|webp)$/.test(v)||!existsSync(join(ROOT,'avatars',v.split('/').pop())))throw stateError('头像文件不存在，请重新上传');return v;}
+ if(v.startsWith('/api/workspace-ui/avatars/')){if(!/^\/api\/workspace-ui\/avatars\/[a-f0-9]{64}(-[a-z]+)?\.(png|jpg|gif|webp)$/.test(v)||!existsSync(join(ROOT,'avatars',v.split('/').pop())))throw stateError('头像文件不存在，请重新上传');return v;}
  if(v.length>16||/[<>\/]/.test(v))throw stateError('请上传图片、填写一个表情或粘贴图片网址');return v;}
 function expert(e){if(e===null)return null;if(!e||!clean(e.name,80)||!clean(e.prompt,100000))throw Error('专家名称和设定不能为空');const snapshot={id:clean(e.id,100),name:clean(e.name,80),emoji:avatar(e.emoji)||'🧠',prompt:clean(e.prompt,100000),quick_prompts:Array.isArray(e.quick_prompts)?e.quick_prompts.map(x=>clean(x,2000)).slice(0,12):[],skills:Array.isArray(e.skills)?e.skills.map(x=>clean(x,100)).slice(0,30):[]};return {...snapshot,revision:digest(snapshot),captured_at:Date.now()};}
 async function ttsApi(path,body,signal){const r=await fetch('http://127.0.0.1:8902'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Auth-User':'hermes-agent'},body:body?JSON.stringify(body):undefined,signal:signal?AbortSignal.any([signal,AbortSignal.timeout(60000)]):AbortSignal.timeout(60000)});if(!r.ok)throw Error('语音工作台暂不可用 ('+r.status+')');const d=await r.json();if(d.ok===false)throw Error(d.error||'语音设置失败');return d;}
@@ -288,6 +313,13 @@ export async function handleWorkspace(req,checkToken,routePath){ const u=new URL
   const id=p.split('/').pop();if(method==='GET')return json({expert:getExpert(id)});if(method==='PUT')return json({ok:true,expert:saveExpert(id,await req.json())});
  }
  if(p==='/api/workspace-ui/personalities'&&method==='GET')return json({personalities:PERSONALITIES.map(({id,name})=>({id,name}))});
+ /* 工具进度提示读写（2026-12-03）：config.yaml 的 display.tool_progress，
+  * 是内核真开关（off/new/all/verbose）。面板设置页要能读能改，
+  * 后端只做转发 —— YAML round-trip 交给 Python（保留缩进/顺序，写后回读校验）。 */
+ if(p==='/api/workspace-ui/tool-progress'&&method==='GET')return json(await readDisplayProgress());
+ if(p==='/api/workspace-ui/tool-progress'&&method==='PUT'){
+  const b=await req.json();return json(await saveDisplayProgress(String(b.mode||'').trim().toLowerCase()));
+ }
  /* 会话类型（2026-11-16）：对话 / 画板。前端新建面板按此渲染。 */
  if(p==='/api/workspace-ui/session-types'&&method==='GET')return json({types:[{id:'chat',name:'对话',desc:'普通对话，可选任意对话模型'},{id:'canvas',name:'画板',desc:'无限画布，模型限定为可生图的模型'}]});
  /* 可生图模型（2026-11-16）：不写死模型名。
@@ -483,19 +515,65 @@ export async function handleWorkspace(req,checkToken,routePath){ const u=new URL
   if(method==='PUT'){const result=drafts.put(id,await req.json());return json(result,result.conflict?409:200);}
  }
  if(p==='/api/workspace-ui/avatars'&&method==='POST'){
-  const form=await req.formData(),file=form.get('file');if(!file||typeof file==='string')throw stateError('请选择头像图片');
-  if(file.size>5*1024*1024)throw stateError('头像不得超过 5 MB',413);
-  const b=Buffer.from(await file.arrayBuffer());
-  const kind=b.length>24&&b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))?'png':b.length>12&&b[0]===255&&b[1]===216&&b[2]===255?'jpg':b.length>16&&b.toString('ascii',0,4)==='RIFF'&&b.toString('ascii',8,12)==='WEBP'?'webp':b.length>13&&b[0]===71&&b[1]===73&&b[2]===70&&b[3]===56&&[55,57,97].includes(b[4])?'gif':null;
-  if(!kind)throw stateError('请使用 PNG、JPEG、GIF 或 WebP 图片',415);
-  const name=createHash('sha256').update(b).digest('hex')+'.'+kind;
-  atomicWrite(join(ROOT,'avatars',name),b);
-  return json({ok:true,url:'/api/workspace-ui/avatars/'+name});
+ const form=await req.formData(),file=form.get('file');if(!file||typeof file==='string')throw stateError('请选择头像图片');
+ if(file.size>5*1024*1024)throw stateError('头像不得超过 5 MB',413);
+ let b=Buffer.from(await file.arrayBuffer());
+ const kind=b.length>24&&b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))?'png':b.length>12&&b[0]===255&&b[1]===216&&b[2]===255?'jpg':b.length>16&&b.toString('ascii',0,4)==='RIFF'&&b.toString('ascii',8,12)==='WEBP'?'webp':b.length>13&&b[0]===71&&b[1]===73&&b[2]===70&&b[3]===56&&[55,57,97].includes(b[4])?'gif':null;
+ if(!kind)throw stateError('请使用 PNG、JPEG、GIF 或 WebP 图片',415);
+ // 2026-12-03：动图裁剪区域。前端不算 GIF 像素（canvas 只给首帧会丢动画），
+ // 只传归一化裁切框，这里交给 Pillow 真正裁方并保留动画。
+ const cropN=(n)=>{const v=Number(form.get(n));return Number.isFinite(v)?Math.round(v):null;};
+ const cx=cropN('crop_x'),cy=cropN('crop_y'),cs=cropN('crop_size');
+ let cropped=false;
+ // 动图裁剪：先落临时源文件，再裁方覆盖到内存 buffer
+ if(kind==='gif'&&cx!==null&&cy!==null&&cs!==null&&cs>0){
+   const stamp=process.pid+'-'+Date.now();
+   const tmpSrc=join(ROOT,'avatars','.src-'+stamp+'.gif');
+   const tmpOut=join(ROOT,'avatars','.out-'+stamp+'.gif');
+   try{
+     atomicWrite(tmpSrc,b);
+     await run(PYTHON,[join(SERVER_ROOT,'server','avatar_shrink.py'),tmpSrc,tmpOut,'80',String(cx),String(cy),String(cs),'--write-cropped'],{timeout:30000});
+     b=readFileSync(tmpOut);
+     cropped=true;
+     log(`[avatar-crop] 动图已裁方 ${cs}px @(${cx},${cy}) => ${b.length}B`);
+   }catch(e){ log(`[avatar-crop] 动图裁方失败，按原图保存: ${e.message||e}`); }
+   finally{ try{unlinkSync(tmpSrc);}catch(_){} try{unlinkSync(tmpOut);}catch(_){} }
+ }
+ const name=createHash('sha256').update(b).digest('hex')+'.'+kind;
+ atomicWrite(join(ROOT,'avatars',name),b);
+ // 缩略版：聊天区头像只显示 40px，原图动辄 1.4MB（实测 118 个实例 × 大 GIF = 2.2MB 首载）。
+ // 上传后立刻生成 <sha>-s.webp（80px，GIF 保留动效），失败不影响上传本身。
+ try{
+   const base=name.replace(/\.[a-z0-9]+$/i,'');
+   await run(PYTHON,[join(SERVER_ROOT,'server','avatar_shrink.py'),join(ROOT,'avatars',name),join(ROOT,'avatars',base+'-s.webp'),'80'],{timeout:20000});
+ }catch(e){ log(`[avatar-shrink] 缩略图生成失败（不影响上传）: ${e.message||e}`); }
+ return json({ok:true,url:'/api/workspace-ui/avatars/'+name,cropped:cropped});
  }
  if(p.startsWith('/api/workspace-ui/avatars/')&&method==='GET'){
-  const name=p.split('/').pop();if(!/^[a-f0-9]{64}\.(png|jpg|gif|webp)$/.test(name))return json({error:'头像不存在'},404);
-  const file=join(ROOT,'avatars',name);if(!existsSync(file))return json({error:'头像不存在'},404);
-  return new Response(readFileSync(file),{headers:{'Content-Type':name.endsWith('.png')?'image/png':name.endsWith('.jpg')?'image/jpeg':name.endsWith('.gif')?'image/gif':'image/webp','X-Content-Type-Options':'nosniff','Cache-Control':'private,max-age=31536000,immutable'}});
+ let name=p.split('/').pop();
+ if(!/^[a-f0-9]{64}\.((png|jpg|gif|webp)|(png|jpg|gif|webp)-s\.webp)$/.test(name)&&!/^[a-f0-9]{64}-s\.webp$/.test(name))return json({error:'头像不存在'},404);
+ const q=new URL(req.url,'http://x').searchParams;
+ /* 改法说明（2026-12-02 修正）：
+    曾经这里是「同一个 <sha>.gif URL，有缩略版就偷着返回 -s.webp」。
+    这违反内容寻址的基本约定——URL 里嵌的是原图哈希，返回的却是另一个文件，
+    而 Cache-Control 还是 immutable 一年。结果：任何在改前访问过的浏览器
+    把原图 GIF 缓存死了，永远看不到缩略版（实测页面 220 个头像全走原图 URL，
+    /avatars/ 请求 0 条，脏缓存全命中）。
+    现在改为：URL 说哪个就给哪个，缩略版必须显式请求 <sha>-s.webp。
+    前端负责拼接，服务端不再做隐式替换；?full=1 保留给老调用方。 */
+ const wantFull=q.get('full')==='1';
+ let file=join(ROOT,'avatars',name);
+ if(wantFull&&name.endsWith('-s.webp')){
+   // 显式要原图却给了缩略名：回退到同哈希的原始扩展名
+   const base=name.slice(0,-'-s.webp'.length);
+   for(const ext of ['gif','png','jpg','webp']){
+     const cand=join(ROOT,'avatars',base+'.'+ext);
+     if(existsSync(cand)){file=cand;name=base+'.'+ext;break;}
+   }
+ }
+ if(!existsSync(file))return json({error:'头像不存在'},404);
+ const mime=file.endsWith('.webp')?'image/webp':file.endsWith('.png')?'image/png':file.endsWith('.jpg')?'image/jpeg':'image/gif';
+ return new Response(readFileSync(file),{headers:{'Content-Type':mime,'X-Content-Type-Options':'nosniff','Cache-Control':'private,max-age=31536000,immutable'}});
  }
  if(p==='/api/workspace-ui/folders'&&method==='POST'){
   const b=await req.json(),d=readWorkspace(),name=clean(b.name,80),parent=clean(b.parent_id,80);if(!name)throw Error('请输入文件夹名称');if(parent&&!d.folders.some(f=>f.id===parent))throw Error('上级文件夹不存在');
@@ -513,7 +591,8 @@ export async function handleWorkspace(req,checkToken,routePath){ const u=new URL
  if(p==='/api/workspace-ui/preferences'&&method==='PUT'){
  const b=await req.json(),d=readWorkspace();const _prevIdentity={...(d.identity||{})};
  if(b.identity)for(const k of ['user_name','assistant_name','user_avatar','assistant_avatar'])if(k in b.identity)d.identity[k]=(k.endsWith('avatar')?avatar(b.identity[k]):clean(b.identity[k],60))||defaults().identity[k];if(b.identity&&'avatar_shape'in b.identity){if(!['rounded','circle'].includes(b.identity.avatar_shape))throw stateError('请选择圆角方形或圆形头像');d.identity.avatar_shape=b.identity.avatar_shape;}
-  if(b.display){if(!['collapsed','expanded','hidden'].includes(b.display.tools_mode))throw stateError('请选择有效的工具记录显示方式');d.display={...(d.display||{}),tools_mode:b.display.tools_mode};}
+  if(b.display){if(!['collapsed','expanded','hidden'].includes(b.display.tools_mode))throw stateError('请选择有效的工具记录显示方式');d.display={...(d.display||{}),tools_mode:b.display.tools_mode};
+   if('tool_progress' in b.display){await saveDisplayProgress(b.display.tool_progress);}}
   if(b.voice)throw stateError('请刷新面板后通过声音设置保存',409);if(Array.isArray(b.favorites))d.favorites=b.favorites.filter(x=>typeof x==='string').slice(0,400);save(d);
   /* 身份改了就在后台补一次同步（2026-11-29）。
    * 为什么异步：GitHub 慢的时候一次 push 要几百毫秒到几秒，不能让它拖住

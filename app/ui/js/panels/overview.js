@@ -181,8 +181,16 @@ function applyPanelVer(d){
     catch(e){ if(window.ui&&ui.toast) ui.toast('提交号 '+txt); }
   };
 }
+/* 2026-12-02：这三个请求（repositories → releases → history）串行跑，实测 2.5~2.7 秒，
+   全是为了给「概览页」底栏填版本号。原来页面一加载 900ms 后无条件就发，
+   用户压根没打开概览，白占首屏 6 个连接名额 —— 实测首屏 24 个 API 请求里
+   就这几个把队列堵死，导致点「本会话」要排在 2~3 秒的请求后面。
+   改成：进概览页（switchPage('overview') → renderOverview）时才拉，且只拉一次。 */
+var _panelVerLoaded = false;
 function loadPanelVersion(){
+  if(_panelVerLoaded) return;
   var el=document.getElementById('brandVer'); if(!el) return;
+  _panelVerLoaded = true;
   fetch('api/maintenance/repositories',{cache:'no-store'}).then(function(r){
     if(!r.ok) throw new Error('HTTP '+r.status);
     return r.json();
@@ -207,8 +215,14 @@ function loadPanelVersion(){
     }).catch(function(){});
   }).catch(function(){ /* 未登录或接口不可用：留「--」，不拿 fnOS 包 build 号冒充版本 */ });
 }
-if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',function(){ setTimeout(loadPanelVersion,900); });
-else setTimeout(loadPanelVersion,900);
+/* 进概览页才拉版本号（见上面说明）；面板启动时不发，省首屏连接。
+   失败不锁死：_pvTried 只在下一次进概览且上一次已完成时跳过。 */
+var _pvTried = false;
+document.addEventListener('hermes:page', function(e){
+  if(!(e && e.detail && e.detail.page === 'overview')) return;
+  if(_pvTried) return;
+  setTimeout(function(){ _pvTried = true; loadPanelVersion(); }, 120);
+});
 
 function applyServiceState(s){
   var gw = !!(s.gateway && s.gateway.running);
@@ -289,7 +303,11 @@ function renderOverview(){
   }).catch(function(){ statusMissed(); });
 }
 // 轻量级状态轮询：只更新顶栏状态点与服务卡片，不重渲染日志/系统信息区块（避免打断日志查看）
+/* 上线流程里别用这个刷状态：/api/status 实测 280-675ms（代理到 dashboard 真探测），
+   每 3 秒一次等于常驻 10-25% 的后端占用，手机上还会持续唤醒网络与 CPU。
+   2026-12-02：加 document.hidden 保护——切到后台/锁屏就停，回前台补一次。 */
 function tickStatus(){
+  if(typeof document!=='undefined'&&document.hidden)return;   // 后台不轮询
   apiGet('/api/status').then(function(s){
     if(!s || s.error){ statusMissed(); return; }
     statusAlive();

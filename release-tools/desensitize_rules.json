@@ -76,6 +76,10 @@
   "opaque": true,
   "why": "本机补丁层只在内核仓"
  },
+ "app/server/avatar_shrink.py": {
+  "rules": [],
+  "why": "头像缩略图生成器，无敏感内容，原样复制"
+ },
  "app/server/custom_routes.js": {
   "rules": [
    {
@@ -84,6 +88,10 @@
    }
   ],
   "why": "2026-12-01 补登记：此前未登记导致同步静默跳过（含真实域名，替换为占位符）"
+ },
+ "app/server/fallback-decision.js": {
+  "rules": [],
+  "why": "2026-12-03 同步补登记：模型回退判定，全量仓为准"
  },
  "app/server/github-oauth.js": {
   "rules": [],
@@ -110,6 +118,10 @@
   "rules": [],
   "why": "2026-12-01 补登记：此前未登记导致同步静默跳过（全量直出，无敏感内容）"
  },
+ "app/server/panel-files.py": {
+  "rules": [],
+  "why": "2026-12-03 同步补登记：全量仓为准，无敏感内容"
+ },
  "app/server/panel-issues.js": {
   "opaque": true,
   "why": "脱敏仓保留站内反馈收件箱（普通人免 GitHub 账号也能提交），内核仓只留分类树"
@@ -130,13 +142,29 @@
   "rules": [],
   "why": "2026-12-01 补登记：此前未登记导致同步静默跳过（全量直出，无敏感内容）"
  },
+ "app/server/panel-rooms.js": {
+  "rules": [],
+  "why": "2026-12-03 同步补登记：全量仓为准，无敏感内容"
+ },
  "app/server/panel-runtime.js": {
   "rules": [],
   "why": "2026-12-01 补登记：此前未登记导致同步静默跳过（全量直出，无敏感内容）"
  },
+ "app/server/panel-search.py": {
+  "rules": [],
+  "why": "2026-12-03 同步补登记：全量仓为准，无敏感内容"
+ },
  "app/server/panel-update.js": {
   "rules": [],
   "why": "两侧同一份（只读公开 Release 元数据与本机安装版本号，无本机路径/凭据），逐字同步"
+ },
+ "app/server/panel-workspace.js": {
+  "rules": [],
+  "why": "2026-12-03 同步补登记（含头像上传裁剪参数），全量仓为准"
+ },
+ "app/server/panel_display_progress.py": {
+  "rules": [],
+  "why": "2026-12-03 同步补登记：工具进度显示，全量仓为准"
  },
  "app/server/preview_server.js": {
   "rules": [],
@@ -145,6 +173,10 @@
  "app/server/pty_bridge.py": {
   "rules": [],
   "why": "Windows ConPTY 桥，无站点私有信息，原样复制"
+ },
+ "app/server/tests/fallback-decision.test.mjs": {
+  "rules": [],
+  "why": "2026-12-03 同步补登记：回退判定单测，无敏感内容"
  },
  "app/tests/": {
   "opaque": true,
@@ -175,6 +207,10 @@
   ],
   "why": "内核实例走 /app/chates，公开包走 /app/hermes-agent"
  },
+ "app/ui/css/avatar-crop.css": {
+  "rules": [],
+  "why": "头像裁剪框样式，无敏感内容，原样复制"
+ },
  "app/ui/css/base.css": {
   "rules": [],
   "why": "样式表，公开包与内核仓同一份；无内嵌地址"
@@ -202,6 +238,14 @@
  "app/ui/index.html": {
   "rules": [],
   "why": "两侧同一份入口页，版本号与脚本 ?v= 由打包链统一"
+ },
+ "app/ui/js/avatar-crop.js": {
+  "rules": [],
+  "why": "头像裁剪框逻辑，无敏感内容，原样复制"
+ },
+ "app/ui/js/avatar-crop.test.js": {
+  "rules": [],
+  "why": "裁剪数学不变量测试，无敏感内容，原样复制"
  },
  "app/ui/js/chat/bubble-status.js": {
   "rules": [],
@@ -235,6 +279,10 @@
   "rules": [],
   "why": "启动自检蒙版，只用相对 /api 路径，无实例地址与凭据（2026-12-01 登记）"
  },
+ "app/ui/js/core/init.js": {
+  "rules": [],
+  "why": "2026-12-03 同步补登记：全量仓为准，无敏感内容"
+ },
  "app/ui/js/core/kbprobe.js": {
   "rules": [],
   "why": "纯前端诊断上报，无本机路径/凭据（2026-12-01 登记）"
@@ -242,6 +290,14 @@
  "app/ui/js/core/markdown.js": {
   "rules": [],
   "why": "渲染逻辑；正则里的 vol1/@apphome/hermes-agent/data 是公开包自身的默认安装路径，非本机独有值"
+ },
+ "app/ui/js/core/think-intensity.js": {
+  "rules": [],
+  "why": "2026-12-03 同步补登记：全量仓为准，无敏感内容"
+ },
+ "app/ui/js/panel-capabilities-ui.js": {
+  "rules": [],
+  "why": "2026-12-03 同步补登记：能力面板前端，全量仓为准"
  },
  "app/ui/js/panel-chat-tail.js": {
   "rules": [],
@@ -408,6 +464,10 @@
   "rules": [],
   "why": "全量仓为真源，原样复制"
  },
+ "release-tools/check-release-code.py": {
+  "rules": [],
+  "why": "统一发布代码检查与真实载荷往返测试；原样同步"
+ },
  "release-tools/desensitize_rules.json": {
   "rules": [],
   "why": "脱敏规则本身（含私有路径/域名），绝不进公开仓"
@@ -431,6 +491,14 @@
  "release-tools/tests/payload_decision.test.js": {
   "rules": [],
   "why": "payload 判据回归测试，与 main.js 同走"
+ },
+ "release-tools/tests/test_listing_performance.py": {
+  "rules": [],
+  "why": "目录分页性能契约；原样同步"
+ },
+ "release-tools/tests/test_payload_roundtrip.py": {
+  "rules": [],
+  "why": "统一发布代码检查与真实载荷往返测试；原样同步"
  },
  "release-tools/tests/test_version.py": {
   "rules": [],

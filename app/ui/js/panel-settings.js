@@ -77,6 +77,48 @@
     apply(mode,nh);feedback.textContent='高度已改：'+maxH+'px';
     if(currentSession&&!_tabStreaming[currentSession]&&!_channelViewActive)loadSessionMessages(currentSession,false,true);
   };
+  /* ── 进度提示（2026-12-03）：config.yaml 的 display.tool_progress ──────
+     和上面两个不是一套存储：模式/高度在 workspace 本地，
+     进度提示在内核 config，需要单独读写，改完要重启内核才全生效
+     （面板里如实提示，不假装"已生效"）。 */
+  var progressSel=document.getElementById('settingsToolProgress');
+  var PROGRESS_DESC={
+    off:'不播进度，只在最后出结果。',
+    new:'每个新工具第一次用时提示一次。',
+    all:'每个工具都播一条进度。',
+    verbose:'连参数和结果摘要一起播。'
+  };
+  function syncProgressDesc(v){var el=document.getElementById('settingsToolProgressDesc');if(el&&PROGRESS_DESC[v])el.textContent=PROGRESS_DESC[v];}
+  async function loadProgress(){
+    if(!progressSel)return;
+    progressSel.disabled=true;
+    try{
+      await fetchToken();
+      var r=await fetch(apiUrl('/api/workspace-ui/tool-progress'),{headers:{'X-Monitor-Token':monitorToken||''}});
+      var d=await r.json();
+      if(!r.ok||d.error)throw Error(d.error||'读取失败');
+      progressSel.value=d.mode||'all';syncProgressDesc(progressSel.value);
+    }catch(e){
+      progressSel.value='all';syncProgressDesc('all');
+      if(feedback)feedback.textContent='进度提示读取失败：'+e.message;
+    }finally{progressSel.disabled=false;}
+  }
+  if(progressSel)progressSel.onchange=async function(){
+    var prev=progressSel.value, want=progressSel.value;
+    progressSel.disabled=true;if(feedback)feedback.textContent='正在保存进度提示…';
+    try{
+      var r=await fetch(apiUrl('/api/workspace-ui/tool-progress'),{method:'PUT',headers:{'Content-Type':'application/json','X-Monitor-Token':monitorToken||''},body:JSON.stringify({mode:want})});
+      var d=await r.json();
+      if(!r.ok||d.error)throw Error(d.error||'保存失败');
+      progressSel.value=d.mode;syncProgressDesc(d.mode);
+      if(feedback)feedback.textContent='进度提示已保存：'+d.mode+'（重启内核后对新会话生效）';
+    }catch(e){
+      progressSel.value=prev;syncProgressDesc(prev);
+      if(feedback)feedback.textContent='未保存：'+e.message;
+    }finally{progressSel.disabled=false;}
+  };
+  loadProgress();
+
   retry.onclick=window.renderPanelSettings;
   apply(mode,maxH);
   window.renderPanelSettings();

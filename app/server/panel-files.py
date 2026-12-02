@@ -254,12 +254,12 @@ class Files:
         finally:
             os.close(fd)
 
-    def item(self, parent, name, path):
+    def item(self, parent, name, path, count_children=True):
         st = self.metadata(parent, name, read_only=True)
         is_dir = stat.S_ISDIR(st.st_mode)
         return {'name': name, 'path': path, 'type': 'dir' if is_dir else 'file',
                 'bytes': st.st_size, 'mtime': st.st_mtime * 1000,
-                'count': self.child_count(parent, name) if is_dir else None,
+                'count': self.child_count(parent, name) if is_dir and count_children else None,
                 'entry_revision': digest(encode([st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]))}
 
     def listing(self, body):
@@ -276,7 +276,7 @@ class Files:
                     if entry.startswith('.'):
                         continue
                     try:
-                        items.append(self.item(directory, entry, '/'.join(filter(None, [path, entry]))))
+                        items.append(self.item(directory, entry, '/'.join(filter(None, [path, entry])), count_children=False))
                     except (FileError, FileNotFoundError):
                         skipped += 1
                 items.sort(key=lambda item: (item['type'] != 'dir', item['name'].casefold()))
@@ -284,8 +284,13 @@ class Files:
                 if query:
                     items = [item for item in items if query in item['name'].casefold()]
                 offset = max(0, int(body.get('offset', 0)))
+                # 只为当前页统计子项数；过滤/分页前扫描所有子目录会让每次打开拖慢。
+                page = items[offset:offset+80]
+                for item in page:
+                    if item['type'] == 'dir':
+                        item['count'] = self.child_count(directory, item['name'])
                 return {'root': source['id'], 'path': path, 'absolute_path': os.path.join(source['path'], path),
-                        'root_revision': revision, 'editable': bool(source.get('editable')), 'items': items[offset:offset+80],
+                        'root_revision': revision, 'editable': bool(source.get('editable')), 'items': page,
                         'total': len(items), 'next': offset+80 if offset+80 < len(items) else None, 'skipped': skipped}
             finally:
                 if not _IS_WIN:

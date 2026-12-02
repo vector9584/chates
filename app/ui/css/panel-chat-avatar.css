@@ -209,9 +209,19 @@ body.theme-dark .chat-body .msg.assistant .msg-bubble{color:var(--hp-ink)}
   .chat-body .msg .msg-bubble{max-width:calc(100% - 28px)}
   /* 流式期跑马灯降级(2026-11-21 手机发热根因):hp-ring-hue 用 filter:hue-rotate 每帧
      强制重建合成层整块重着色,是 Safari 上最烧 GPU 的操作之一;hp-ring-spin 用 CSS 变量
-     动画 conic-gradient 角度,也无法 GPU 加速、每帧重绘。移动端去掉 hue-rotate、spin 降频。 */
-  .chat-body .msg.running .hp-ring{animation:hp-ring-spin 3s linear infinite}
+     动画 conic-gradient 角度,也无法 GPU 加速、每帧重绘。移动端去掉 hue-rotate、spin 降频。
+     ═══ 2026-12-03 第二次降载（主人反馈 iOS 开页面发烫）═══════════════════
+     11-21 只降了频率，没解决本质：conic-gradient 的 --ring-angle 是自定义属性，
+     每改一次整块渐变都要重新光栅化，Safari 不能走合成层。3s 一圈也是每帧算。
+     手机上干脆换成静态描边 + 呼吸透明度（opacity 走合成层，零重绘）。  */
+  .chat-body .msg.running .hp-ring{
+    background:none;
+    border:2px solid var(--hp-c1);
+    border-radius:inherit;
+    animation:hp-ring-breathe-mobile 1.6s ease-in-out infinite;
+  }
 }
+@keyframes hp-ring-breathe-mobile{0%,100%{opacity:.35}50%{opacity:1}}
 
 /* ── 真头像：把 .chat-sender 里的 .pw-avatar（可能是 gif 的 <img>）搬进 40px 方图。
  * 槽位自己不再画 emoji；背景/边框留着当图片还没加载出来时的底。 */

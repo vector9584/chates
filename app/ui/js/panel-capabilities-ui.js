@@ -266,10 +266,25 @@
 
   window.capabilityChipRefresh = renderChips;
 
+  /* 2026-12-02：先把 chip 壳画出来（renderChips 只读本地缓存），
+     真正去后端拉配置的 loadCapabilities 挪到首屏空下来之后。
+     实测它一次并发 2 个 POST /api/panel-models（backends + toolsets），
+     和别的模块各自的调用凑成首屏 5 次同名请求，占着 6 条连接里的名额，
+     把用户真正在等的请求（比如文件列表）堵在队尾。
+     能力 chip 晚几百毫秒补上完全无感，首屏堵死才是硬伤。 */
+  function deferLoadCapabilities() {
+    var run = function () { try { window.loadCapabilities(); } catch (e) {} };
+    if (typeof requestIdleCallback === 'function') {
+      requestIdleCallback(run, { timeout: 3000 });
+    } else {
+      setTimeout(run, 1200);
+    }
+  }
+
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function () { renderChips(); window.loadCapabilities(); });
+    document.addEventListener('DOMContentLoaded', function () { renderChips(); deferLoadCapabilities(); });
   } else {
     renderChips();
-    window.loadCapabilities();
+    deferLoadCapabilities();
   }
 })();

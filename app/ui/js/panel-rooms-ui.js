@@ -268,6 +268,9 @@ sec.append(head,kids);tree.append(sec);});}
  }
  async function runAction(id,action){try{await api('/api/panel-rooms/'+selected+'/requests/'+id+'/'+action,'POST',{});await poll();}catch(error){status.textContent=error.message;}}
  async function poll(){
+  // page-rooms 的 active 只管「页面是否切到前台」，不覆盖「浏览器窗口是否在后台」：
+  // 手机锁屏/切到别的 App 时 active 仍是 true，1.2s 一次的 /api/panel-rooms（实测 618ms）照样在跑。
+  if(document.hidden)return;
   if(loading||!selected||!document.getElementById('page-rooms').classList.contains('active'))return;loading=true;var id=selected,seq=requestSeq;
   try{var data=await api('/api/panel-rooms/'+id+'?limit='+Math.min(200,Math.max(messages.length,60)));if(id!==selected||seq!==requestSeq||data.room.revision===lastRevision)return;room=data.room;lastRevision=room.revision;
    if(historyMode){renderRuns();latest.hidden=false;return;}var fetched=new Map(data.messages.map(m=>[m.id,m]));messages=messages.filter(m=>!fetched.has(m.id)).concat(data.messages);if(messages.length<=data.messages.length)cursor=data.before;

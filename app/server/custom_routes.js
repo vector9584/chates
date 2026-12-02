@@ -20,7 +20,7 @@ import {envReaderWriter,channelConfigWriter} from "./panel-env-txn.js";
 import {parseEnv,envValue,setEnvValue} from "./panel-env-format.js";
 import { getExpert } from "./panel-experts.js";
 import { skillInstallName } from "./panel-skill-path.js";
-import { createIssueStore, ISSUE_TAXONOMY } from "./panel-issues.js";
+import { ISSUE_TAXONOMY } from "./panel-issues.js";
 import {
   oauthConfig,
   startAuth,
@@ -128,9 +128,8 @@ const VAR_DIR        = process.env.VAR_DIR       || `${APP_DIR}/var`;
 const PYTHON_TXN     = pythonPath();
 const HERMES_CONFIG  = `${DATA_DIR}/config.yaml`;
 const HERMES_ENV     = `${DATA_DIR}/.env`;
-/* 站内问题反馈收件箱：发布版保留（普通用户没 GitHub 账号也能提，落本地 JSONL，
-   由打包时的 REPORT_URL 额外推一份到星图）。登录了 GitHub 的用户另走 /api/issue/github。 */
-const ISSUE_STORE    = createIssueStore({ home: DATA_DIR });
+/* 站内问题反馈收件箱已于 2026-12-03 整体删除：没有本地 JSONL，没有星图推送，
+   提交一律走下面的 /api/issue/github（GitHub OAuth，以用户本人身份建 issue）。 */
 const CONFIG_VERSION = "1.0";
 
 // 站内问题反馈收件箱。落 DATA_DIR 而不是 VAR_DIR——VAR_DIR 在运行目录下，
@@ -1508,24 +1507,8 @@ async function handleCustomRouteScoped(req) {
   if (path === "/api/issue/taxonomy" && method === "GET") {
     return new Response(JSON.stringify({ ok: true, taxonomy: ISSUE_TAXONOMY }), { headers: jsonHeaders() });
   }
-  if (path === "/api/issue" && method === "POST") {
-    try {
-      const body = await req.json();
-      const r = await ISSUE_STORE.submit(body);
-      if (!r.ok) return new Response(JSON.stringify(r), { status: 400, headers: jsonHeaders() });
-      return new Response(JSON.stringify(r), { headers: jsonHeaders() });
-    } catch (e) {
-      return new Response(JSON.stringify({ ok: false, error: e?.message || "bad request" }), { status: 400, headers: jsonHeaders() });
-    }
-  }
-  if (path === "/api/issue/summary" && method === "GET") {
-    return new Response(JSON.stringify({ ok: true, ...ISSUE_STORE.summary() }), { headers: jsonHeaders() });
-  }
-  if (path === "/api/issue/list" && method === "GET") {
-    const { items, skipped } = ISSUE_STORE.list();
-    const n = Number(url.searchParams.get("limit") || 100);
-    return new Response(JSON.stringify({ ok: true, skipped, items: items.slice(0, n) }), { headers: jsonHeaders() });
-  }
+  /* 本地收件箱三条路由已删除（2026-12-03）：POST /api/issue、GET /summary、GET /list。
+     现在只走下面的 /api/issue/github。旧页面命中这三条时会由 monitor.js 统一回 410。 */
 
   // ── 问题反馈：GitHub OAuth 登录后以用户本人身份建 issue ──
   // 1) GET /api/auth/github/status  前端问「当前有没有登录 / OAuth 配好了没」

@@ -392,6 +392,15 @@
 
     @media (max-width:520px) {
       .ti-slider { --pad:5px; --orb:24px; height:44px; }
+      /* 手机降载（2026-12-03）：这里是弹窗里的常驻装饰动画，不是内容本身。
+         filter 每帧都要重新光栅化，blur 半径越大越贵，和 transform 不是一个量级。
+         ① 外层 8s saturate/brightness 呼吸直接停掉 —— 静态 filter 只算一次；
+         ② 云片 blur 减半 —— 视觉上仍是柔云，像素成本降一个数量级；
+         ③ 最淡的两层（silk/extra）隐去 —— 它们只贡献气氛，不承担形。 */
+      .ti-clouds { animation:none; filter:saturate(var(--fog-sat)); }
+      .ti-set i { filter:blur(calc(var(--blur) * .5)); }
+      .ti-set i::after { filter:blur(1.5px); }
+      .ti-pack--silk, .ti-pack--extra { display:none; }
     }
     @media (prefers-reduced-motion:reduce) {
       .ti-root *, .ti-root *::before, .ti-root *::after {

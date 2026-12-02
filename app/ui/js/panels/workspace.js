@@ -277,31 +277,27 @@ function loadOutline(){
   var sid = currentSession;
   if(!sid){ wrap.innerHTML = '<div class="empty-state">暂无会话</div>'; return; }
   wrap.innerHTML = '<div class="empty-state" style="opacity:.6">加载大纲…</div>';
-  return fetch(apiUrl('/api/sessions/'+encodeURIComponent(sid)), { cache:'no-store', headers: monitorToken?{'X-Monitor-Token':monitorToken}:{} })
+  return fetch(apiUrl('/api/sessions/'+encodeURIComponent(sid)+'/outline'), { cache:'no-store', headers: monitorToken?{'X-Monitor-Token':monitorToken}:{} })
     .then(function(r){ return r.ok ? r.json() : null; })
     .then(function(s){
-      var msgs = (s && s.messages) || [];
+      var msgs = (s && s.items) || [];
       if(!msgs.length){ wrap.innerHTML = '<div class="empty-state">发送消息后自动生成大纲</div>'; return; }
       var html = '';
-      var uMsgs = msgs.filter(function(m){ return m.role==='user'; });
-      var aMsgs = msgs.filter(function(m){ return m.role==='assistant'; });
-      var toolN = 0;
-      msgs.forEach(function(m){ if(m.tools && m.tools.length) toolN += m.tools.length; });
+      var sm = (s && s.summary) || {};
+      var uN = sm.user || 0, aN = sm.assistant || 0, toolN = sm.tools || 0;
       html += '<div class="ws-outline-summary" style="padding:10px 4px 8px;border-bottom:1px solid var(--border);margin-bottom:8px;font-size:12px;color:var(--text3);line-height:1.7">' +
-        '<div>💬 用户提问 <b>'+uMsgs.length+'</b> 条 · 回复 <b>'+aMsgs.length+'</b> 条 · 工具调用 <b>'+toolN+'</b> 次</div></div>';
+        '<div>💬 用户提问 <b>'+uN+'</b> 条 · 回复 <b>'+aN+'</b> 条 · 工具调用 <b>'+toolN+'</b> 次</div></div>';
       var idx = 0;
       msgs.forEach(function(m){
         if(m.role !== 'user') return;
-        var text = '';
-        if(typeof m.content === 'string') text = m.content;
-        else if(Array.isArray(m.content)) text = m.content.map(function(p){ return (p&&p.text)||''; }).join(' ');
-        text = (text||'').replace(/\s+/g,' ').trim();
+        /* 轻量接口已把正文压缩成 120 字摘要（text 字段），不再解析 content 结构 */
+        var text = String(m.text || '').replace(/\s+/g,' ').trim();
         if(!text) return;
         var title = text.length > 48 ? text.slice(0,48)+'…' : text;
         /* 文本指纹：空文本的 user 消息（纯图片/文件）照样渲染成 .msg.user，
            按序号取第 idx 个会整体偏一位，所以跳转优先按指纹找（见 outlineJump）。 */
         var head = encodeURIComponent(text.slice(0,24));
-        var ts = fmtDateTime(m.ts||m.created_at||Date.now());
+        var ts = fmtDateTime(m.ts||Date.now());
         html += '<div class="ws-outline-item" data-msgidx="'+idx+'" data-head="'+head+'" style="padding:7px 8px;border-radius:var(--radius-sm);cursor:pointer;font-size:12px;line-height:1.55;color:var(--text2);border-left:2px solid transparent;margin-bottom:2px" onclick="outlineJump(this)">' +
           '<div style="color:var(--text)">'+esc(title)+'</div>' +
           '<div style="font-size:11px;color:var(--text3);margin-top:2px">'+ts+'</div></div>';
