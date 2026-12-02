@@ -58,7 +58,7 @@
   "server/panel-library-sources.js": "16c4edf66f2967ac6d14f11c4721017356bdb498874f4635d680b42a2f2b3209",
   "server/panel-library.js": "cdcb4d8464ea29bc38f876f98470141cb3847a46aa84e25aefad9359309bbdea",
   "server/panel-log-clear.js": "a92a0b2ead29b2c2f1a89d6c93b149c6ebb87edb060e7932866a30c4966cbdcf",
-  "server/panel-maintenance.js": "ee1866c14905a48a3fda626de4e3504cb4052da7c698cae14df68d628111874e",
+  "server/panel-maintenance.js": "895be395c5f941894205e565f850650dcdec9135bb3d2d14b27c88ec609467c8",
   "server/panel-mcp.js": "30eed2ce502de38684461dd125804414932b1e6dbe10e93e63aa725c47527a54",
   "server/panel-mcp.py": "953015ef47c0ef99a556d6a884c6578c74209356db1cee2edbb6e41c96f10978",
   "server/panel-model-checks.js": "687a211bcdf7a973f723d0048d00b937d29ce3a15ee4c1f50443f43e728f4dc5",
@@ -89,7 +89,7 @@
   "server/panel-state.js": "04887885b4163e39da1e18af90ddeef0b84f94c6b425f7693e1272e96714ef26",
   "server/panel-typing.js": "250a099986f851dec5f100e3bd4300b84c88bea71434d7c71ccb6851bea46af1",
   "server/panel-typing.py": "9172a0d4ccbff8538dae489b5559a78a91eda2a9ee4c9d378421508c6e6302fa",
-  "server/panel-update.js": "e2a08a7f27a2eeae11788380de3897cee792ac2fd1b9aa926adbd85a19880091",
+  "server/panel-update.js": "53e3f75dacfb5fbf7818e2c3c0f2cb86cb30959f534ee72796f9a500247284a1",
   "server/panel-usage-extra.js": "290401f3951b9992c51eebfa7d59c7386d22674900892258e07d34ac3409ee92",
   "server/panel-usage.js": "f64a1833a58e8450f28687ec55fd0bd3645e511bf3c80fed87baf7cf0f53a69e",
   "server/panel-usage.py": "5e527c6ac3ceac04d5d31829535ca16a6420ea404be6020b25bf1897fe45a0c9",
@@ -322,6 +322,6 @@
   "ui/scripts/qrcode.min.js": "4a31bdf3e32772d5a3cfefd581a35f9bd8efe2ec6c50e194fc037e88f060d0e8",
   "ui/sw.js": "8a3d2166b04a6ba510dc4abd03ee2863466e12ba152a91f90811b724ea9e951a"
  },
- "fullHead": "698241f19e152ce4ab2edb742d9fb1457674c4f8",
- "generatedAt": "2026-12-03T04:33:58"
+ "fullHead": "725692a26dc89999d888d6670ca5bb5dcce76952",
+ "generatedAt": "2026-12-03T04:41:30"
 }

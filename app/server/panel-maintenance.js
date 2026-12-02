@@ -103,12 +103,22 @@ export function createMaintenanceHandler({repositories, checkToken, run = execFi
         date: date.trim(), remoteHead: remoteHead.slice(0,12), synced, url};
     } catch (error) { return {available:false, error:error.message}; }
   }
+  /* 中转 host 解析：env 覆盖 → 打包注入的占位符。
+     占位符没被替换 = 这个包没配中转，返回空串，调用方显式报错（不静默退回直连）。 */
+  function relayBase(){
+    const host = process.env.GH_RELAY_BASE || '__CHATES_OAUTH_RELAY__';
+    if (host.indexOf('__') === 0) return '';
+    return host.replace(/\/+$/, '') + '/api/gh';
+  }
+
   async function githubRelease() {
     const cfg = releases.github;
     if (!cfg || !cfg.owner) return {available:false, error:'未配置发布仓'};
-    // 走 agent.ruibing.wang 中转：那边每小时最多打一轮 GitHub 并缓存，
+    // 走中转：那边每小时最多打一轮 GitHub 并缓存，
     // 这里每次刷新只是读它的缓存，不吃匿名配额（60/h 给三处共用根本不够）。
-    const relay = (process.env.GH_RELAY_BASE || 'https://agent.ruibing.wang/api/gh').replace(/\/+$/, '');
+    // host 在仓库里只放占位符，打包时由 release-tools 从 env CHATES_OAUTH_RELAY 注入。
+    const relay = relayBase();
+    if (!relay) return {available:false, error:'未配置 GitHub 中转地址'};
     const api = `${relay}/releases/latest`;
     const got = await curlJson(api);
     if (!got.ok) return {available:false, error:got.error};
@@ -134,7 +144,8 @@ export function createMaintenanceHandler({repositories, checkToken, run = execFi
     const cfg = releases.github;
     if (!cfg || !cfg.owner) return {ok:false, error:'未配置发布仓'};
     const repo = cfg.repo || 'chates';
-    const relay = (process.env.GH_RELAY_BASE || 'https://agent.ruibing.wang/api/gh').replace(/\/+$/, '');
+    const relay = relayBase();
+    if (!relay) return {ok:false, error:'未配置 GitHub 中转地址'};
     const since = new Date(Date.now() - span * 86400000).toISOString();
     const per = 100;
     let page = 1, all = [];

@@ -155,17 +155,26 @@ RELAY_HOST_INJ="${CHATES_OAUTH_RELAY:-}"
 if [ -z "$RELAY_HOST_INJ" ] && [ -f release-tools/.oauth-relay ]; then
   RELAY_HOST_INJ=$(tr -d '\r\n ' < release-tools/.oauth-relay)
 fi
+# 三个文件共用同一占位符：oauth 拼 /oauth，维护页与更新检查拼 /api/gh。
 OJS="$RES/app/server/github-oauth.js"
-if [ -n "$RELAY_HOST_INJ" ] && [ -f "$OJS" ]; then
-  $PYEXE - "$OJS" "$RELAY_HOST_INJ" <<'PY'
-import sys
-p, host = sys.argv[1], sys.argv[2].rstrip('/')
-s = open(p, encoding='utf-8').read()
-n = s.count('__CHATES_OAUTH_RELAY__')
-open(p, 'w', encoding='utf-8').write(s.replace('__CHATES_OAUTH_RELAY__', host))
-print(f"  中转端地址写入 {n} 处")
+RELAY_TARGETS="$OJS $RES/app/server/panel-maintenance.js $RES/app/server/panel-update.js"
+if [ -n "$RELAY_HOST_INJ" ]; then
+  $PYEXE - $RELAY_HOST_INJ $RELAY_TARGETS <<'PY'
+import sys, os
+host, paths = sys.argv[1].rstrip('/'), sys.argv[2:]
+total = 0
+for p in paths:
+    if not os.path.isfile(p):
+        continue
+    s = open(p, encoding='utf-8').read()
+    n = s.count('__CHATES_OAUTH_RELAY__')
+    if n:
+        open(p, 'w', encoding='utf-8').write(s.replace('__CHATES_OAUTH_RELAY__', host))
+        total += n
+        print(f"  {os.path.basename(p)} 写入 {n} 处")
+print(f"  中转端地址合计 {total} 处")
 PY
-  ok "中转端地址已注入"
+  [ -f "$OJS" ] && ok "中转端地址已注入" || warn "github-oauth.js 不在组装区"
 else
   warn "未给 CHATES_OAUTH_RELAY，包里登录退回本地换 token（需 secret）"
 fi
