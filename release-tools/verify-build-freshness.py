@@ -174,6 +174,12 @@ def main():
     ap.add_argument("--expect-manifest", help="本轮 commit 的清单（验的时候要）")
     ap.add_argument("--head", default=os.environ.get("GITHUB_SHA", ""), help="本轮 commit sha")
     ap.add_argument("--commit-label", default="", help="写进清单头的 commit 标签")
+    ap.add_argument("--allow-head-mismatch", action="store_true",
+                    help="只验包内自洽，不要求清单头 commit 等于 --head。给部署场景用："
+                         "清单由 deploy 按磁盘实际内容重算，描述「装的是什么」而非「哪个 commit 打的」")
+    ap.add_argument("--deploy-mode", action="store_true",
+                    help="部署态：不跑注入断言（占位符保持原样是本机部署的正确状态，"
+                         "替换只发生在打包链路里）")
     a = ap.parse_args()
 
     if not os.path.isdir(a.pkg_dir):
@@ -201,7 +207,8 @@ def main():
         head = f.readline().strip()
     pkg_commit = head.replace("# commit", "").strip()
     print(f"包内清单 commit = {pkg_commit or '?'}   本轮 commit = {a.head[:12] or '?'}")
-    if a.head and pkg_commit and not (a.head.startswith(pkg_commit) or pkg_commit.startswith(a.head)):
+    if (not a.allow_head_mismatch) and a.head and pkg_commit and not (
+            a.head.startswith(pkg_commit) or pkg_commit.startswith(a.head)):
         print(f"[FAIL] 包内 commit 与本轮不一致 → 这个包是别的提交打的")
         return 1
 
@@ -212,8 +219,8 @@ def main():
         print("[FAIL] 包内清单与实际文件不符 → 包被替换过，或清单是伪造的")
         return 1
 
-    # ①b 注入类文件专项断言
-    injected_bad = check_injected(a.pkg_dir)
+    # ①b 注入类文件专项断言（部署态跳过：本机就是这个占位符原样状态）
+    injected_bad = [] if a.deploy_mode else check_injected(a.pkg_dir)
     if injected_bad:
         for b in injected_bad:
             print(f"[FAIL] {b}")
