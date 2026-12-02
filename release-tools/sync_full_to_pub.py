@@ -307,8 +307,8 @@ def main() -> int:
         if k not in rules:
             if covered(k, rules):
                 continue          # 前缀规则已登记为「不进公开包」，不是漏登记
-            unregistered.append(k)
-            print(f"   [跳过] {k}：脱敏规则未登记，不覆盖（先写规则再同步）")
+            if k not in unregistered:
+                unregistered.append(k)   # 汇总到上面那段一次说完，不逐行刷屏
             continue
         meta = rules[k]
         src = os.path.join(FULL, k)
@@ -324,7 +324,7 @@ def main() -> int:
         print(f"[要你登记] {len(unregistered)} 个文件没有脱敏规则，本次没同步：")
         for k in unregistered:
             print(f"   · {k}")
-        print("   修法：在 data/scripts/desensitize_rules.json 里补 {\"why\": \"...\", \"rules\": []}（空规则=原样复制）")
+        print("   修法：在 release-tools/desensitize_rules.json（全量仓那份，唯一真源）里补 {\"why\": \"...\", \"rules\": []}（空规则=原样复制）")
 
     if a.apply_runtime:
         ts = time.strftime("%Y%m%d-%H%M%S")
@@ -351,8 +351,13 @@ def main() -> int:
                 bad2.append(k)
         elif not covered(k, rules):
             bad2.append(k)
-    print(f"[复核] 全量独有={len(only_full2)} 内容不同={len(differ2)}")
-    for k in differ2:
+    # opaque = 两侧分别维护，机器不判（原来只有 --check 认这条，
+    # --apply 的复核把它当差异报，于是「剩余差异 … FAIL 仍有 1 处」天天挂着 win/version.json）。
+    judged = [k for k in differ2
+              if not (k in rules and rules[k].get("opaque"))]
+    print(f"[复核] 全量独有={len(only_full2)} 内容不同={len(differ2)} "
+          f"（其中 opaque 不判 {len(differ2) - len(judged)}）")
+    for k in judged:
         print(f"   [剩余差异] {k}")
     print("[结论]", "PASS 脱敏仓已与全量仓一致" if not bad2 else f"FAIL 仍有 {len(bad2)} 处")
     if bad2:
