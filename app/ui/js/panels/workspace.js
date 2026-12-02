@@ -2,6 +2,106 @@
  * 来源：index.html 内联 app.js 第 2092-2196 行（共 105 行）
  * 2026-11-13 按原分区纯搬运外移，逻辑零改动。全局作用域与执行顺序与原内联块一致。 */
 
+/* ============================ 通用竖线拖拽 ============================
+   2026-12-02：工作区/预览两条竖线原来是各写一套（预览那条根本没人写）。
+   抽成一份：手柄 DOM、光标、命中区、键盘、localStorage 全走同一套实现，
+   差别只在「拖的是哪一栏、宽度写进哪个 CSS 变量、夹在什么区间」。
+   - hostSel：宽度变量写在哪个元素上
+   - varName：CSS 变量名，那一栏的 width 读它
+   - minW / reserve：这一栏最小宽 / 另一侧至少留多宽
+   - storageKey：记住最后一次拖拽值
+   拖动方向和 ws 一致：手柄在目标栏左侧，往左拖 = 变宽。 */
+function makeColResizer(opts){
+  var rz=opts.resizer;
+  if(!rz||rz.__bound) return null;
+  rz.__bound=true;
+  var hostSel=opts.hostSel||'#page-chat';
+  var varName=opts.varName;
+  var minW=opts.minW||280;
+  var reserve=opts.reserve||360;
+  var key=opts.storageKey;
+  function hostEl(){
+    var h=document.querySelector(hostSel);
+    return (h&&h.parentElement)||h||null;
+  }
+  function clamp(px){
+    var h=hostEl();
+    var box=h?h.getBoundingClientRect().width:window.innerWidth;
+    var max=Math.max(minW,Math.round(box-reserve));
+    return Math.min(max,Math.max(minW,Math.round(px)));
+  }
+  function apply(px){
+    if(opts.applyFn) return opts.applyFn(px);
+    var h=hostEl();
+    if(h) h.style.setProperty(varName,clamp(px)+'px');
+  }
+  function widthNow(){
+    var v=0;
+    try{ v=parseInt(getComputedStyle(hostEl()||document.body).getPropertyValue(varName),10)||0; }catch(e){}
+    if(!v&&opts.target){ var t=document.querySelector(opts.target); v=t?t.getBoundingClientRect().width:0; }
+    return v||opts.defaultW||340;
+  }
+  function remember(){ if(key){ try{ localStorage.setItem(key,String(widthNow())); }catch(e){} } }
+  if(key){
+    var saved=0;
+    try{ saved=parseInt(localStorage.getItem(key)||'0',10)||0; }catch(e){}
+    if(saved) apply(saved);
+  }
+  var dragging=false,startX=0,startW=0;
+  /* reverse：竖线在目标面板左侧（预览那种），往左拖 = 面板变宽，方向和默认相反 */
+  var dir=opts.reverse?-1:1;
+  function onMove(ev){
+    if(!dragging) return;
+    var x=ev.touches?ev.touches[0].clientX:ev.clientX;
+    apply(startW+dir*(x-startX));
+    if(ev.cancelable) ev.preventDefault();
+  }
+  function onUp(){
+    if(!dragging) return;
+    dragging=false;rz.classList.remove('dragging');
+    document.body.style.cursor='';
+    window.removeEventListener('mousemove',onMove);
+    window.removeEventListener('mouseup',onUp);
+    window.removeEventListener('touchmove',onMove);
+    window.removeEventListener('touchend',onUp);
+    if(key){ try{ localStorage.setItem(key,String(widthNow())); }catch(e){} }
+    /* 拖完通知一声：另一方（预览/工作区）要按新宽度重夹自己的上限 */
+    try{ window.dispatchEvent(new CustomEvent('col-resize-end',{detail:{varName:varName}})); }catch(e){}
+  }
+  function onDown(ev){
+    if(ev.button!=null&&ev.button!==0) return;
+    dragging=true;rz.classList.add('dragging');
+    startX=ev.touches?ev.touches[0].clientX:ev.clientX;
+    startW=widthNow();
+    document.body.style.cursor='col-resize';
+    window.addEventListener('mousemove',onMove);
+    window.addEventListener('mouseup',onUp);
+    window.addEventListener('touchmove',onMove,{passive:false});
+    window.addEventListener('touchend',onUp);
+    if(ev.cancelable) ev.preventDefault();
+  }
+  rz.addEventListener('mousedown',onDown);
+  rz.addEventListener('touchstart',onDown,{passive:false});
+  rz.addEventListener('keydown',function(ev){
+    var w=widthNow();
+    /* 方向跟拖拽一致 */
+    var d=opts.reverse?-1:1;
+    if(ev.key==='ArrowLeft'){ apply(w+d*24); remember(); ev.preventDefault(); }
+    else if(ev.key==='ArrowRight'){ apply(w-d*24); remember(); ev.preventDefault(); }
+    else if(ev.key==='Home'){ apply(opts.defaultW||340); remember(); ev.preventDefault(); }
+  });
+  window.addEventListener('resize',function(){
+    if(window.innerWidth<=820) return;
+    if(key){
+      var want=0;
+      try{ want=parseInt(localStorage.getItem(key)||'0',10)||0; }catch(e){}
+      /* 窄屏时被夹到 minW，回到宽屏按最后一次拖拽值还原 */
+      if(want) apply(want);
+    }
+  });
+  return { apply:apply, clamp:clamp, widthNow:widthNow };
+}
+
 /* ============================ 工作区面板 ============================ */
 function syncWorkspaceEdge(){
   var panel=document.getElementById('workspacePanel');
@@ -81,7 +181,11 @@ var WS_W_KEY='hermes_ws_panel_width';
 function wsClampWidth(px){
   var host=document.getElementById('page-chat');
   var box=host&&host.parentElement?host.parentElement.getBoundingClientRect().width:window.innerWidth;
-  var max=Math.max(280,Math.round(box-360));
+  /* 2026-12-02：预览栏开着时，右边要给聊天区 + 预览栏都留地方，
+     否则把工作区拖到最大会把预览挤成一条缝。预留 = 360(聊天区最小) + 预览栏当前宽度。 */
+  var pv=document.querySelector('.page-container>.pf-browser:not([hidden])');
+  var reserve=360+(pv?pv.getBoundingClientRect().width:0);
+  var max=Math.max(280,Math.round(box-reserve));
   return Math.min(max,Math.max(280,Math.round(px)));
 }
 function wsApplyWidth(px){
@@ -94,68 +198,26 @@ function wsSyncResizer(){
   /* 面板关着 / 窄屏（竖线被 CSS 隐藏）时不占位 */
   rz.hidden=!panel.classList.contains('open');
 }
+/* 2026-12-02：拖拽逻辑抽到 makeColResizer（本文件顶部），工作区和预览共用同一套。
+   这里只做绑定 + 复用 previewResizer 的 clamp 能力，不再各写一份 mousedown。 */
+var wsResizerCtl=null;
 function wsInitResizer(){
   var rz=document.getElementById('wsResizer');
-  if(!rz||rz.__bound) return;
-  rz.__bound=true;
-  var saved=0;
-  try{ saved=parseInt(localStorage.getItem(WS_W_KEY)||'0',10)||0; }catch(e){}
-  if(saved) wsApplyWidth(saved);
-  var dragging=false,startX=0,startW=0;
-  function widthNow(){
-    var panel=document.getElementById('workspacePanel');
-    return panel?panel.getBoundingClientRect().width:340;
-  }
-  function onMove(ev){
-    if(!dragging) return;
-    var x=ev.touches?ev.touches[0].clientX:ev.clientX;
-    /* 面板在右，往左拖 = 变宽 */
-    wsApplyWidth(startW+(startX-x));
-    if(ev.cancelable) ev.preventDefault();
-  }
-  function onUp(){
-    if(!dragging) return;
-    dragging=false;rz.classList.remove('dragging');
-    document.body.style.cursor='';
-    var panel=document.getElementById('workspacePanel');
-    if(panel){try{localStorage.setItem(WS_W_KEY,String(Math.round(panel.getBoundingClientRect().width)));}catch(e){}}
-    window.removeEventListener('mousemove',onMove);
-    window.removeEventListener('mouseup',onUp);
-    window.removeEventListener('touchmove',onMove);
-    window.removeEventListener('touchend',onUp);
-  }
-  function onDown(ev){
-    if(ev.button!=null&&ev.button!==0) return;
-    dragging=true;rz.classList.add('dragging');
-    startX=ev.touches?ev.touches[0].clientX:ev.clientX;
-    startW=widthNow();
-    document.body.style.cursor='col-resize';
-    window.addEventListener('mousemove',onMove);
-    window.addEventListener('mouseup',onUp);
-    window.addEventListener('touchmove',onMove,{passive:false});
-    window.addEventListener('touchend',onUp);
-    if(ev.cancelable) ev.preventDefault();
-  }
-  rz.addEventListener('mousedown',onDown);
-  rz.addEventListener('touchstart',onDown,{passive:false});
-  /* 键盘可达：左右方向键各挪 24px，Home 复位 */
-  rz.addEventListener('keydown',function(ev){
-    var w=widthNow();
-    if(ev.key==='ArrowLeft'){ wsApplyWidth(w+24); ev.preventDefault(); }
-    else if(ev.key==='ArrowRight'){ wsApplyWidth(w-24); ev.preventDefault(); }
-    else if(ev.key==='Home'){ wsApplyWidth(340); ev.preventDefault(); }
+  if(!rz) return;
+  wsResizerCtl=makeColResizer({
+    resizer:rz,
+    hostSel:'#page-chat',
+    varName:'--ws-w',
+    minW:280,
+    /* reserve 由 widthNow/clamp 内部按「容器 - 360 - 预览栏」动态算，
+       这里的静态值只在预览关着时生效 */
+    reserve:360,
+    storageKey:WS_W_KEY,
+    target:'#workspacePanel',
+    defaultW:340
   });
-  window.addEventListener('resize',function(){
-    var panel=document.getElementById('workspacePanel');
-    /* 2026-12-01：窄屏 → 桌面切换时按用户保存值复位。
-       375 宽时 --ws-w 会被夹到 280，回桌面若不复位，用户拖好的 340/500 就丢了
-       （实测 340 被吃掉成 280）。这里一律读 localStorage 里的最后一次拖拽值。 */
-    if(window.innerWidth<=820) return;
-    var want=0;
-    try{ want=parseInt(localStorage.getItem(WS_W_KEY)||'0',10)||0; }catch(e){}
-    if(panel&&panel.classList.contains('open')) wsApplyWidth(want||panel.getBoundingClientRect().width);
-    else if(want) wsApplyWidth(want);
-  });
+  /* 用外面的 wsApplyWidth 覆盖内部 apply：它多算了预览栏宽度（预览开着时工作区不能吃满） */
+  if(wsResizerCtl) wsResizerCtl.apply=wsApplyWidth;
   wsSyncResizer();
 }
 if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',wsInitResizer);

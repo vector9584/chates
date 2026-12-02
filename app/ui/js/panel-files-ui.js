@@ -468,7 +468,7 @@ function openBrowser(url){
  var m=String(url).match(/\/pf\/[0-9a-f]+\/(.*)$/);if(m)state.previewTail=m[1]||'';
  try{if(pfFrame.src!==url)pfFrame.src=url;}catch(_){pfFrame.src=url;}
  pfFrame.hidden=false;pfCode.hidden=true;if(pfCodeBtn)pfCodeBtn.textContent='源码';
- pfBrowser.hidden=false;syncWsToggleState();
+ pfBrowser.hidden=false;syncWsToggleState();pfSyncResizer();
 }
 /* 2026-12-01（主人第 6/7 条）：预览关掉就停服务，不再留一个静态服务在后台空转/吃内存。
    服务停了 token 作废，下次点 HTML 会重新起（单实例语义不变）。
@@ -484,6 +484,7 @@ function closeBrowser(){
  }
  stopPreviewServer();
  syncWsToggleState();
+ pfSyncResizer();
 }
 function pfIsOpen(){return !!(pfBrowser&&!pfBrowser.hidden);}
 function pfHasPage(){return !!(state.previewDir);}
@@ -500,6 +501,79 @@ async function pfReopen(){
  }catch(_){return false;}
 }
 window.pfIsOpen=pfIsOpen;window.pfClose=closeBrowser;window.pfReopen=pfReopen;window.pfHasPage=pfHasPage;
+
+/* ── 工作区｜预览 拖拽竖线（2026-12-02）──
+   主人要：工作区和右边预览之间那条线也要能拖，跟工作区/会话面板中间那条一样。
+   复用 workspace.js 里的 makeColResizer（同款手柄、光标、键盘、持久化），
+   差别只有两点：
+     1) 它拖的是预览栏的 --pf-w，不是工作区的 --ws-w；
+     2) 竖线在预览左侧，所以方向反过来 —— 往后（右）拖 = 预览变窄。
+   夹宽：预览最窄 260px，最宽不超过「容器 - 工作区宽 - 聊天区至少 360」。 */
+var PF_W_KEY='hermes_pf_panel_width';
+var pfResizerCtl=null;
+function pfClampWidth(px){
+  var host=document.querySelector('.page-container');
+  var box=host?host.getBoundingClientRect().width:window.innerWidth;
+  var ws=document.getElementById('workspacePanel');
+  var wsW=(ws&&ws.classList.contains('open'))?ws.getBoundingClientRect().width:0;
+  var minW=260;
+  var max=Math.max(minW,Math.round(box-wsW-360));
+  return Math.min(max,Math.max(minW,Math.round(px)));
+}
+function pfApplyWidth(px){
+  var host=document.querySelector('.page-container');
+  if(host) host.style.setProperty('--pf-w',pfClampWidth(px)+'px');
+}
+function pfSyncResizer(){
+  var rz=document.getElementById('pfResizer');
+  if(!rz) return;
+  /* 预览关着 / 移动端（CSS 已隐藏）都不占位 */
+  rz.hidden=pfBrowser.hidden;
+}
+function pfInitResizer(){
+  var rz=document.getElementById('pfResizer');
+  if(!rz) return;
+  pfResizerCtl=makeColResizer({
+    resizer:rz,
+    hostSel:'.page-container',
+    varName:'--pf-w',
+    minW:260,
+    reserve:360,
+    storageKey:PF_W_KEY,
+    target:'.page-container>.pf-browser',
+    defaultW:560,
+    /* 竖线在预览左侧，往右拖 = 变窄，方向和 ws 相反 */
+    reverse:true,
+    /* 覆盖内部 apply：预览要同时给工作区 + 聊天区留位 */
+    applyFn:pfApplyWidth
+  });
+  if(!pfResizerCtl) return;
+  var savedW=0;
+  try{ savedW=parseInt(localStorage.getItem(PF_W_KEY)||'0',10)||0; }catch(e){}
+  if(savedW) pfApplyWidth(savedW);
+  /* 两条竖线都派 col-resize-end：谁改完宽度，另一方按新宽度重夹自己的上限，
+     免得把对面挤成一条缝。 */
+  window.addEventListener('col-resize-end',function(ev){
+    var which=ev&&ev.detail&&ev.detail.varName;
+    if(which==='--pf-w'){
+      if(typeof wsApplyWidth!=='function') return;
+      var p=document.getElementById('workspacePanel');
+      if(p&&p.classList.contains('open')) wsApplyWidth(p.getBoundingClientRect().width);
+    }else if(which==='--ws-w'){
+      if(!pfBrowser.hidden) pfApplyWidth(pfBrowser.getBoundingClientRect().width);
+    }
+  });
+  window.addEventListener('resize',function(){
+    if(window.innerWidth<=768) return;
+    var want=0;
+    try{ want=parseInt(localStorage.getItem(PF_W_KEY)||'0',10)||0; }catch(e){}
+    if(want&&!pfBrowser.hidden) pfApplyWidth(want);
+  });
+  pfSyncResizer();
+}
+if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',pfInitResizer);
+else pfInitResizer();
+window.pfSyncResizer=pfSyncResizer;
 async function togglePreviewCode(){
  if(pfCode.hidden){
   /* 源码视图直接读同一份文件（预览服务本身就是文件直出），不额外开后端接口 */

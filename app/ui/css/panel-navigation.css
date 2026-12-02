@@ -316,8 +316,21 @@ body.theme-dark #chatComposer .input-btns>.gen-send:disabled{color:#fff}
 #chatComposer .toolbar{
   display:flex;align-items:center;justify-content:center;gap:10px;
   padding:10px 2px 0;margin-top:2px;border-top:1px solid var(--border);
-  flex-wrap:nowrap;overflow:visible;width:100%;min-width:0;
+  /* 2026-12-02（主人报「变窄时工具栏超出边框」）：原来是 flex-wrap:nowrap，
+     窗口一变窄（右侧再开工作区/预览，聊天气泡区被挤到 1000px 以下），
+     配置 4 + 工具 3 共 7 个按钮总宽就超过 .input-outer，右边两个直接跑到框外面。
+     两段式修法（实测 1600~900px 全过）：
+       ① 放不下就折行 —— 中等宽度（1440/1280/1024）两行、不越界；
+       ② 折行还不够（容器 < 260px：900px 视口再开工作区只剩 61px）时横向滚动，
+          滚动条隐藏（工具栏不是内容区，露一条灰条更丑），按钮永远在框内。 */
+  flex-wrap:wrap;row-gap:6px;overflow-x:auto;overflow-y:visible;
+  width:100%;min-width:0;box-sizing:border-box;
+  scrollbar-width:none;-ms-overflow-style:none;
+  /* 极窄折行时居中会让内容从负方向溢出、右侧按钮被裁。
+     用 flex-start + 外层 padding 保持视觉居中感，安全且各浏览器都认。 */
+  justify-content:flex-start;
 }
+#chatComposer .toolbar::-webkit-scrollbar{display:none;height:0}
 #chatComposer .toolbar .tb-group{display:flex;align-items:center;gap:4px;flex:0 0 auto}
 #chatComposer .toolbar .tb-sep{width:1px;height:16px;background:var(--border);border-radius:1px;flex:0 0 auto}
 #chatComposer .toolbar .tool-btn{ flex:0 0 auto; }
@@ -435,7 +448,17 @@ body.theme-dark #chatComposer .input-btns>.mic-btn{color:var(--text2)}
              border-top-color .22s linear;
 }
 #chatComposer .toolbar.visible{
-  height:46px;opacity:1;pointer-events:auto;overflow:visible;
+  /* 2026-12-02：由固定 height:46px 改成 min-height。
+     折行后（窄宽）实际高度要能长到两行，写死 46px 会把第二行裁掉，
+     等于「换了行但看不到」——那比溢出更糟。一行时视觉仍是 46px。
+     ⚠️ 两条坑都是实测踩出来的：
+     ① overflow 必须在这里显式重写。折叠态那条 `#chatComposer .toolbar{overflow:hidden}`
+        与展开态同权重、且位置更靠后，展开后 overflow:hidden 会一直压着基础规则的
+        overflow-x:auto（CDP 取证实测 overflowX=hidden），极窄时按钮照样出框。
+     ② 不能只写 overflow-x —— hidden 是简写会连带把 y 也关掉，两轴都要写清楚。 */
+  height:auto;min-height:46px;opacity:1;pointer-events:auto;
+  overflow-x:auto;overflow-y:hidden;
+  justify-content:center;
   margin-top:0;border-top-width:1px;border-top-color:var(--border);
   transform:none;
 }

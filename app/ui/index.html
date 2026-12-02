@@ -39,7 +39,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="小肥鱼">
-  <link rel="stylesheet" href="css/base.css?v=98e9ce4fdd">
+  <link rel="stylesheet" href="css/base.css?v=1a47b9e2b5">
   <link rel="stylesheet" href="css/ui-components.css?v=9ca04aa02d">
 <script src="scripts/marked.min.js?v=606c428a1a"></script>
 <script src="scripts/purify.min.js?v=fd4f07a2e5"></script>
@@ -261,6 +261,9 @@
               </div>
             </div>
           </aside>
+          <!-- 2026-12-02：工作区与右侧预览之间的拖拽竖线。
+               主人要它和工作区/会话面板中间那条完全一样（同款手柄、同款光标、同款持久化）。 -->
+          <div class="ws-resizer pf-resizer" id="pfResizer" role="separator" aria-orientation="vertical" aria-label="拖动调整预览宽度" tabindex="0" hidden></div>
 
         <!-- 群聊页（多 Agent 协作房间，Socket.IO 风格实时群聊；全部走 Hermes 会话） -->
         <section class="page" id="page-rooms">
@@ -789,7 +792,7 @@
 <script src="js/chat/toolcard.js?v=6c75a6acb5"></script>
 <script src="js/chat/bubble-status.js?v=c55f894b04"></script>
 <script src="js/chat/tabs.js?v=7fce2cdb19"></script>
-<script src="js/panels/workspace.js?v=51863b7300"></script>
+<script src="js/panels/workspace.js?v=ef5ef5d85b"></script>
 <script src="js/panels/terminal.js?v=60c1bea28f"></script>
 <script src="js/chat/message-ops.js?v=ee9737528c"></script>
 <script src="js/chat/roundtable.js?v=7c608f510e"></script>
@@ -821,14 +824,14 @@
 <script src="js/panel-workspace-ui.js?v=1d0d7051fa"></script>
 <script src="js/panel-compress-ui.js?v=ed61d9c5d3"></script>
 <script src="js/panel-slash.js?v=c162e6e9de"></script>
-<link rel="stylesheet" href="css/panel-durable.css?v=79e9a6f977">
+<link rel="stylesheet" href="css/panel-durable.css?v=8a7073cf51">
 <script src="js/panel-durable.js?v=9a4a063931"></script>
 <script src="js/panel-tooltip.js?v=5186ea2e28"></script>
 <script src="js/panel-cron-editor.js?v=742c2739cb"></script>
 <script src="js/panel-cron-hooks-ui.js?v=bed7905cb4"></script>
 <script src="js/panel-cron-history-ui.js?v=dfd385764b"></script>
 <script src="js/panel-echo-ui.js?v=386584a949"></script>
-<link rel="stylesheet" href="css/panel-navigation.css?v=1ccc1a15e8">
+<link rel="stylesheet" href="css/panel-navigation.css?v=e053a5dbec">
 <link rel="stylesheet" href="css/panel-wordmark.css?v=d585d36177">
 <link rel="stylesheet" href="css/panel-chat-avatar.css?v=02314520eb">
 <link rel="stylesheet" href="css/panel-gh-user.css?v=4f30aaf82e">
@@ -840,7 +843,7 @@
 <script src="js/panel-connectors-ui.js?v=8d109f7c12"></script>
 <script src="js/panel-capabilities-ui.js?v=2dca24aff8"></script>
 <script src="js/panel-auth-ui.js?v=a792fab99a"></script>
-<script src="js/panel-files-ui.js?v=0c22ba5970"></script>
+<script src="js/panel-files-ui.js?v=1803180d1b"></script>
 <script src="js/panel-runtime-ui.js?v=f7c7bf5f7e"></script>
 <script src="js/panel-mcp-ui.js?v=58aad1241a"></script>
 <link rel="stylesheet" href="css/panel-channels.css?v=874f95db19">

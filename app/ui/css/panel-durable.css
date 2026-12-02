@@ -232,6 +232,17 @@ body.theme-dark #page-cron #cronTabs .btn.primary:hover{ color:var(--on-dark-ok)
    工作区关掉时预览自动吃掉整行（flex:1 1 auto）。
    iframe 指 /pf/<token>/，页面里的 JS 能真跑（不像 /api/preview 那套带沙箱 CSP）。 */
 .page-container>.pf-browser{position:relative;inset:auto;flex:1 1 auto;min-width:300px;max-width:none;display:flex;flex-direction:column;background:var(--bg2,#fff);border-left:1px solid var(--line,#e5e7eb);z-index:2;box-shadow:none;overflow:hidden}
+/* 2026-12-02：预览改成可拖拽定宽栏。原来 flex:1 1 auto 只吃剩余空间，
+   没法拖；现在宽度读 --pf-w（拖拽竖线写它），flex-basis 也跟着它走，
+   工作区一挤，预览按自己记着的宽度站住，多出来的空间留给聊天区。 */
+.page-container>.pf-browser{flex:0 0 auto;width:var(--pf-w,clamp(300px,38%,760px));min-width:260px}
+/* 预览那条竖线：与 .ws-resizer 同款（宽 5px、命中区扩 13px、hover 变蓝），
+   只是位置在工作区和预览之间，往后拖 = 预览变窄。 */
+.pf-resizer{flex:0 0 auto;width:5px;cursor:col-resize;background:transparent;position:relative;touch-action:none}
+.pf-resizer::before{content:'';position:absolute;top:0;bottom:0;left:-4px;right:-4px}
+.pf-resizer:hover,.pf-resizer.dragging{background:var(--accent,#4a9eff)}
+.pf-resizer:focus-visible{outline:2px solid var(--accent,#4a9eff);outline-offset:-1px}
+.pf-resizer[hidden]{display:none}
 .pf-browser[hidden]{display:none}
 .pf-bar{display:flex;gap:8px;align-items:center;padding:8px 10px;border-bottom:1px solid var(--line,#e5e7eb);flex-shrink:0}
 .pf-addr{flex:1;min-width:0;font:inherit;font-size:13px;padding:6px 10px;border:1px solid var(--line,#e5e7eb);border-radius:8px;background:var(--bg1,transparent);color:inherit}
@@ -245,6 +256,8 @@ body.theme-dark #page-cron #cronTabs .btn.primary:hover{ color:var(--on-dark-ok)
  /* 移动端：预览也是 header 以下整屏浮层，压在工作区之上（z 41 > 40），
     关掉预览就退回工作区。绝不 fixed 到视口顶 —— 那会盖住 header。 */
  .page-container>.pf-browser{position:absolute;inset:0;flex:none;width:auto;min-width:0;z-index:41;border-left:0}
+ /* 移动端不分栏，预览竖线跟着隐藏 */
+ .pf-resizer{display:none!important}
 }
 
 /* 预览分栏（2026-12-01）：真分栏之后文件列表不必再让宽度，这条规则只留给旧版兜底 */

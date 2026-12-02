@@ -861,8 +861,14 @@
     .input-wrap .send:not(:disabled):hover{background:var(--accent-h)}
     .input-wrap .send svg{width:20px;height:20px;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;fill:none;stroke:currentColor}
 
-    .toolbar{display:flex;align-items:center;justify-content:center;gap:10px;padding:8px 2px 0;
-      margin-top:2px;border-top:1px solid var(--border);position:relative}
+/* 2026-12-02（主人报「变窄时工具栏超出边框」）：原来是 flex 居中、不换行也不滚动 ——
+       聊天区被右侧工作区/预览挤窄后（宽度 < 760px 按 100%-48px 算，再被按钮总宽顶穿），
+       8 个按钮放不下就横向溢出 .input-outer 的边框，右边那两个跑到框外面去。
+       修法：允许换行 + 行内居中（不溢出、也不裁），窄到连一行都放不齐时自然折成两行；
+       折行后行距收到 6px，视觉高度和原来基本一致。 */
+    .toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px;row-gap:6px;
+      padding:8px 2px 0;margin-top:2px;border-top:1px solid var(--border);position:relative;min-width:0}
+    .toolbar>*{flex-shrink:0}
     .toolbar-toggle{display:none}
     /* .tool-btn 由 ui-components.css 统一供给（双主题色的那套胶囊/图标按钮）。
        这里不再单独定义，避免「每处自己造一套」。 */
@@ -1096,8 +1102,10 @@
       /* 底部不再有任何执行提示条：状态只落在标题行 + 消息气泡描边（队列条仅在 failed/interrupted 时由 JS 放出） */
       #genBar,.gen-bar{display:none!important}
       .input-tools .mic-btn{width:32px;height:32px}
-      .toolbar{flex-wrap:nowrap;gap:10px;padding:8px 2px 0}
-      .toolbar::-webkit-scrollbar{display:none}
+      /* 输入框工具条（窄屏）：默认折成多行居中，不再横向溢出边框。
+         原来这条写的是 flex-wrap:nowrap + 隐藏滚动条 —— 溢出不换行、又没有可视滚动条，
+         右边按钮直接跑到 input-outer 边框外面（2026-12-02 主人报）。 */
+      #chatComposer .toolbar{flex-wrap:wrap;gap:8px;row-gap:6px;padding:8px 2px 0}
       .tool-btn{flex-shrink:0;width:32px;height:32px}
       .tool-btn svg{width:18px;height:18px}
       /* 手机端精简：隐藏低频/桌面功能按钮，减少顶栏与头部拥挤（工作区/多会话按钮保留：工作区面板手机端可用） */
