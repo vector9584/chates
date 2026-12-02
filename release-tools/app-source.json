@@ -231,7 +231,7 @@
   "ui/js/archive/archive-tree.js": "71ba80fc7edf87412a5f0ae12deade38fa76872e304144ab75e49f659dd8c111",
   "ui/js/archive/archive-vault.js": "c1a1d3750b4f2fa8298dba90075182519fdd39661185de3bd8549a60052fd63b",
   "ui/js/avatar-crop.js": "f241aacecda94205e2700c940c9f8f36b909aad73c359c54e6caa93f8bbd8195",
-  "ui/js/avatar-crop.test.js": "4786d974975431875eafb6dc446426f9b11326e5bf2f724137ae4268a4962691",
+  "ui/js/avatar-crop.test.js": "2b1718e9e701173db63c8a54eaf1bbd533f709461b1a2367921b3489d2224b45",
   "ui/js/chat/bubble-status.js": "f22e29fd6235993971d595fe0c524b4269da31a7e7b4a3b02fb11841d58a3da9",
   "ui/js/chat/canvas.js": "c307bcfc9a6c7df74e1dbf621a3d6cd82ffa204434cc89a3442495bedcc94f07",
   "ui/js/chat/compose.js": "f1d2b0bd4886c20c28101fd0332d78a62e64fe017768338c497ba1f1a2501094",
@@ -322,6 +322,6 @@
   "ui/scripts/qrcode.min.js": "4a31bdf3e32772d5a3cfefd581a35f9bd8efe2ec6c50e194fc037e88f060d0e8",
   "ui/sw.js": "8a3d2166b04a6ba510dc4abd03ee2863466e12ba152a91f90811b724ea9e951a"
  },
- "fullHead": "1ccf9eb990fc286e90d20096d3ad6fd29eaa5744",
- "generatedAt": "2026-12-03T04:27:39"
+ "fullHead": "698241f19e152ce4ab2edb742d9fb1457674c4f8",
+ "generatedAt": "2026-12-03T04:33:58"
 }
