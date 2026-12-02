@@ -7,7 +7,9 @@ const path = require('path');
 const os = require('os');
 const assert = require('assert');
 
-const MAIN = process.argv[2];
+// 不给路径就默认用仓库里的 electron/main.js —— 之前裸跑会 readFileSync(undefined) 抛栈，
+// 用法对但忘带参数的人（包括我）看到的是崩溃而不是「啊我少传了参数」。
+const MAIN = process.argv[2] || path.join(__dirname, '..', '..', 'electron', 'main.js');
 const src = fs.readFileSync(MAIN, 'utf8');
 const start = src.indexOf('function payloadRoot()');
 const end = src.indexOf('// 数 tar 条目数');
