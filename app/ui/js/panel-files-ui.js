@@ -512,14 +512,17 @@ window.pfIsOpen=pfIsOpen;window.pfClose=closeBrowser;window.pfReopen=pfReopen;wi
 var PF_W_KEY='hermes_pf_panel_width';
 var pfResizerCtl=null;
 function pfClampWidth(px){
+  /* 2026-12-02：容器宽 = 视口 - 工作区，别再扣一次工作区（那样预览会被顶死在 476px，
+     往左拖毫无反应）。上限 = 容器 - 聊天保底 360。 */
   var host=document.querySelector('.page-container');
   var box=host?host.getBoundingClientRect().width:window.innerWidth;
-  var ws=document.getElementById('workspacePanel');
-  var wsW=(ws&&ws.classList.contains('open'))?ws.getBoundingClientRect().width:0;
   var minW=260;
-  var max=Math.max(minW,Math.round(box-wsW-360));
+  /* 同一行里除工作区外的可分配宽 = .page-container 宽。预览最多占「它 - 聊天保底 360」。
+     窗口太窄（连 260+360 都放不下）时让预览退到最窄，先保聊天区。 */
+  var max=Math.max(minW,Math.round(box-360));
   return Math.min(max,Math.max(minW,Math.round(px)));
 }
+window.pfClampWidth=pfClampWidth;
 function pfApplyWidth(px){
   var host=document.querySelector('.page-container');
   if(host) host.style.setProperty('--pf-w',pfClampWidth(px)+'px');
@@ -536,33 +539,22 @@ function pfInitResizer(){
   pfResizerCtl=makeColResizer({
     resizer:rz,
     hostSel:'.page-container',
+    varHost:'self',
     varName:'--pf-w',
     minW:260,
     reserve:360,
     storageKey:PF_W_KEY,
     target:'.page-container>.pf-browser',
-    defaultW:560,
-    /* 竖线在预览左侧，往右拖 = 变窄，方向和 ws 相反 */
-    reverse:true,
-    /* 覆盖内部 apply：预览要同时给工作区 + 聊天区留位 */
-    applyFn:pfApplyWidth
+    defaultW:420,
+    /* 2026-12-02：不再传 applyFn —— 原来的 applyFn 调 pfApplyWidth，后者内部又夹一次宽，
+       和 makeColResizer 自己的夹宽叠加，且页面加载期它跑在 window 之外，拖动时写不进去。
+       现在只给 clampFn，写入交给 makeColResizer（写 --pf-w 到 .page-container）。 */
+    clampFn:pfClampWidth
   });
   if(!pfResizerCtl) return;
   var savedW=0;
   try{ savedW=parseInt(localStorage.getItem(PF_W_KEY)||'0',10)||0; }catch(e){}
   if(savedW) pfApplyWidth(savedW);
-  /* 两条竖线都派 col-resize-end：谁改完宽度，另一方按新宽度重夹自己的上限，
-     免得把对面挤成一条缝。 */
-  window.addEventListener('col-resize-end',function(ev){
-    var which=ev&&ev.detail&&ev.detail.varName;
-    if(which==='--pf-w'){
-      if(typeof wsApplyWidth!=='function') return;
-      var p=document.getElementById('workspacePanel');
-      if(p&&p.classList.contains('open')) wsApplyWidth(p.getBoundingClientRect().width);
-    }else if(which==='--ws-w'){
-      if(!pfBrowser.hidden) pfApplyWidth(pfBrowser.getBoundingClientRect().width);
-    }
-  });
   window.addEventListener('resize',function(){
     if(window.innerWidth<=768) return;
     var want=0;
@@ -571,6 +563,7 @@ function pfInitResizer(){
   });
   pfSyncResizer();
 }
+window.pfApplyWidth=pfApplyWidth;window.pfSyncResizer=pfSyncResizer;window.pfInitResizer=pfInitResizer;
 if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',pfInitResizer);
 else pfInitResizer();
 window.pfSyncResizer=pfSyncResizer;

@@ -38,7 +38,14 @@ STRIP=( '*.bak-*' '__pycache__' '*.pyc' '.pytest_cache' '.mypy_cache' 'CLAUDE.md
 # 内核那份是死的，却让人反复误判"修复没进包"。内核只提供 python 侧，
 # 前端一律以仓库为准，源码树里的副本在这里剥掉。
 # 剥掉后 build-exe.sh 的兜底分支也拿不到旧副本，误判不可能再发生。
-STRIP_DIRS=( 'app/ui' 'ui' 'app/echo-web' )
+# 2026-12-02 补：这三项以前不在清单里，所以在工作树上直接跑本脚本会打出
+# 374MB / 16699 文件的包，而线上正确产物只有 25MB / 3784 文件。
+# 三者都不是内核运行所需：
+#   node_modules —— 前端/测试依赖，npm 构建期自己装
+#   .git         —— 版本历史，出厂包带上是把整条提交史送出去（也是隐私面）
+#   outputs      —— 本地跑任务留下的产物目录
+# 判据：打完必须比对文件数；线上正确基线是 ~3784 文件 / ~25MB。
+STRIP_DIRS=( 'app/ui' 'ui' 'app/echo-web' 'node_modules' '.git' 'outputs' 'dist' '.venv' )
 # 聊天素材不进安装包（2026-11-27 主人要求）。
 # hermes_cli/web_dist/assets/stickers 是 194 个表情包 jpg/gif，属聊天内容产物，
 # 不是程序功能。除了体积，中文文件名在 Windows 解压时还会整批报

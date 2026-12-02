@@ -2377,6 +2377,17 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
       let checkpointInterval = null;
       let fullReply = "";
       let responseTools = [];
+      /* 2026-12-02：区分「模型真的说了话」和「只剩系统提示」。
+         12:33:35 那轮 456 秒就是这么死的：内核把 `📦 **本会话已自动压缩**（更早对话已归档…）`
+         拼进了正文，fullReply 因此非空 → 触发「已有可见文字不换路」→ 备选一次都没试。
+         但那句是系统噪音，不是模型输出；它后面一个字都没有，换路不会丢任何用户内容。
+         判据：把已知系统标记剥离后还剩不剩实质文字。 */
+      const SYS_NOTE_RE = /^[ \t]*>?[ \t]*(?:📦[ \t]*)?\*{0,2}本会话已自动压缩\*{0,2}（更早对话已归档[^）\n]*）[ \t]*$/gm;
+      const hasRealReply = () => {
+        if (!fullReply) return false;
+        const stripped = String(fullReply).replace(SYS_NOTE_RE, "").replace(/[\s>]*/g, "");
+        return stripped.length > 0;
+      };
       try {
         const normalizedMessage = await normalizeMessage(message);
         const session = getSession(sessionId);
@@ -3025,11 +3036,25 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
         usedIdx = i;
         break;
       } catch (e) {
+        const _rejected = isRejectedByProvider(e);
+        const _aborted = stopCtrl.signal.aborted;
         const _hasNext = i + 1 < allProviders.length;
+        /* 2026-12-02：原来 _hasNext 只按索引算，而下面三个 break（已取消 / 已有可见文字 /
+           工具还在跑）照样会跳过备选，日志却已经把「已切换下一路」写死了 —— 话说了没做。
+           先把「这一轮到底会不会真切」算出来，文案跟着真值走。 */
+        const _canSwitch = _hasNext && !_rejected && !_aborted && !hasRealReply() && !runningTools.size;
+        const _why = _canSwitch
+          ? '（已切换下一路）'
+          : _rejected ? '（供应商拒绝，不换路）'
+          : _aborted ? '（已取消，不换路）'
+          : !_hasNext ? '（没有更多备选，本轮中断）'
+          : hasRealReply() ? '（已输出部分内容，换路会整段重写，本轮中断）'
+          : '（工具仍在执行，本轮中断）';
         const errMsg = timedOutByTimer
-          ? `模型${attemptMs >= 60000 ? Math.round(attemptMs / 60000) + ' 分钟' : Math.round(attemptMs / 1000) + ' 秒'}没有返回任何数据${_hasNext ? '（已切换下一路）' : '（没有更多备选，本轮中断）'}`
+          ? `模型${attemptMs >= 60000 ? Math.round(attemptMs / 60000) + ' 分钟' : Math.round(attemptMs / 1000) + ' 秒'}没有返回任何数据${_why}`
           : (e.message || String(e));
         log(`Chat provider "${provider.name}" failed: ${errMsg}`);
+        if (_canSwitch) sendJSON({ info: `${provider.name} ${errMsg} → 正在切到 ${allProviders[i + 1].name}` });
         requestError = errMsg;
         lastProviderError = e;
         /* 2026-12-01：供应商主动拒（内容审核 / 请求形状不接受）→ 收口。
@@ -3048,7 +3073,7 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
            只有工具调用没有文字 → 切下一路续跑。工具结果在内核会话里
            （X-Hermes-Session-Id 透传），换路等价于用户手动发「继续」，不重放工具调用。 */
         if (stopCtrl.signal.aborted) break;
-        if (fullReply) break;
+        if (hasRealReply()) break;
         if (runningTools.size) break;
       } finally {
         clearTimeout(timeoutTimer);

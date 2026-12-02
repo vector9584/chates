@@ -3,103 +3,137 @@
  * 2026-11-13 按原分区纯搬运外移，逻辑零改动。全局作用域与执行顺序与原内联块一致。 */
 
 /* ============================ 通用竖线拖拽 ============================
-   2026-12-02：工作区/预览两条竖线原来是各写一套（预览那条根本没人写）。
-   抽成一份：手柄 DOM、光标、命中区、键盘、localStorage 全走同一套实现，
-   差别只在「拖的是哪一栏、宽度写进哪个 CSS 变量、夹在什么区间」。
-   - hostSel：宽度变量写在哪个元素上
-   - varName：CSS 变量名，那一栏的 width 读它
-   - minW / reserve：这一栏最小宽 / 另一侧至少留多宽
-   - storageKey：记住最后一次拖拽值
-   拖动方向和 ws 一致：手柄在目标栏左侧，往左拖 = 变宽。 */
+   2026-12-02：工作区/预览两条竖线原来各写一套（预览那条根本没人写），抽成一份。
+   2026-12-02 二次修正（主人三条实测）：
+     ① 方向反了：「往左拖、线往右走」——根因不在 dir，而是 --pf-w 变大时预览栏
+        往左长（竖线左移），--ws-w 变大时工作区往左长（竖线左移），
+        所以「手柄跟着鼠标走」要求 变量变化 = -(鼠标位移)。
+     ② 快拖失焦：只在 window 上挂 mousemove，鼠标快速移出窗口/进入 iframe/弹窗
+        就断流。改用 setPointerCapture，指针被捕获后事件永远回到手柄。
+     ③ 卡顿：每个 mousemove 都写 CSS 变量 → 整条 flex 链重排 + iframe 回流。
+        改成 rAF 合帧（一帧最多算一次）+ dragging 期间给 iframe 盖一层遮罩
+        吃掉指针事件、并加 col-resizing 类关掉过渡与阴影。
+   方向约定（唯一真源）：拖左 = 变窄（竖线跟着手走），拖右 = 变宽。 */
 function makeColResizer(opts){
   var rz=opts.resizer;
   if(!rz||rz.__bound) return null;
   rz.__bound=true;
   var hostSel=opts.hostSel||'#page-chat';
   var varName=opts.varName;
-  var minW=opts.minW||280;
-  var reserve=opts.reserve||360;
-  var key=opts.storageKey;
   function hostEl(){
+    /* 2026-12-02：变量宿主由 opts.varHost 指定（选择器或 'self'）。
+       历史实现一律取 parentElement —— 工作区那条靠的是 #page-chat 的父级，
+       预览那条的宿主就是 .page-container 本身，混用会写到 body 上、拖了等于没拖。 */
+    if(opts.varHost==='self') return document.querySelector(hostSel)||null;
     var h=document.querySelector(hostSel);
     return (h&&h.parentElement)||h||null;
   }
-  function clamp(px){
-    var h=hostEl();
-    var box=h?h.getBoundingClientRect().width:window.innerWidth;
-    var max=Math.max(minW,Math.round(box-reserve));
-    return Math.min(max,Math.max(minW,Math.round(px)));
-  }
   function apply(px){
-    if(opts.applyFn) return opts.applyFn(px);
+    if(opts.clampFn){ px=opts.clampFn(px); }
     var h=hostEl();
-    if(h) h.style.setProperty(varName,clamp(px)+'px');
+    if(h) h.style.setProperty(varName,Math.round(px)+'px');
+    if(opts.applyFn) return opts.applyFn(px);
   }
   function widthNow(){
+    /* 2026-12-02：起点宽度要读「这一栏当前的真实宽度」，不能只读 CSS 变量。
+       预览栏的变量是 flex 里被压缩后的值，读变量会和肉眼看到的宽度不符。
+       顺序：target 元素的实际渲染宽度 → 变量 → 默认值。 */
     var v=0;
-    try{ v=parseInt(getComputedStyle(hostEl()||document.body).getPropertyValue(varName),10)||0; }catch(e){}
+    try{ v=parseFloat(getComputedStyle(hostEl()||document.body).getPropertyValue(varName))||0; }catch(e){}
     if(!v&&opts.target){ var t=document.querySelector(opts.target); v=t?t.getBoundingClientRect().width:0; }
     return v||opts.defaultW||340;
   }
-  function remember(){ if(key){ try{ localStorage.setItem(key,String(widthNow())); }catch(e){} } }
-  if(key){
+  function remember(){ if(opts.storageKey){ try{ localStorage.setItem(opts.storageKey,String(Math.round(widthNow()))); }catch(e){} } }
+  if(opts.storageKey){
     var saved=0;
-    try{ saved=parseInt(localStorage.getItem(key)||'0',10)||0; }catch(e){}
+    try{ saved=parseInt(localStorage.getItem(opts.storageKey)||'0',10)||0; }catch(e){}
     if(saved) apply(saved);
   }
-  var dragging=false,startX=0,startW=0;
-  /* reverse：竖线在目标面板左侧（预览那种），往左拖 = 面板变宽，方向和默认相反 */
-  var dir=opts.reverse?-1:1;
+  var dragging=false,startX=0,startW=0,pending=null,raf=0,pid=null;
+  function flush(){
+    raf=0;
+    if(pending==null) return;
+    var v=pending; pending=null;
+    apply(v);
+  }
   function onMove(ev){
     if(!dragging) return;
-    var x=ev.touches?ev.touches[0].clientX:ev.clientX;
-    apply(startW+dir*(x-startX));
+    var x=(ev.touches?ev.touches[0].clientX:ev.clientX);
+    /* 手柄右侧那栏，宽度变大 = 竖线左移 ⇒ 宽度 = 起始宽 - 鼠标位移 */
+    pending=startW-(x-startX);
+    if(!raf) raf=requestAnimationFrame(flush);
     if(ev.cancelable) ev.preventDefault();
   }
-  function onUp(){
+  function setBusy(on){
+    document.documentElement.classList.toggle('col-resizing',on);
+    document.body.style.cursor=on?'col-resize':'';
+  }
+  function onUp(ev){
     if(!dragging) return;
+    /* 2026-12-02：pointerup 的 clientX 才是真正的落点。之前最后一帧 rAF 可能还没跑（或
+       pointerup 早于下一次 pointermove），于是宽度停在半路，松手瞬间被"弹回"一截。
+       这里用 up 事件坐标补最后一次 apply，保证松手位置 == 最终位置。 */
+    try{
+      var ux=(ev&&ev.clientX!=null)?ev.clientX:(ev&&ev.changedTouches&&ev.changedTouches[0]?ev.changedTouches[0].clientX:null);
+      if(ux!=null) pending=startW-(ux-startX);
+    }catch(e){}
     dragging=false;rz.classList.remove('dragging');
-    document.body.style.cursor='';
-    window.removeEventListener('mousemove',onMove);
-    window.removeEventListener('mouseup',onUp);
-    window.removeEventListener('touchmove',onMove);
-    window.removeEventListener('touchend',onUp);
-    if(key){ try{ localStorage.setItem(key,String(widthNow())); }catch(e){} }
-    /* 拖完通知一声：另一方（预览/工作区）要按新宽度重夹自己的上限 */
+    if(raf){ cancelAnimationFrame(raf); raf=0; }
+    flush();
+    setBusy(false);
+    try{ if(pid!=null&&rz.hasPointerCapture&&rz.hasPointerCapture(pid)) rz.releasePointerCapture(pid); }catch(e){}
+    pid=null;
+    var doc=rz.ownerDocument||document;
+    doc.removeEventListener('pointermove',onMove,{capture:true});
+    doc.removeEventListener('pointerup',onUp,true);
+    doc.removeEventListener('pointercancel',onUp,true);
+    remember();
     try{ window.dispatchEvent(new CustomEvent('col-resize-end',{detail:{varName:varName}})); }catch(e){}
   }
-  function onDown(ev){
-    if(ev.button!=null&&ev.button!==0) return;
+  function start(x,ev){
+    if(dragging) return;
     dragging=true;rz.classList.add('dragging');
-    startX=ev.touches?ev.touches[0].clientX:ev.clientX;
-    startW=widthNow();
-    document.body.style.cursor='col-resize';
-    window.addEventListener('mousemove',onMove);
-    window.addEventListener('mouseup',onUp);
+    startX=x;startW=widthNow();pending=null;
+    setBusy(true);
+    try{ if(ev&&ev.pointerId!=null){ pid=ev.pointerId; rz.setPointerCapture(pid); } }catch(e){}
+    /* 事件不挂 window 而挂文档 + 捕获阶段 + pointer capture：
+       window 上的 pointermove 在鼠标快速移出视口/进 iframe/被遮罩吃掉时会断流。 */
+    var doc=rz.ownerDocument||document;
+    doc.addEventListener('pointermove',onMove,{passive:false,capture:true});
+    doc.addEventListener('pointerup',onUp,true);
+    doc.addEventListener('pointercancel',onUp,true);
+    /* 极端兜底：系统吞掉 pointerup（切窗口/出全屏）时，靠 blur 收尾，别让 col-resizing 卡住 */
+    window.addEventListener('blur',onUp,{once:true});
+  }
+  rz.addEventListener('pointerdown',function(ev){
+    if(ev.button!=null&&ev.button!==0) return;
+    if(ev.cancelable) ev.preventDefault();
+    start(ev.clientX,ev);
+  });
+  /* 老浏览器/被合成的 touch 事件兜底：真 PointerEvent 已处理过就不重复开 */
+  rz.addEventListener('touchstart',function(ev){
+    if(window.PointerEvent) return;
+    if(ev.cancelable) ev.preventDefault();
+    start(ev.touches[0].clientX,ev);
     window.addEventListener('touchmove',onMove,{passive:false});
     window.addEventListener('touchend',onUp);
-    if(ev.cancelable) ev.preventDefault();
-  }
-  rz.addEventListener('mousedown',onDown);
-  rz.addEventListener('touchstart',onDown,{passive:false});
+  },{passive:false});
   rz.addEventListener('keydown',function(ev){
     var w=widthNow();
-    /* 方向跟拖拽一致 */
-    var d=opts.reverse?-1:1;
-    if(ev.key==='ArrowLeft'){ apply(w+d*24); remember(); ev.preventDefault(); }
-    else if(ev.key==='ArrowRight'){ apply(w-d*24); remember(); ev.preventDefault(); }
+    /* 左箭头 = 竖线左移 = 这一栏变宽 */
+    if(ev.key==='ArrowLeft'){ apply(w+24); remember(); ev.preventDefault(); }
+    else if(ev.key==='ArrowRight'){ apply(w-24); remember(); ev.preventDefault(); }
     else if(ev.key==='Home'){ apply(opts.defaultW||340); remember(); ev.preventDefault(); }
   });
+  rz.addEventListener('dblclick',function(){ apply(opts.defaultW||340); remember(); });
   window.addEventListener('resize',function(){
-    if(window.innerWidth<=820) return;
-    if(key){
+    if(opts.storageKey){
       var want=0;
-      try{ want=parseInt(localStorage.getItem(key)||'0',10)||0; }catch(e){}
-      /* 窄屏时被夹到 minW，回到宽屏按最后一次拖拽值还原 */
+      try{ want=parseInt(localStorage.getItem(opts.storageKey)||'0',10)||0; }catch(e){}
       if(want) apply(want);
     }
   });
-  return { apply:apply, clamp:clamp, widthNow:widthNow };
+  return { apply:apply, widthNow:widthNow };
 }
 
 /* ============================ 工作区面板 ============================ */

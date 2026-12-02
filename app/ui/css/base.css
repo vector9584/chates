@@ -1552,13 +1552,19 @@
     .page-container>.workspace-panel{position:relative;inset:auto;width:var(--ws-w,340px);flex:0 0 auto;background:var(--bg2);border-left:1px solid var(--border);display:none;flex-direction:column;z-index:1;min-width:0}
     .page-container>.workspace-panel.open{display:flex}
     /* 拖拽竖线：只占 5px，命中区用 ::before 扩到 13px，不挡视觉。 */
-    .ws-resizer{flex:0 0 auto;width:5px;cursor:col-resize;background:transparent;position:relative;touch-action:none}
-    .ws-resizer::before{content:'';position:absolute;top:0;bottom:0;left:-4px;right:-4px}
+    .ws-resizer{flex:0 0 auto;width:5px;cursor:col-resize;background:transparent;position:relative;touch-action:none;z-index:30}
+    /* 2026-12-02：命中区 ±8px（原 ±4px，快速起手容易落空） */
+    .ws-resizer::before{content:'';position:absolute;top:0;bottom:0;left:-8px;right:-8px}
     .ws-resizer:hover,.ws-resizer.dragging{background:var(--accent,#4a9eff)}
     .ws-resizer:focus-visible{outline:2px solid var(--accent,#4a9eff);outline-offset:-1px}
     /* 面板没开时竖线不占位（否则聊天区右边白多 5px） */
-    .page-container>.workspace-panel:not(.open)~.ws-resizer,
-    .page-container>.ws-resizer[hidden]{display:none}
+    /* 2026-12-02：这条选择器原来会连预览竖线一起藏 —— #pfResizer 也带 .ws-resizer 类、
+       也躺在 .page-container 里，工作区一关，「预览竖线」跟着 display:none，
+       于是预览那条拖拽完全没有热区（只有 0 宽元素，鼠标永远点不到）。
+       预览竖线自己用 [hidden] 控制，排除掉。 */
+    .page-container>.workspace-panel:not(.open)~.ws-resizer:not(.pf-resizer),
+    .page-container>.ws-resizer:not(.pf-resizer)[hidden]{display:none}
+    .page-container>.pf-resizer[hidden]{display:none}
     .chat-main{position:relative}
     .ws-tabs{display:flex;align-items:center;gap:2px;padding:8px 10px;border-bottom:1px solid var(--border)}
     .ws-tab{padding:5px 12px;border-radius:6px;font-size:13px;cursor:pointer;background:transparent;border:none;color:var(--text2)}
@@ -2230,3 +2236,17 @@ body.theme-dark{
 @media (max-width:768px){
   .page-container>aside.workspace-panel{position:absolute!important;inset:0;width:100%!important;max-width:none!important;flex:none!important;z-index:40;border-left:0;box-shadow:none}
 }
+
+
+/* ── 拖拽竖线期间的全局态（2026-12-02）──
+   主人反馈「抖、卡、不丝滑」。三个来源一次掐掉：
+   ① 拖拽时鼠标扫过文字触发选区高亮 → 整页重绘
+   ② 面板宽度上的 transition 每帧都在插值 → 追不上手，看着「滞后」
+   ③ 指针滑到右侧预览 iframe 上，事件被 iframe 吃掉 → 拖拽断
+   用 documentElement.col-resizing 类统一开关，只在按住那几百毫秒生效。 */
+html.col-resizing, html.col-resizing *{user-select:none!important;cursor:col-resize!important}
+html.col-resizing .page-container>.workspace-panel,
+html.col-resizing .page-container>.pf-browser,
+html.col-resizing #page-chat{transition:none!important}
+html.col-resizing .page-container>.pf-browser>iframe,
+html.col-resizing .page-container>.pf-browser iframe{pointer-events:none!important}

@@ -238,8 +238,10 @@ body.theme-dark #page-cron #cronTabs .btn.primary:hover{ color:var(--on-dark-ok)
 .page-container>.pf-browser{flex:0 0 auto;width:var(--pf-w,clamp(300px,38%,760px));min-width:260px}
 /* 预览那条竖线：与 .ws-resizer 同款（宽 5px、命中区扩 13px、hover 变蓝），
    只是位置在工作区和预览之间，往后拖 = 预览变窄。 */
-.pf-resizer{flex:0 0 auto;width:5px;cursor:col-resize;background:transparent;position:relative;touch-action:none}
-.pf-resizer::before{content:'';position:absolute;top:0;bottom:0;left:-4px;right:-4px}
+.pf-resizer{flex:0 0 auto;width:5px;cursor:col-resize;background:transparent;position:relative;touch-action:none;z-index:30}
+/* 2026-12-02：命中区扩到 ±8px，并抬到预览栏之上 —— 原来只有 ±4px 且 z-index 默认，
+   手一快就滑出 9px 宽的命中带，pointerdown 落在 iframe 上，拖拽当场断。 */
+.pf-resizer::before{content:'';position:absolute;top:0;bottom:0;left:-8px;right:-8px}
 .pf-resizer:hover,.pf-resizer.dragging{background:var(--accent,#4a9eff)}
 .pf-resizer:focus-visible{outline:2px solid var(--accent,#4a9eff);outline-offset:-1px}
 .pf-resizer[hidden]{display:none}
