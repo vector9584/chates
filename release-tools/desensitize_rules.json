@@ -178,6 +178,10 @@
   "rules": [],
   "why": "2026-12-03 同步补登记：回退判定单测，无敏感内容"
  },
+ "app/server/tests/test_avatar_shrink.py": {
+  "rules": [],
+  "why": "头像裁剪回归测试，无敏感内容，原样复制"
+ },
  "app/tests/": {
   "opaque": true,
   "why": "验证脚本只在内核仓，不进公开包"

@@ -119,6 +119,7 @@
   "server/python-runtime.js": "875b53a021c144bf70f839e914b72f2e9070c08129c5565183975f35adfc5465",
   "server/task-templates.json": "c94747ee5b0d17551803b57e8748326d7291ec26108dfd87871d6d5cfb99891e",
   "server/tests/fallback-decision.test.mjs": "d181d97340a13635b49a183fc0ecf3d84397f9357db56002e82feab3dda9099d",
+  "server/tests/test_avatar_shrink.py": "f37b0a4d126dff676b75898eca78d9460a9ec21cedb03147d1310048f8a2e90a",
   "server/whatsapp-bridge/allowlist.js": "420b7cccf0888069de195825d726da76cc2dcf3f1fbd2e4ee163138eff83f9fb",
   "server/whatsapp-bridge/bridge.js": "f6c1394bc6fa2984825ca41e7b7881382ed5659811bb7212116b14dca89f2745",
   "server/whatsapp-bridge/bridge_helpers.js": "b08e2dd49cd299a2953fc45e1282caf70a91b1781a154e6f04f8cc71fafd2eca",
@@ -322,6 +323,6 @@
   "ui/scripts/qrcode.min.js": "4a31bdf3e32772d5a3cfefd581a35f9bd8efe2ec6c50e194fc037e88f060d0e8",
   "ui/sw.js": "8a3d2166b04a6ba510dc4abd03ee2863466e12ba152a91f90811b724ea9e951a"
  },
- "fullHead": "1b313ff4bffc1c2033fb43e2d2a9eaa608c19427",
- "generatedAt": "2026-12-03T04:51:12"
+ "fullHead": "ee8e872d815e9ee3d35ca6b931bdb81f5f5239a7",
+ "generatedAt": "2026-12-03T05:02:00"
 }
