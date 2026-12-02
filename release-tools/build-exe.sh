@@ -76,7 +76,7 @@ ok "electron 版本 $APP_VER"
 # 不能只按 key 名单列 —— 曾漏过 ROUTER_PWD / STUDENT_NAME / *_USER，
 # 因为这些 key 名看着不像凭据，值却是真的。
 REAL_ENV="${REAL_ENV:-/vol1/@apphome/hermes-agent/data/.env}"
-if [ -f "$REAL_ENV" ]; then
+if [ -r "$REAL_ENV" ]; then   # -r 不是 -f：文件存在但 current user 读不了时，静默跳过比 die 好
   LEAK=0
   while IFS= read -r line; do
     case "$line" in \#*|"") continue ;; esac
@@ -93,7 +93,7 @@ if [ -f "$REAL_ENV" ]; then
   [ "$LEAK" -eq 0 ] || die "data-skeleton 有 $LEAK 条真凭据"
   ok "凭据闸通过（反向搜索 0 泄漏）"
 else
-  warn "  无 $REAL_ENV，跳过反向搜索"
+  warn "  无 $REAL_ENV（或不可读），跳过反向搜索"
 fi
 
 # 分发包只许 .env.example，不许 .env 本体

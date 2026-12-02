@@ -56,7 +56,8 @@ PUB_ROOT_FILES = (".env.example", ".gitattributes", ".gitignore", "AGENTS.md",
 PUB_ONLY_GENERATED = {"data-skeleton/.env.example", "release-tools/app-source.json"}
 
 SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".pytest_cache", ".vscode",
-             "_vendor", "dist", "resources"}  # electron/resources = 打包中间产物（几百 MB 分块）
+             "_vendor", "dist", "resources",
+             "hermes-src"}  # app/hermes-src = 内核源码（274MB，.gitignore 排除，挂 Release 分发）
 SKIP_SUFFIX = (".pyc", ".pyo", ".log", ".tmp", ".map")
 # 本地私有/构建物：不入 git，两侧都可能没有
 SKIP_REL = {"release-tools/.report-url", "release-tools/.oauth-relay",
