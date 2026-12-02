@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# 脱敏仓 pre-push：推之前验「脱敏仓没有落后于全量仓」。
-# 2026-11-30 立。起因：1.20.9 的 exe 里前端是 11-27 的旧快照，
-# 因为全量仓改完、脱敏仓漏一遍，而没有任何一道闸在推的时候挡一下。
+# 两仓共用的 pre-push 闸门（2026-12-02 升级为双向）。
 #
-# 比较对象是「全量仓工作区」对「脱敏仓索引」，不是对工作区——
-# 否则临时开分支、只推代码不推 workflow 这类操作会被误拦。
+# 起因：1.20.9 的 exe 里前端是 11-27 的旧快照 —— 全量仓改完、脱敏仓漏一遍，推的时候没人挡。
+# 后来才发现还有反向的：pack_payload.py / app-source.json 只在脱敏仓有，全量仓一直缺，
+# 因为旧闸门只比 app/ 一个目录，还只比「脱敏仓落后」这一个方向。
 #
-# 路径全部由仓库自身推出来，不写死本机目录：换台机器 clone 下来照样能用。
-# 找不到同步脚本（没装 data/ 目录的开发机）就放行并提示，而不是把人卡死。
+# 现在按仓库身份分两种判据：
+#   全量仓（有 config/prompts/）：只拦致命项 —— 脱敏仓有、全量仓没有的文件。
+#       全量仓推代码不必等脱敏仓同步，但绝不允许「全量仓缺件」被推上去。
+#   脱敏仓（其余情况）：拦「脱敏仓落后于全量仓」—— 推出去的包必须是最新代码。
+#
+# 比较对象：全量仓工作区 vs 脱敏仓索引（SYNC_PUB_INDEX=1），临时分支不误拦。
+# 路径由仓库自身推出，不写死本机目录；找不到同步脚本就放行并提示。
 #
 # 逃逸：ALLOW_STALE_PUB=1 git push ...（只该在确认差异无害时用）
 set -uo pipefail
@@ -21,7 +25,23 @@ if [ "${ALLOW_STALE_PUB:-0}" = "1" ]; then
   exit 0
 fi
 if [ ! -f "$SYNC" ]; then
-  echo "[pre-push] 未找到 $SYNC —— 这台机器没有全量仓，跳过一致性检查"
+  echo "[pre-push] 未找到 $SYNC —— 这台机器没有两仓，跳过一致性检查"
+  exit 0
+fi
+
+if [ -d "$ROOT/config/prompts" ]; then
+  # 全量仓：只拦缺件
+  OUT=$(python3 "$SYNC" --check-missing 2>&1)
+  RC=$?
+  if [ $RC -ne 0 ]; then
+    echo "[pre-push] 拒绝推送：脱敏仓有全量仓没有的文件（全量仓缺件/分叉）"
+    echo "$OUT" | grep -E '缺件|结论' | head -20
+    echo
+    echo "先跑： python3 $DATA/scripts/sync_full_to_pub.py --check   # 看完整清单"
+    echo "     把缺的文件补进全量仓，再 push"
+    exit 1
+  fi
+  echo "[pre-push] 全量仓没有缺件，放行"
   exit 0
 fi
 
@@ -29,9 +49,9 @@ OUT=$(SYNC_PUB_INDEX=1 python3 "$SYNC" --check 2>&1)
 RC=$?
 if [ $RC -ne 0 ]; then
   echo "[pre-push] 拒绝推送：脱敏仓落后于全量仓"
-  echo "$OUT" | grep -E 'ONLY_FULL|DIFFER|脱敏不一致|结论' | head -20
+  echo "$OUT" | grep -E 'ONLY_FULL|DIFFER|脱敏不一致|缺件|结论' | head -20
   echo
-  echo "先跑： python3 $SYNC --apply"
+  echo "先跑： python3 $DATA/scripts/sync_full_to_pub.py --apply"
   echo "     然后提交脱敏仓，再 push"
   exit 1
 fi

@@ -181,10 +181,19 @@
          clientHeight 是布局视口高度，键盘期不会缩。 */
       return _baseH||document.documentElement.clientHeight||innerHeight;
     }
+    /* 2026-12-02 修「clarify 卡片把输入框顶上去、下面空一片」：
+       原来这一行 matches('input,textarea,...') 把 checkbox/radio/button 也算成"在编辑"，
+       而 clarify 卡片的选项本体就是 <input type=checkbox|radio>。手指一点选项：
+         focusin → --kb-h 秒写成上次记住的键盘高度（如 336px）
+         applyViewport → editing=true（其实勾选框，iOS 根本不会弹键盘）
+         vh 没缩 → 算出的 kbH=0，可 _kbArmed 在 400ms 内只许抬不许降 → 定在 336px
+         400ms 后 armed 结束，却再没有任何事件来重算 → --kb-h 永久卡住
+       于是输入框被抬到半屏高、底下一条空白。只认真能唤出键盘的文本输入。 */
+    var TEXTY='textarea,[contenteditable]:not([contenteditable=false]),input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]):not([type=file]):not([type=range]):not([type=color]):not([type=image])';
     function applyViewport(){
       var viewport=window.visualViewport;
       var focused=document.activeElement;
-      var editing=!!(focused&&focused.matches('input,textarea,[contenteditable=true]'));
+      var editing=!!(focused&&focused.matches(TEXTY));
       var narrow=innerWidth<=768;
       var vh=viewport?viewport.height:0;
       var base=baseHeight(editing);
@@ -247,6 +256,10 @@
     var _kbArmed=false;
     document.addEventListener('focusin',function(){
       var de=document.documentElement;
+      /* 勾选框/单选框/按钮拿到焦点不是「要打字」：不预抬、不进弹出窗口期，
+         直接按当前视口重算一次（顺带把上一次留下的 --kb-h 收回 0）。 */
+      var t=document.activeElement;
+      if(!(t&&t.matches(TEXTY))){applyViewport();return;}
       _kbArmed=true;
       setTimeout(function(){_kbArmed=false;},400);
       if(_kbMemo>0)de.style.setProperty('--kb-h',_kbMemo+'px');
@@ -256,6 +269,11 @@
       setTimeout(applyViewport,80);
       setTimeout(applyViewport,200);
       setTimeout(applyViewport,320);
+      /* 680ms 兜底重算（2026-12-02）：armed 只护住弹出前后 400ms。之后若键盘
+         压根没出现（iOS 拒绝程序化 focus、点了勾选框、WebView 特例），没有任何
+         事件会再来纠正 --kb-h，输入框就永远抬在半空、底下空一片。这一拍按真实
+         视口重算一次；键盘真弹出来的情况 vh 已缩，结果与记忆值一致，抬升不受影响。 */
+      setTimeout(applyViewport,680);
     });
     /* 键盘高度一旦测准就记下来，供下次 focusin 秒抬 */
     var _origApply=applyViewport;

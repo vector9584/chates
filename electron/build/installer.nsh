@@ -100,6 +100,11 @@
     !insertmacro chatesUnpackPayload
   !else
     DetailPrint "ERROR: payload chunks were not embedded in this build"
+    ${ifNot} ${Silent}
+      MessageBox MB_ICONSTOP|MB_OK \
+        "This installer is incomplete: the program payload was not embedded.$\r$\n$\r$\nNothing was installed. Please download the CHATES installer again."
+    ${endIf}
+    Abort
   !endif
 !macroend
 

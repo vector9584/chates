@@ -106,13 +106,25 @@ export function createMaintenanceHandler({repositories, checkToken, run = execFi
   async function githubRelease() {
     const cfg = releases.github;
     if (!cfg || !cfg.owner) return {available:false, error:'未配置发布仓'};
-    const api = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/releases/latest`;
+    // 走 agent.ruibing.wang 中转：那边每小时最多打一轮 GitHub 并缓存，
+    // 这里每次刷新只是读它的缓存，不吃匿名配额（60/h 给三处共用根本不够）。
+    const relay = (process.env.GH_RELAY_BASE || 'https://agent.ruibing.wang/api/gh').replace(/\/+$/, '');
+    const api = `${relay}/releases/latest`;
     const got = await curlJson(api);
     if (!got.ok) return {available:false, error:got.error};
     const d = got.data || {};
+    /* GitHub 的 200 不保证是发布体：匿名 REST 限额 60 次/小时，用完返回的是
+       {"message":"API rate limit exceeded ..."}，HTTP 200 但无 tag_name。
+       以前这里把空 tag 当成功往下传，前端 releaseCard 拿 `data.tag||'暂无发布'`
+       兜底，于是"被限流"被显示成"这个仓库没有发布"——用户看到的是一句谎话。
+       现在缺 tag_name 一律按失败返回，卡片不渲染，前端 catch 后隐藏整块。 */
+    if (!d.tag_name) {
+      const limited = /rate limit/i.test(String(d.message || ''));
+      return {available:false, error: limited ? 'GitHub 接口限流（匿名 60 次/小时）' : 'GitHub 未返回发布信息'};
+    }
     const assets = (d.assets || []).map(a => ({name:a.name, size:a.size,
       url:a.browser_download_url, downloads:a.download_count}));
-    return {available:true, kind:'github', tag:d.tag_name || '', name:d.name || '',
+    return {available:true, kind:'github', tag:String(d.tag_name), name:d.name || '',
       published:d.published_at || '', prerelease: !!d.prerelease,
       url:d.html_url || `https://github.com/${cfg.owner}/${cfg.repo}/releases/latest`, assets};
   }
@@ -122,12 +134,13 @@ export function createMaintenanceHandler({repositories, checkToken, run = execFi
     const cfg = releases.github;
     if (!cfg || !cfg.owner) return {ok:false, error:'未配置发布仓'};
     const repo = cfg.repo || 'chates';
+    const relay = (process.env.GH_RELAY_BASE || 'https://agent.ruibing.wang/api/gh').replace(/\/+$/, '');
     const since = new Date(Date.now() - span * 86400000).toISOString();
     const per = 100;
     let page = 1, all = [];
     /* 最多拉 5 页（500 条），够画一年热力图；再多就慢且没必要。 */
     while (page <= 5) {
-      const url = `https://api.github.com/repos/${cfg.owner}/${repo}/commits`
+      const url = `${relay}/commits`
         + `?since=${encodeURIComponent(since)}&per_page=${per}&page=${page}`;
       const got = await curlJson(url, 12000);
       if (!got.ok) {

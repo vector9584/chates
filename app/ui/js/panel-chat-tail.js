@@ -153,6 +153,13 @@
       blur.setAttribute('stdDeviation', (isNaN(v) ? 3 : v).toString());
     }
 
+    /* 2026-12-02：div 不再画填充，底色只由 svg.hp-shape 提供。
+       这一轮真画出 SVG 了才挂 hp-ready，把 div 背景收成透明；
+       JS 没跑起来 / 首帧时 body 上没有这个类，div 仍按兜底规则画圆角实色块。 */
+    if (window.hpReadyCount === undefined) window.hpReadyCount = 0;
+    window.hpReadyCount++;
+    if (!document.body.classList.contains('hp-ready')) document.body.classList.add('hp-ready');
+
     m.dataset.hpW = W; m.dataset.hpH = H; m.dataset.hpTT = tt;
   }
 

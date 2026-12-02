@@ -480,6 +480,9 @@ function sendRaw(text){
   var toolSummary = asst.querySelector('.tool-summary');
   var infoEl = asst.querySelector('.chat-info');
   var fullText = '';
+  /* 2026-12-02：clarify 卡片插进正文中间后，气泡只画「卡片之后那一段」。
+     fullText 仍是整轮全文（复制/Fork/data-content 要用），_tailFrom 是切点。 */
+  var _tailFrom = 0;
   var _genToolUsed = [];   // 本轮使用的工具/技能（自动沉淀到知识库）
   var _genDeltaSeen = false;   // 首个内容块标记（状态条 thinking→generating 只切一次）
   var _genToolRunningIds = {}; // 运行中的工具集合：状态条与工具执行实时同步（调用中/写代码）
@@ -513,6 +516,27 @@ function sendRaw(text){
 
   function doStream(){
     var sid = currentSession;  // 捕获：本会话的 sid（后台流式继续时切换不影响这里的 sid）
+    /* 2026-12-02：把这轮对话的气泡切成「卡片前 / 卡片后」两段。
+       panel-clarify.js 挂卡片前先调它：已有正文留在上面一条新气泡里，
+       返回当前气泡当锚点（卡片插在它前面），后续 delta 从空正文接着画。
+       以前卡片 append 在整轮回复末尾，流式期间一直占着屏幕最底部，
+       新正文只能往上长，用户怎么滚都到不了底。 */
+    var _clarifyHook = function(sid2){
+      if(sid2 && sid2 !== sid) return null;
+      if(!fullText) return asst;          // 还没出正文：卡片直接放气泡前面
+      var pre = document.createElement('div');
+      pre.className = 'msg assistant pw-clarify-pre';
+      pre.innerHTML = '<div class="chat-sender">' + chatSenderName() + '</div>' +
+        '<div class="msg-bubble"><div class="md-text">' +
+        mdEl.innerHTML.replace(/<span class="cursor-blink">\|?<\/span>/g, '') +
+        '</div></div>';
+      asst.parentNode.insertBefore(pre, asst);
+      _tailFrom = fullText.length;
+      mdEl.innerHTML = '<span class="cursor-blink">|</span>';
+      followChatBottom();
+      return asst;
+    };
+    window.pwClarifyAnchor = _clarifyHook;
     _chatHTML[sid] = _chatHTML[sid] || '';  // 初始化缓存（防止首次流式就被清空）
     _tabStreaming[sid] = true; renderSessionTabs();
     genBarShow('thinking','', sid);
@@ -572,7 +596,7 @@ function sendRaw(text){
         if(!Object.keys(_genToolRunningIds).length) setBubbleStatus(asst,'generating');
         /* 流式期间就把标记抽掉，别等 onDone —— 流被硬掐断时 onDone 根本不来，
            标记会原样留在正文底部（2026-11-13 用户实测）。chip 同步补上。 */
-        _throttledRender(sid, function(){ var _sg = splitSysMarkers(fullText); mdEl.innerHTML = renderMarkdown(_sg.text, true); setBubbleFlags(asst, _sg.flags); if(autoScrollActive()) followChatBottom(); _chatHTML[sid] = body.innerHTML; }, 100);
+        _throttledRender(sid, function(){ var _sg = splitSysMarkers(fullText.slice(_tailFrom)); mdEl.innerHTML = renderMarkdown(_sg.text, true); setBubbleFlags(asst, _sg.flags); if(autoScrollActive()) followChatBottom(); _chatHTML[sid] = body.innerHTML; }, 100);
         // 流式语音朗读：自动朗读开启时边生成边逐句朗读（首个 delta 打开 WS，增量持续喂给服务端按句合成）
         if(localStorage.getItem('fnos-voice-autoplay') === '1'){
           if(!_voiceStream.active){ _voiceStreamOpen(); }
@@ -700,8 +724,11 @@ function sendRaw(text){
         if(aborted) _voiceStreamStop();
         /* 收尾：正文里的「（执行已中断）」「📦 已自动压缩」抽成 chip，手动停止也折成 chip，
            气泡状态栏同时退场 —— 不留一行活的状态挂在最底下。 */
-        var _fin = splitSysMarkers(fullText), _finalText = _fin.text;
+        var _fin = splitSysMarkers(fullText.slice(_tailFrom)), _finalText = _fin.text;
         mdEl.innerHTML = renderMarkdown(_finalText);
+        /* 这轮的补问钩子只对「正在流的这一轮」有效，收尾即摘，别让下一轮
+           的卡片误切一条已经画完的气泡。 */
+        if(window.pwClarifyAnchor === _clarifyHook) window.pwClarifyAnchor = null;
         /* 正文空、工具跑过：别把气泡留成一条光秃秃的「已调用 N 个工具」（2026-11-13）。 */
         /* 2026-11-13 用户第 45 条：这句并进下面那枚「已停止」标记，不再单独占一行。
            以前气泡里上头「⏹已停止」、底下「这一轮没有产出正文…」，同一件事说两遍。 */
@@ -713,7 +740,7 @@ function sendRaw(text){
            正文空不空用户一眼看得见，别再拿一整句话去解释一次。 */
         if(aborted) _flags.push({type:'muted',icon:'⏹',label:'已停止',hint:'这一轮由你手动停止',count:0});
         setBubbleFlags(asst, _flags);
-        fullText = _finalText;
+        fullText = fullText.slice(0, _tailFrom) + _finalText;
         infoEl.style.display = 'none';
         // 生成状态条：显示“回答完成 / 已停止”，短暂停留后恢复默认
         genBarDone(aborted?'stopped':'done', aborted?'已停止':'回答完成', null, sid);
@@ -757,6 +784,11 @@ function sendRaw(text){
             var _spkBtn = actBar.querySelector('.msg-act-btn');
             if(_spkBtn){ setTimeout(function(){ try{ speakMsg(_spkBtn); }catch(e){} }, 350); }
           }
+        }
+        /* 卡片之后一个字都没再出、也没跑工具：这条续接气泡就是空壳，撤掉。
+           卡片自己已经落在正文末尾，留着空壳等于凭空多一条「助手」空泡。 */
+        if(_tailFrom > 0 && !_finalText.trim() && !toolCount && asst.parentNode){
+          asst.parentNode.removeChild(asst);
         }
         _chatHTML[sid] = body.innerHTML;  // 完成后同步缓存
         condenseChatBody();

@@ -31,16 +31,36 @@ FULL = "/vol3/@apphome/chates/data/workspace/chates-gitea"
 PUB = "/vol3/@apphome/chates/data/workspace/chates"
 RUNTIME = "/vol3/@appcenter/chates"
 BACKUP_ROOT = "/vol3/@apphome/chates/data/backup"
-RULES = "/vol3/@apphome/chates/data/scripts/desensitize_rules.json"
+# 脱敏规则的唯一真源放在全量仓里（跟代码一起版本控制），不再在 data/scripts 留副本：
+# 2026-12-02 之前两份规则文件并存，data 那份补了 3 条、release-tools 那份停在 8801B，
+# 谁读哪份全看调用方式 —— 又一个静默分叉点。
+RULES = os.path.join(FULL, "release-tools", "desensitize_rules.json")
 
 # pre-push 钩子用：脱敏仓一侧取 git 索引而不是工作区（临时分支/选择性推送不误拦）
 USE_INDEX = os.environ.get("SYNC_PUB_INDEX") == "1"
 
-# 同步范围：app/ 下的代码。electron/ win/ release-tools/ 由脱敏仓自己维护（打包链只在这里）。
-SYNC_SUBDIRS = ("app",)
+# ---- 公开包清单（2026-12-02 定：全量仓为底，整套搬回） ----
+# 清单是唯一取数口。不在清单里的文件：全量仓独有 = 不进公开包（必须显式登记 why）；
+# 脱敏仓独有 = 缺件/分叉，--check 直接 FAIL，不许再静默放过。
+# 旧版只扫 app/，于是 pack_payload.py / app-source.json / .githooks 这些打包链文件
+# 在脱敏仓活了整周、全量仓一直没有，--check 还报 PASS —— 就是这条暗沟。
+PUB_DIRS = ("app", "cmd", "config", "data-skeleton", "docs", "electron",
+            "fpk-bin", "kernel", "release-tools", "scripts", "tests-js",
+            "win", "wizard", ".github")
+PUB_ROOT_FILES = (".env.example", ".gitattributes", ".gitignore", "AGENTS.md",
+                  "CLAUDE.md", "CONTRIBUTING.md", "JOURNEY.md", "LICENSE",
+                  "README.md", "RELEASE.md", "UPDATE-LOG.md", "WORK-MEMORY.md",
+                  "build-slim.sh", "manifest", "release-notes.md",
+                  "sync-fpk-webdav.sh")
+# 只在脱敏仓存在的生成物（每次发布重新生成，不回流全量仓）
+PUB_ONLY_GENERATED = {"data-skeleton/.env.example", "release-tools/app-source.json"}
 
-SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".pytest_cache", ".vscode", "_vendor"}
+SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".pytest_cache", ".vscode",
+             "_vendor", "dist", "resources"}  # electron/resources = 打包中间产物（几百 MB 分块）
 SKIP_SUFFIX = (".pyc", ".pyo", ".log", ".tmp", ".map")
+# 本地私有/构建物：不入 git，两侧都可能没有
+SKIP_REL = {"release-tools/.report-url", "release-tools/.oauth-relay",
+            "kernel/hermes-src.tgz"}
 
 
 def load_rules() -> dict:
@@ -78,12 +98,20 @@ def sha(path: str) -> str:
 
 def scan(base: str) -> dict:
     out = {}
-    for sub in SYNC_SUBDIRS:
+    for sub in PUB_DIRS:
         root = os.path.join(base, sub)
         if not os.path.isdir(root):
             continue
         for p in iter_files(root):
-            out[os.path.relpath(p, base).replace(os.sep, "/")] = p
+            rel = os.path.relpath(p, base).replace(os.sep, "/")
+            if rel in SKIP_REL:
+                continue
+            out[rel] = p
+    for f in PUB_ROOT_FILES:
+        p = os.path.join(base, f)
+        # 根文件允许软链（全量仓 AGENTS.md 就链到 CLAUDE.md），os.path.isfile 会跟进去
+        if os.path.isfile(p):
+            out[f] = p
     return out
 
 
@@ -218,15 +246,17 @@ def write_app_source_record() -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--check-missing", action="store_true",
+                    help="只拦致命项：脱敏仓有、全量仓没有的文件（缺件/分叉）")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--apply-runtime", action="store_true")
     a = ap.parse_args()
-    if not (a.check or a.apply):
-        ap.error("要么 --check 要么 --apply")
+    if not (a.check or a.apply or a.check_missing):
+        ap.error("要么 --check / --check-missing 要么 --apply")
 
     rules = load_rules()
     only_full, only_pub, differ = diff_report(rules)
-    print(f"[范围] {FULL} -> {PUB}  子目录={','.join(SYNC_SUBDIRS)}")
+    print(f"[范围] {FULL} -> {PUB}  清单 {len(PUB_DIRS)} 目录 + {len(PUB_ROOT_FILES)} 根文件")
     print(f"[差异] 全量独有={len(only_full)} 脱敏独有={len(only_pub)} 内容不同={len(differ)}")
     for k in only_full[:20]:
         print(f"   ONLY_FULL  {k}")
@@ -242,6 +272,12 @@ def main() -> int:
             print(f"   [不进公开包] {k}")
         else:
             bad.append(k)
+    for k in only_pub:
+        if k in PUB_ONLY_GENERATED:
+            print(f"   [生成物] {k}：脱敏仓专有，每次发布重新生成")
+        else:
+            print(f"   [脱敏仓独有] {k}：全量仓没有这份文件 —— 缺件/分叉，必须搬回全量仓")
+            bad.append(k)
     for k in differ:
         if k in rules:
             v = verify_transform(k, os.path.join(FULL, k), os.path.join(PUB, k), rules)
@@ -254,7 +290,13 @@ def main() -> int:
             print(f"   [不进公开包] {k}")
         else:
             bad.append(k)
-    print(f"[结论] {'PASS 两仓一致' if not bad else f'FAIL 有 {len(bad)} 处脱敏仓落后，需要 --apply'}")
+    if a.check_missing:
+        lethal = [k for k in only_pub if k not in PUB_ONLY_GENERATED]
+        for k in lethal:
+            print(f"   [缺件] {k}：脱敏仓有、全量仓没有 —— 全量仓不是最全，禁止推送")
+        print(f"[结论] {'PASS 全量仓没有缺件' if not lethal else f'FAIL 缺 {len(lethal)} 个文件'}")
+        return 0 if not lethal else 1
+    print(f"[结论] {'PASS 两仓一致' if not bad else f'FAIL 有 {len(bad)} 处，全量仓不是最全/脱敏仓有漂移'}")
     if a.check:
         return 0 if not bad else 1
 
@@ -262,6 +304,8 @@ def main() -> int:
     unregistered = []
     for k in only_full + differ:
         if k not in rules:
+            if covered(k, rules):
+                continue          # 前缀规则已登记为「不进公开包」，不是漏登记
             unregistered.append(k)
             print(f"   [跳过] {k}：脱敏规则未登记，不覆盖（先写规则再同步）")
             continue
@@ -298,6 +342,7 @@ def main() -> int:
     # ---- 自证 + 写构建源基线 ----
     only_full2, only_pub2, differ2 = diff_report(rules)
     bad2 = [k for k in only_full2 if not covered(k, rules)]
+    bad2 += [k for k in only_pub2 if k not in PUB_ONLY_GENERATED]
     for k in differ2:
         if k in rules:
             v = verify_transform(k, os.path.join(FULL, k), os.path.join(PUB, k), rules)

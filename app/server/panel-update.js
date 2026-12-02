@@ -9,9 +9,17 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
 
 const REPO = 'vector9584/chates';
+// GitHub 走自家中转（2026-12-02）：匿名 REST 是每出口 IP 60 次/小时，
+// 面板按钮、顶栏版本标、门站首页三处一起刷，几分钟就能吃光配额，
+// 之后所有人看到的都是 ok:false。agent.ruibing.wang/api/gh 每小时才打一轮
+// GitHub，缓存落盘，限流/断网时发上一轮数据并标 X-Relay-Cache: stale。
+// 兜底只留「中转站整个挂了」这一条：直连 api.github.com 会重新吃掉配额，
+// 等于把这个修复自己绕过去，所以不再保留直连。
+// 中转地址由 env 覆盖：默认读 agent.ruibing.wang，被墙/换域名时改 env 即可，
+// 不要退回直连 api.github.com（匿名 60 次/小时，一退就等于把配额问题重新引回来）。
+const GH_RELAY = (process.env.GH_RELAY_BASE || 'https://agent.ruibing.wang/api/gh').replace(/\/+$/, '');
 const API = [
-  `https://api.github.com/repos/${REPO}/releases/latest`,
-  `https://gh-proxy.com/https://api.github.com/repos/${REPO}/releases/latest`,
+  `${GH_RELAY}/releases/latest`,
 ];
 const TIMEOUT_MS = 12000;
 
@@ -177,7 +185,7 @@ export function createUpdateHandler({ currentVersion, platform }) {
       try {
         const ctl = new AbortController();
         const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
-        const r = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=5`, {
+        const r = await fetch(`${GH_RELAY}/releases?per_page=5`, {
           signal: ctl.signal,
           headers: { 'User-Agent': 'chates-panel', Accept: 'application/vnd.github+json' },
         }).finally(() => clearTimeout(timer));

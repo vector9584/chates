@@ -187,7 +187,15 @@
       setTimeout(function () { try { taEl.focus(); } catch (e) {} }, 30);
     }
 
-    body.appendChild(card);
+    /* 2026-12-02：卡片插在「已经写出来的正文」之后、「后面还要写的正文」之前。
+       以前直接 append 到 chatBody 末尾：整轮回复还在流的时候它一直占着最底部，
+       新正文只能往上长，用户怎么滚都到不了底，还以为是输入框把消息挡住了。 */
+    var _anchor = null;
+    try {
+      if (typeof window.pwClarifyAnchor === 'function') _anchor = window.pwClarifyAnchor(window.currentSession);
+    } catch (e) {}
+    if (_anchor && _anchor.parentNode === body) body.insertBefore(card, _anchor);
+    else body.appendChild(card);
     scrollToBottom();
     /* 卡片在等人，不是模型在算：把状态条从「正在回复 Ns」换成「等你选一个」，
        否则用户看着计时器一直涨，以为我卡死了。选完/超时后正常的工具事件会覆盖它。 */

@@ -52,15 +52,16 @@ let mainWindow = null;
 let splashWindow = null;
 let child = null;
 let quitting = false;
+// 后端重启期间置 true：child.on('exit') 里不能弹「后端已退出」再 app.quit()，
+// 否则面板点一次重启 = 整个桌面程序退出。
+let restartingBackend = false;
 
-// ── 路径解析 ───────────────────────────────────────────────
-// 三种布局都要认（2026-11-30 第三次调整，前两次都被用户当场打回）：
+// ── payload（安装器解开的运行时目录）─────────────────────────
+// 三种布局都要认（2026-11-30 定，2026-12-02 补 hash8 校验）：
 //   ① 安装版：payload 落在 %LOCALAPPDATA%\CHATES\payload\{app,data,runtime}。
 //      安装器逐块解开、runtime 按内容 hash 跳过，启动时零解压。
-//      放 LOCALAPPDATA 而不是 $INSTDIR：升级会整目录换掉，
-//      app 每版都换可以，runtime 400 MB 不该跟着重解。
-//      pth（zz-hermes-src-path.pth）按 sys.prefix/../../app/hermes-src 找内核，
-//      app 和 runtime 必须仍是一对兄弟目录——payload 根满足这一点。
+//      放 LOCALAPPDATA 而不是 $INSTDIR：升级会整目录换掉，app 每版都换可以，
+//      runtime 400 MB 不该跟着重解。
 //   ② 老安装版：resources\chates\（解开的）或 resources\chates.tgz（未解）。
 //   ③ 开发态：electron/resources/chates。
 function payloadRoot() {
@@ -69,26 +70,89 @@ function payloadRoot() {
   return local ? path.join(local, 'CHATES', 'payload') : null;
 }
 
-// 安装器已经把 payload 解好了，这里只做完整性兜底：
-// 老安装版（单 chates.tgz，或 resources\chates 解了半截）仍然自己解一次。
+// 读 resources/payload.json 里某一组的 hash8。安装器往 payload 目录写 .app-<hash8>
+// / .rt-<hash8> 标记，两边用的是同一个指纹 —— 这就是"这份 payload 是不是本版本的"。
+// 2026-12-02：以前这里只查三个文件在不在。用户卸 20.8、删目录、装 20.10 之后报
+// "找不到面板文件(app/server/monitor.js)"，根因之一就是旧 payload 只要文件还在就被
+// 当成新的直接用；另一条路是安装器解包失败只打 WARNING，半截 payload 也被认下来。
+function payloadHashes() {
+  const out = { app: null, runtime: null };
+  try {
+    const man = JSON.parse(fs.readFileSync(path.join(RES, 'payload.json'), 'utf8'));
+    if (man && man.app && man.app.hash8) out.app = String(man.app.hash8);
+    if (man && man.runtime && man.runtime.hash8) out.runtime = String(man.runtime.hash8);
+  } catch { /* 开发态/老安装版没有 payload.json，退回纯文件判据 */ }
+  return out;
+}
+
+const KEY_FILES = [
+  ['app', 'server', 'monitor.js'],
+  ['runtime', 'python', 'python.exe'],
+  ['runtime', 'node.exe'],
+];
+
+function safeReaddir(dir) {
+  try { return fs.readdirSync(dir); } catch { return []; }
+}
+
+// ── 路径解析 ───────────────────────────────────────────────
+// 开发态（electron . 直接跑）与打包态目录结构不同，两边都要能跑，
+// 否则每次改壳都得先打包一遍才敢测。
+// 安装包里的运行时是单个 tar（见 assemble.sh 第 8 段）。
+// 安装器正常会解开它，但用户可能手工 copy 安装目录、或解压中途被打断，
+// 所以这里再兜一层：目录不在就自己解一次，而不是直接报"找不到 monitor.js"。
 async function ensureRuntimeExtracted(onProgress = () => {}) {
   const payload = payloadRoot();
   const target = path.join(RES, 'chates');
   const tarball = path.join(RES, 'chates.tgz');
   const has = (root, ...rel) => !!root && fs.existsSync(path.join(root, ...rel));
+  const wants = payloadHashes();
   // 2026-11-27：以前只查 monitor.js 就判定"解压完成"，结果被 Windows 的
   // bsdtar 坑过一次——中途失败不回滚，app/ 和 runtime/python/ 目录都建好、
   // monitor.js 也解出来了，唯独 python.exe 没落地。此后每次启动都认这半截，
   // 模型配置 spawn 不到解释器 → /api/panel-models 直接 503 → 页面上 provider
   // 一个都不显示（用户看到的就是"配置全没了"，其实 config.yaml 好端端躺着）。
   // 判据要覆盖真正要用的可执行文件，缺一个就重解。
-  const complete = (root) =>
-    has(root, 'app', 'server', 'monitor.js') &&
-    has(root, 'runtime', 'python', 'python.exe') &&
-    has(root, 'runtime', 'node.exe');
+  const hasFiles = (root) => KEY_FILES.every((rel) => has(root, ...rel));
+  // 标记文件由安装器在整组解包全部成功后才写（pack_payload.py）。
+  // 有 payload.json 就必须对上标记：旧版本留下的 payload 没有本版标记，一律不认。
+  // 开发态没有 payload.json，退化成只看文件。
+  const marked = (root, which) =>
+    !wants[which] || has(root, '.' + (which === 'app' ? 'app' : 'rt') + '-' + wants[which]);
+  const complete = (root, which) => hasFiles(root) && marked(root, which);
 
-  if (complete(payload)) { onProgress({ stage: 'ready', pct: 100 }); return payload; }
-  if (complete(target)) { onProgress({ stage: 'ready', pct: 100 }); return target; }
+  // ① 安装版（%LOCALAPPDATA%\\CHATES\\payload）：安装器已解好，这里只验版本。
+  if (complete(payload, 'app') && complete(payload, 'runtime')) {
+    onProgress({ stage: 'ready', pct: 100 });
+    return payload;
+  }
+  // 目录在但不是本版本：清掉，避免在旧内容上叠加解压。
+  if (payload && (has(payload, 'app') || has(payload, 'runtime')) && wants.app) {
+    console.warn('[chates] payload 与 payload.json 版本不符（app ' + wants.app +
+      '），旧的清掉重来：' + payload);
+    try {
+      fs.rmSync(path.join(payload, 'app'), { recursive: true, force: true });
+      fs.rmSync(path.join(payload, 'runtime'), { recursive: true, force: true });
+      for (const f of safeReaddir(payload)) {
+        if (f.startsWith('.app-') || f.startsWith('.rt-')) {
+          try { fs.unlinkSync(path.join(payload, f)); } catch { /* 标记删不掉不致命 */ }
+        }
+      }
+    } catch (e) {
+      console.error('[chates] 清理旧 payload 失败: ' + e.message);
+    }
+  }
+
+  // ② 开发态 / 老安装版：resources/chates 目录。
+  //    新安装版 runtime 单独一组（pack_payload.py 的 runtime 组），
+  //    老布局则可能在 resources/runtime 下，两个位置各认各的，别拿一个条件卡另一个。
+  const runtimePresent = (...rel) =>
+    has(target, 'runtime', ...rel) || has(RES, 'runtime', ...rel);
+  const legacyIntact = () =>
+    has(target, 'app', 'server', 'monitor.js') &&
+    runtimePresent('python', 'python.exe') && runtimePresent('node.exe');
+
+  if (legacyIntact()) { onProgress({ stage: 'ready', pct: 100 }); return target; }
   if (!fs.existsSync(tarball)) return null;
   try {
     // 残缺目录不能就地叠加解压：bsdtar 不会清掉旧根目录，缺的那份可能一直补不上。
@@ -104,14 +168,14 @@ async function ensureRuntimeExtracted(onProgress = () => {}) {
     onProgress({ stage: 'extract', done: 0, total, pct: 0, file: '' });
     const code = await tarExtract(tarball, target, total, onProgress);
     // 2026-11-27 的结论保留：bsdtar 遇到处理不了的条目会 exit=1，但文件已经全解出来，
-    // 所以退出码只当日志，判据只认 complete(target)。
+    // 所以退出码只当日志，判据只认 legacyIntact()。
     if (code !== 0) {
       console.warn('[chates] tar exit=' + code + '（继续按文件判据校验）');
     }
-    if (complete(target)) { onProgress({ stage: 'ready', pct: 100 }); return target; }
+    if (legacyIntact()) { onProgress({ stage: 'ready', pct: 100 }); return target; }
     console.error('[chates] tar 解开后关键文件仍不全: ' +
       ['app/server/monitor.js', 'runtime/python/python.exe', 'runtime/node.exe']
-        .filter((p) => !fs.existsSync(path.join(target, ...p.split('/')))).join(', '));
+        .filter((rel) => !fs.existsSync(path.join(target, ...rel.split('/')))).join(', '));
   } catch (e) {
     console.error('[chates] extract failed: ' + e.message);
   }
@@ -173,7 +237,7 @@ function resolveRoots() {
   // 直接返回 null，boot() 会给出「安装不完整」的明确提示。
   const candidates = [
     payloadRoot(),                               // 安装版：%LOCALAPPDATA%\CHATES\payload
-    path.join(RES, 'chates'),                    // 老安装版：resources/chates/
+    path.join(RES, 'chates'),                    // 打包：resources/chates/
     path.join(__dirname, 'resources', 'chates'), // 开发
   ].filter(Boolean);
   for (const r of candidates) {
@@ -333,6 +397,9 @@ function startBackend(roots) {
     // 而生成设备授权码又必须先登录 —— 死锁，全新安装直接进不去面板。
     // fpk/生产环境不设这个变量，保持 2026-11-17 的隧道防护。
     HERMES_PANEL_TRUST_LOOPBACK: '1',
+    // 告诉 monitor：这个后端由 Electron 托管，没有 fnOS、没有 cmd/main、没有 dev/*.sh。
+    // 面板「重启应用」改走 desktop-restart.request 文件握手，由本进程执行。
+    CHATES_DESKTOP: '1',
     // 独立版 python 布局跟 fpk 版不同，两个位置都要告诉 monitor：
     //   python.exe  在 runtime/python/        （monitor 用它跑 panel-models.py 等脚本）
     //   hermes.exe  在 runtime/python/Scripts/（monitor 用它 --version / profile / gateway）
@@ -353,16 +420,87 @@ function startBackend(roots) {
   });
   child.stdout.on('data', (d) => logLine('out ' + d.toString().trimEnd()));
   child.stderr.on('data', (d) => logLine('err ' + d.toString().trimEnd()));
-  child.on('exit', (code, sig) => {
+  const proc = child;
+  proc.on('exit', (code, sig) => {
     logLine(`backend exited code=${code} sig=${sig} quitting=${quitting}`);
-    child = null;
-    if (!quitting) {
+    // 只清自己那一份：重启时旧进程的退出事件可能晚于新进程 spawn，
+    // 无条件 child=null 会把新句柄抹掉，之后 stopBackend 就杀不到东西了。
+    if (child === proc) child = null;
+    if (!quitting && !restartingBackend) {
       dialog.showErrorBox('CHATES 后端已退出',
         `面板服务意外停止（code=${code}）。\n\n详细日志：${path.join(roots.varDir, 'shell.log')}`);
       app.quit();
     }
   });
   return child;
+}
+
+// ── 桌面版重启：monitor 只写请求文件，真正动手的是这里 ──────────────
+// 为什么必须由主进程做：monitor 自己 kill 自己做不到「杀干净再起来」；
+// Windows 上只杀 node 会把 python 子进程留成孤儿，必须 taskkill /T /F。
+// 顺序固定：杀整棵树 → 等端口真正释放 → 重新 spawn。跳过「等端口」那步，
+// 就是用户报了很久的「第一次启动显示端口占用」。
+function waitPortFree(port, timeoutMs = 20000) {
+  const net = require('net');
+  const t0 = Date.now();
+  return new Promise((resolve) => {
+    const probe = () => {
+      const s = net.connect({ host: '127.0.0.1', port });
+      let settled = false;
+      const retry = () => {
+        if (settled) return;
+        settled = true;
+        try { s.destroy(); } catch {}
+        if (Date.now() - t0 > timeoutMs) return resolve(false);
+        setTimeout(probe, 350);
+      };
+      s.setTimeout(500);
+      s.once('connect', retry);
+      s.once('error', () => { if (settled) return; settled = true; try { s.destroy(); } catch {} resolve(true); });
+      s.once('timeout', () => { if (settled) return; settled = true; try { s.destroy(); } catch {} resolve(true); });
+    };
+    probe();
+  });
+}
+
+function watchDesktopRestart(roots) {
+  const reqFile = path.join(roots.varDir, 'desktop-restart.request');
+  const resFile = path.join(roots.varDir, 'desktop-restart.result.json');
+  let busy = false;
+  const timer = setInterval(async () => {
+    if (busy || !fs.existsSync(reqFile)) return;
+    busy = true;
+    let req = null;
+    try {
+      const raw = fs.readFileSync(reqFile, 'utf8').trim();
+      fs.unlinkSync(reqFile);
+      if (!raw) { busy = false; return; }
+      req = JSON.parse(raw);
+    } catch (e) {
+      logLine('desktop restart request unreadable: ' + e.message);
+      busy = false;
+      return;
+    }
+    logLine('desktop restart requested id=' + req.id);
+    try {
+      restartingBackend = true;
+      stopBackend();
+      const free = await waitPortFree(PORT, 20000);
+      if (!free) throw new Error(`端口 ${PORT} 20 秒没有释放，可能有残留进程还在监听`);
+      startBackend(roots);
+      restartingBackend = false;
+      fs.writeFileSync(resFile, JSON.stringify({ id: req.id, ok: true, at: new Date().toISOString(), pid: child && child.pid }) + '\n');
+      logLine('desktop restart done id=' + req.id);
+    } catch (e) {
+      restartingBackend = false;
+      try { fs.writeFileSync(resFile, JSON.stringify({ id: req.id, ok: false, error: e.message, at: new Date().toISOString() }) + '\n'); } catch {}
+      logLine('desktop restart failed: ' + e.message);
+      dialog.showErrorBox('重启失败', e.message);
+    } finally {
+      busy = false;
+    }
+  }, 700);
+  timer.unref?.();
 }
 
 function stopBackend() {
@@ -436,35 +574,8 @@ function createMainWindow() {
     if (url.startsWith(`http://${HOST}:${PORT}`)) {
       return { action: 'allow' };
     }
-    // 2026-12-01 修正：以前这里对非本机地址一律「打开系统浏览器 + 拒绝新窗」。
-    // GitHub 登录是 window.open(name) 之后靠脚本再设 location 跳转的，Electron 拿到
-    // 的首个地址是 about:blank（不带 http 前缀），于是走进了这个分支 —— 弹窗被 deny，
-    // 用户看到的就是一扇停在 about:blank 的空窗：既不跳 GitHub，也不会自己关，
-    // 授权页根本没出现。about:blank / data:text/html 这类空白起始页必须放行，
-    // 后面的真实跳转由 will-navigate 判站内外。
-    if (url === 'about:blank' || url.startsWith('data:text/html')) {
-      return { action: 'allow' };
-    }
     shell.openExternal(url);
     return { action: 'deny' };
-  });
-
-  // 放行进来之后，真正的跳转在这里分拣：GitHub 授权页留在小窗里（要用户输账号、
-  // 要接回跳），其他站外地址仍旧交给系统浏览器，小窗自己关掉。
-  mainWindow.webContents.on('did-create-window', (child) => {
-    const wc = child.webContents;
-    const isAuthFlow = (u) =>
-      /^https:\/\/([a-z]+\.)?github\.com\//.test(u) ||
-      /^https:\/\/agent\.ruibing\.wang\//.test(u) ||
-      u.startsWith(`http://${HOST}:${PORT}`);
-    wc.on('will-navigate', (e, u) => {
-      if (isAuthFlow(u)) return;
-      e.preventDefault();
-      try { shell.openExternal(u); } catch {}
-      try { child.close(); } catch {}
-    });
-    // 同一个 window.open(name) 复用已有窗口时不会再触发 did-create-window，
-    // 所以这里的监听只负责「第一次开窗」；后续跳转仍走 will-navigate。
   });
 
   // 窗口可见性必须可观测。`ready-to-show` 只在页面完成首帧绘制后才触发，
@@ -730,13 +841,23 @@ async function boot() {
   const roots = resolveRoots();
   if (!roots) {
     closeSplash();
+    // 2026-12-02：原来只说"找不到面板文件，请重新运行安装程序"，用户看不懂。
+    // 实际情况几乎总是安装时解包没成功（杀毒软件锁文件 / 写入被拦），
+    // 所以把该查什么、去哪清直接写进提示框里。
+    const pdir = payloadRoot() || '(未设置 LOCALAPPDATA)';
     dialog.showErrorBox('安装不完整',
-      '找不到面板文件（app/server/monitor.js）。\n\n请重新运行安装程序。');
+      `找不到面板文件（app/server/monitor.js）。\n\n` +
+      `程序文件应当解在：\n${pdir}\n\n` +
+      `请依次尝试：\n` +
+      `1. 关掉杀毒软件/安全软件后，重新运行安装程序；\n` +
+      `2. 若仍失败，删掉上面这个目录再装一次；\n` +
+      `3. 安装时若弹出"解包失败"，请把提示里的文件名一并反馈。`);
     app.quit();
     return;
   }
   logLine(`roots root=${roots.root}`);
 
+  watchDesktopRestart(roots);
   try {
     startBackend(roots);
   } catch (e) {

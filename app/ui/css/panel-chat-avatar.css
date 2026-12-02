@@ -77,7 +77,11 @@ body.theme-dark .chat-body{
 .chat-body .msg.user .msg-avatar{grid-column:2;grid-row:1 / span 3}
 .chat-body .msg-avatar.circle{border-radius:50%}
 
-/* 气泡本体：底色/文字色全部走 --hp-*；圆角与描边交给 SVG（这里是 JS 没跑起来时的兜底） */
+/* 气泡本体：底色/文字色走 --hp-*；圆角与描边交给 SVG（这里是 JS 没跑起来时的兜底）。
+   2026-12-02 底色收进 SVG：div 再画一层实色背景 + 18px 圆角，跟 z-index:-1 的
+   svg.hp-shape（同色、带右侧尖角和 18px 圆角）叠成两层——尖角那块就是用户看到的
+   「发光边缘下方还有一个气泡」。div 从此只负责尺寸/文字/grid 定位，不再画填充。
+   兜底：body:not(.hp-ready) 时 div 仍有底色，JS 没跑也有框（见下方规则）。 */
 .chat-body .msg .msg-bubble{
   grid-column:2;grid-row:1;justify-self:start;
   position:relative;overflow:visible;isolation:isolate;
@@ -91,13 +95,18 @@ body.theme-dark .chat-body{
 .chat-body .msg.assistant .msg-bubble{
   --hp-fill:var(--hp-fill-them);--hp-base:var(--hp-base-them);--hp-ink:var(--hp-ink-them);
   --hp-breath:var(--hp-breath-them);--hp-breath-soft:var(--hp-breath-soft-them);
-  background:var(--hp-fill);color:var(--hp-ink);
+  color:var(--hp-ink);
 }
 .chat-body .msg.user .msg-bubble{
   --hp-fill:var(--hp-fill-me);--hp-base:var(--hp-base-me);--hp-ink:var(--hp-ink-me);
   --hp-breath:var(--hp-breath-me);--hp-breath-soft:var(--hp-breath-soft-me);
-  background:var(--hp-fill);color:var(--hp-ink);
+  color:var(--hp-ink);
 }
+/* SVG 就位（JS 画过一轮）后 div 彻底透明；svg.hp-shape 是唯一填充来源 */
+body.hp-ready .chat-body .msg .msg-bubble{background:transparent}
+/* JS 没跑（首帧 / 脚本报错 / 打印）时的兜底：div 自己画圆角实色块，没有尖角也不漏白 */
+body:not(.hp-ready) .chat-body .msg.assistant .msg-bubble{background:var(--hp-fill-them)}
+body:not(.hp-ready) .chat-body .msg.user .msg-bubble{background:var(--hp-fill-me)}
 /* base.css 里有 body.theme-dark .msg.user .msg-bubble{color:#06251d}（特异性 0,3,1），
    这里补同级别选择器（本文件后加载）字色才真跟着 --hp-ink 走。 */
 body .chat-body .msg.user .msg-bubble,

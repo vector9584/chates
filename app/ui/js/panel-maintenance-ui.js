@@ -391,7 +391,10 @@
       }
       body.append(meta);
     }else{
-      body.append(el('strong',data.tag||'暂无发布','maintenance-release-version'));
+      /* 不该有 tag 走到这里：后端缺 tag_name 已按 available:false 返回。
+         留这行是防第三份旧后端，但至少别再说"暂无发布"——那是把
+         "没读到"说成"没有"，用户会以为发布被删了。 */
+      body.append(el('strong',data.tag||'未读到发布','maintenance-release-version'));
       var meta2=el('div',undefined,'maintenance-release-meta');
       if(data.published)meta2.append(el('span',dayText(data.published)+' 发布'));
       if(data.prerelease)meta2.append(el('em','预发布','maintenance-release-sync is-warn'));
