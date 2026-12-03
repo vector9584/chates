@@ -518,6 +518,9 @@ export async function handleWorkspace(req,checkToken,routePath){ const u=new URL
  const form=await req.formData(),file=form.get('file');if(!file||typeof file==='string')throw stateError('请选择头像图片');
  if(file.size>5*1024*1024)throw stateError('头像不得超过 5 MB',413);
  let b=Buffer.from(await file.arrayBuffer());
+ // 2026-12-03 修：本模块没有 log 函数，之前裁剪分支直接写 log(...) 导致
+ // ReferenceError，上传必 400。日志是附属品，绝不能掐断主流程。
+ const safeLog=(m)=>{try{console.warn(m);}catch(_){}};
  const kind=b.length>24&&b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))?'png':b.length>12&&b[0]===255&&b[1]===216&&b[2]===255?'jpg':b.length>16&&b.toString('ascii',0,4)==='RIFF'&&b.toString('ascii',8,12)==='WEBP'?'webp':b.length>13&&b[0]===71&&b[1]===73&&b[2]===70&&b[3]===56&&[55,57,97].includes(b[4])?'gif':null;
  if(!kind)throw stateError('请使用 PNG、JPEG、GIF 或 WebP 图片',415);
  // 2026-12-03：动图裁剪区域。前端不算 GIF 像素（canvas 只给首帧会丢动画），
@@ -535,8 +538,8 @@ export async function handleWorkspace(req,checkToken,routePath){ const u=new URL
      await run(PYTHON,[join(SERVER_ROOT,'server','avatar_shrink.py'),tmpSrc,tmpOut,'80',String(cx),String(cy),String(cs),'--write-cropped'],{timeout:30000});
      b=readFileSync(tmpOut);
      cropped=true;
-     log(`[avatar-crop] 动图已裁方 ${cs}px @(${cx},${cy}) => ${b.length}B`);
-   }catch(e){ log(`[avatar-crop] 动图裁方失败，按原图保存: ${e.message||e}`); }
+     safeLog(`[avatar-crop] 动图已裁方 ${cs}px @(${cx},${cy}) => ${b.length}B`);
+   }catch(e){ safeLog(`[avatar-crop] 动图裁方失败，按原图保存: ${e.message||e}`); }
    finally{ try{unlinkSync(tmpSrc);}catch(_){} try{unlinkSync(tmpOut);}catch(_){} }
  }
  const name=createHash('sha256').update(b).digest('hex')+'.'+kind;
@@ -546,7 +549,7 @@ export async function handleWorkspace(req,checkToken,routePath){ const u=new URL
  try{
    const base=name.replace(/\.[a-z0-9]+$/i,'');
    await run(PYTHON,[join(SERVER_ROOT,'server','avatar_shrink.py'),join(ROOT,'avatars',name),join(ROOT,'avatars',base+'-s.webp'),'80'],{timeout:20000});
- }catch(e){ log(`[avatar-shrink] 缩略图生成失败（不影响上传）: ${e.message||e}`); }
+ }catch(e){ safeLog(`[avatar-shrink] 缩略图生成失败（不影响上传）: ${e.message||e}`); }
  return json({ok:true,url:'/api/workspace-ui/avatars/'+name,cropped:cropped});
  }
  if(p.startsWith('/api/workspace-ui/avatars/')&&method==='GET'){

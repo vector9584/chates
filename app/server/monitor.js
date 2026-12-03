@@ -9658,9 +9658,18 @@ function _saveChannelChanges(id, body){
         body: JSON.stringify(body),
       });
       const text = await upstream.text();
-      // 答完之后把落盘的挂起卡片清掉：否则刷新页面还会弹一张已经作废的卡。
-      if (upstream.ok && body && body.clarify_id) {
-        try { panelChatQueue.answered(body.clarify_id); } catch (e) { log(`[Clarify] 清理挂起卡片失败 id=${body.clarify_id}: ${e.message}`); }
+      // clarify 的完成标记也落盘：刷新/迟到快照不得把已消费卡片重新展示。
+      const clarifyId = body && body.clarify_id;
+      /* 2026-12-03（用户实测：点一次 409 一次、卡片永远去不掉）：
+         409 = 网关侧这张卡已经不在了（重复提交 / 已超时 / 网关重启），永远不会再被接受。
+         对前端和持久队列都必须是终态，否则 4 秒快照会把卡片一遍遍补回来。 */
+      const clarifyGone = upstream.status === 409;
+      if (clarifyId && (upstream.ok || clarifyGone)) {
+        try { panelChatQueue.answered(clarifyId); } catch (e) { log(`[Clarify] 清理挂起卡片失败 id=${clarifyId}: ${e.message}`); }
+      }
+      if (clarifyGone && clarifyId) {
+        log(`[Clarify] 卡片已失效，按已处理回收 id=${clarifyId}`);
+        return new Response(JSON.stringify({ ok: true, already: true, clarify_id: clarifyId }), { status: 200, headers: jsonHeaders() });
       }
       return new Response(text || "{}", { status: upstream.status, headers: jsonHeaders() });
     } catch (e) {
@@ -9978,7 +9987,7 @@ function _saveChannelChanges(id, body){
     //   经 fnOS gateway 访问 → BASE_PATH=/app/chates → base=/app/chates/
     //   直连 8660          → 同一 base 也能命中（handleFetch 会剥前缀）
     try {
-      const _baseHref = BASE_PATH ? BASE_PATH + "/" : "/";
+      const _baseHref = BASE_PATH ? BASE_PATH + "/" : "/app/chates/";
       let _html = readFileSync(`${STATIC_DIR}/index.html`, "utf8")
         .replace(/<base\s+href="[^"]*"\s*\/?>/i, `<base href="${_baseHref}">`);
       /* 2026-12-01：manifest 的 href 改成绝对路径。它原来是相对值，解析结果依赖

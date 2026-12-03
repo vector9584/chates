@@ -13,6 +13,15 @@
  */
 (function () {
   var SEQ = 0;
+  var answeredKey = 'panel-clarify-answered-v1';
+  function answeredSet() { try { return JSON.parse(localStorage.getItem(answeredKey) || '{}') || {}; } catch (e) { return {}; } }
+  function rememberAnswered(id) { try { var s = answeredSet(); s[id] = Date.now(); localStorage.setItem(answeredKey, JSON.stringify(s)); } catch (e) {} }
+  window.addEventListener('panel-session-changed', function () {
+    var sid = (typeof window.currentSession === 'string') ? window.currentSession : '';
+    document.querySelectorAll('.pw-clarify[data-session-id]').forEach(function (card) {
+      card.hidden = card.getAttribute('data-session-id') !== sid;
+    });
+  });
 
   function esc(s) { return DOM.escAttr(s); }  /* 唯一实现在 core/dom.js */
 
@@ -56,8 +65,15 @@
       return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, body: j }; });
     }).then(function (res) {
       if (res.ok && res.body && res.body.ok !== false) {
+        rememberAnswered(body.clarify_id);
         var shown = Array.isArray(body.response) ? body.response.join('、') : String(body.response || '');
         finishCard(card, shown);
+        scrollToBottom();
+      } else if (res.status === 409 || (res.body && res.body.already)) {
+        /* 2026-12-03：网关说这张卡已经不存在（重复提交 / 超时 / 网关重启），
+           再点也不会有结果 —— 就地收掉，否则快照每 4 秒把它补回来，看起来永远去不掉。 */
+        rememberAnswered(body.clarify_id);
+        finishCard(card, '已处理');
         scrollToBottom();
       } else {
         var msg = (res.body && (res.body.error && (res.body.error.message || res.body.error))) || ('HTTP ' + res.status);
@@ -81,8 +97,12 @@
       '</label>';
   }
 
-  function ask(clarify) {
+  function ask(clarify, sid) {
     if (!clarify || !clarify.clarify_id) return;
+    sid = sid || clarify.session_id || '';
+    var activeSid = (typeof window.currentSession === 'string') ? window.currentSession : '';
+    if (!sid || !activeSid || sid !== activeSid) return;
+    if (answeredSet()[clarify.clarify_id]) return;
     var body = document.getElementById('chatBody');
     if (!body) return;
     // 同一个 clarify 重复推送（重连/回放）只渲染一次
@@ -96,6 +116,8 @@
     var card = document.createElement('div');
     card.className = 'pw-clarify pw-clarify-' + kind;
     card.setAttribute('data-clarify-id', clarify.clarify_id);
+    card.setAttribute('data-session-id', sid);
+    card.hidden = sid !== activeSid;
     card.setAttribute('role', 'group');
     card.setAttribute('aria-label', '需要你确认的问题');
 
@@ -208,8 +230,10 @@
   window.pwClarifyAsk = ask;
   // 2026-11-12：新消息抢占。会话里那张卡片没人答时，队列 worker 会一直等它（默认 600s），
   // 后面所有消息都排在后面发不出去。用户既然改说别的了，就把挂着的提问按「跳过」结掉。
-  window.pwClarifyDismissPending = function (reason) {
-    var cards = Array.prototype.slice.call(document.querySelectorAll('.pw-clarify:not(.is-done)'));
+  window.pwClarifyDismissPending = function (reason, sid) {
+    sid = sid || window.currentSession || '';
+    var cards = Array.prototype.slice.call(document.querySelectorAll('.pw-clarify:not(.is-done)'))
+      .filter(function (card) { return card.getAttribute('data-session-id') === sid; });
     if (!cards.length) return 0;
     var text = String(reason || '（跳过：用户没有回答，改为发送了新消息）');
     cards.forEach(function (card) {
@@ -223,9 +247,9 @@
         credentials: 'same-origin',
         body: JSON.stringify({ clarify_id: id, response: text })
       }).then(function () {
-        if (!card.classList.contains('is-done')) finishCard(card, '已跳过（你改说了别的）');
+        if (!card.classList.contains('is-done')) { rememberAnswered(id); finishCard(card, '已跳过（你改说了别的）'); }
       }).catch(function () {
-        if (!card.classList.contains('is-done')) finishCard(card, '已跳过（你改说了别的）');
+        if (!card.classList.contains('is-done')) { rememberAnswered(id); finishCard(card, '已跳过（你改说了别的）'); }
       });
     });
     return cards.length;

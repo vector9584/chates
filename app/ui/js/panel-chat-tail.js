@@ -83,8 +83,17 @@
     document.body.appendChild(host);
   }
 
+  /* 2026-12-03（主人实测「消息气泡怎么重复了」1136x228 两条叠着）：ensureLayers 以前
+     只认 querySelector('svg.hp-frame')，拿不到就再造一份并 insertBefore 进去。
+     极端情况下气泡里已经有两份（重建骨架 / 快照还原 / MutationObserver 同一帧被触发两次），
+     querySelector 拿到的是第一份，第二份就一直留着 —— 两条轮廓、两圈跑马灯叠在一起，
+     看着就是「气泡重复了」。这里改成：只留第一份，其余全摘掉，环带同理。 */
   function ensureLayers(bub) {
     ensureDefs();
+    var _svgs = bub.querySelectorAll('svg.hp-frame');
+    for (var _i = 1; _i < _svgs.length; _i++) _svgs[_i].remove();
+    var _rings = bub.querySelectorAll('.hp-ring');
+    for (var _j = 1; _j < _rings.length; _j++) _rings[_j].remove();
     var svg = bub.querySelector('svg.hp-frame');
     if (!svg) {
       svg = document.createElementNS(NS, 'svg');
@@ -115,6 +124,8 @@
     if (!bub) return;
     var W = bub.offsetWidth, H = bub.offsetHeight;
     if (!W || !H) return;
+    var _allSvg = bub.querySelectorAll('svg.hp-frame');
+    if (_allSvg.length > 1) { for (var _k = 1; _k < _allSvg.length; _k++) _allSvg[_k].remove(); }
     var layers = ensureLayers(bub), svg = layers.svg, ring = layers.ring;
 
     var side = m.classList.contains('user') ? 'me' : 'them';

@@ -11,21 +11,22 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.20.10-71dbc0">
-  <img alt="release" src="https://img.shields.io/badge/release-2026--12--01-71dbc0">
+  <img alt="manifest" src="https://img.shields.io/badge/manifest-0.21.102-71dbc0">
+  <img alt="desktop" src="https://img.shields.io/badge/desktop-1.20.11-71dbc0">
   <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0-5e64f3">
   <img alt="platform" src="https://img.shields.io/badge/platform-fnOS%20%7C%20Windows-2f3a46">
+  <img alt="tests" src="https://img.shields.io/badge/tests-192-71dbc0">
 </p>
 
 <p align="center">
   <a href="https://github.com/vector9584/chates">仓库</a> ·
   <a href="https://s27.fnnas.net/s/70bb0c6f5b3d4a88a6">下载安装包</a> ·
-  <a href="https://vector9584.github.io/chates/">单页介绍</a> ·
+  <a href="docs/index.html">单页介绍</a> ·
   <a href="app/ui/ARCHITECTURE.md">前端架构</a> ·
   <a href="JOURNEY.md">改造历程</a>
 </p>
 
-<img src="docs/img/panel-overview.png" alt="CHATES 面板：左侧八个板块，中间会话列表，右侧对话">
+<img src="promo/img/panel-overview.png" alt="CHATES 面板：左侧八个板块，中间会话列表，右侧对话">
 
 ---
 
@@ -33,26 +34,12 @@
 
 | 你想要 | 去哪 |
 |---|---|
-| Windows 上双击就能用 | [下载 `CHATES-Setup-1.20.10.exe`](https://s27.fnnas.net/s/70bb0c6f5b3d4a88a6)（235 MB），一路下一步 |
-| fnOS 上装成应用中心里的一个 app | 同一个目录里拿 `chates_1.20.10.fpk`（33 MB），应用中心右上角「手动安装」 |
-| 只想在浏览器里点着看 | `node fpk-bin/hermes-panel.mjs --port 9000`，不装任何东西 |
+| Windows 上双击就能用 | [下载 `CHATES-Setup-1.20.11.exe`](https://s27.fnnas.net/s/70bb0c6f5b3d4a88a6)，一路下一步 |
+| fnOS 上装成应用中心里的一个 app | 同一个目录里拿 `chates_1.20.11.fpk`，应用中心右上角「手动安装」 |
+| 只想在浏览器里点着看 | `node bin/hermes-panel.mjs --port 9000`，不装任何东西 |
 | 想改代码 | 看下面的[改代码](#改代码)和 [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 安装包都在同一个分享目录里，校验值是目录内的 `SHA256SUMS.txt`。包里**不带任何 API Key**，装完必须自己配模型。
-
-## 1.20.10 改了什么
-
-这一版不是修几个 bug，是把「在 Windows 上得有人盯着」这件事去掉。
-
-- **安装看得见每一步** —— 安装包按块写入、逐块报百分比；已解压过的运行时按 hash 跳过，重装不再从头来；失败的那一块不写完成标记，下次自动续上。
-- **桌面版自己管生命周期** —— 主进程接管整棵进程树退出、等端口释放、重新拉起，探活窗口 180 秒。在 Windows 上点「重启」现在会真的重启，而不是回一个 503。
-- **授权走小窗** —— GitHub 登录在独立窗口完成，回来即刷新头像。此前是整页跳走，正在看的对话、没发出去的草稿、滚动位置全丢。
-- **Windows 终端真的能开** —— `pty_bridge.py` 原先依赖 POSIX 的 `fcntl` / `termios`，win32 下根本起不来。现在 Windows 走 ConPTY，终端、工作区、命令执行三处一起通了。
-- **模型会换路，而且换成了谁看得见** —— 回退链原有三处断点：会话选过模型时只返回一条候选；跑过工具就放弃换路；供应商 400 被中转包成 200 后照样重试。三处都已修。切换发生时气泡上出现「已切到 X」；供应商主动拒绝则明确说「主模型拒绝了这个请求，没有换用备选」，不假装成超时。
-- **三处长期说不清的地方改成说真话** —— 上下文进度条按模型真实窗口计算占用（超窗如实标 `over`，并单独给出这一次实际发送了多少）；工具卡同一段内容只出现一次；顶栏版本号显示的是实际安装版本，落后时整枚变红可点。
-- **新增** —— 工作区与消息区可拖拽分栏（宽度记在本地）、文件面板内嵌 HTML 预览（点 `.html` 在右侧直接跑）、每个 provider 可单独设超时。
-
-本版区间 **45 次提交 · 67 个文件 · +4966 / −935 行**，逐条记录见 [release-notes.md](release-notes.md)。
 
 ## 这是什么东西
 
@@ -66,9 +53,9 @@
 
 | 形态 | 产物 | 装在哪 | 什么时候选它 |
 |---|---|---|---|
-| Windows 桌面 | `CHATES-Setup-<版本>.exe`（约 235 MB） | 用户目录，NSIS 安装，自带 Electron 与本机运行时 | 只想用，不想碰命令行 |
-| fnOS 应用 | `chates_<版本>.fpk`（约 33 MB） | `/vol1/@appcenter/chates`，桌面图标进面板 | NAS 常开机，要和影视、相册、笔记放一起 |
-| 纯网页 | `fpk-bin/hermes-panel.mjs` | 随便哪台机器，数据目录与代码分离 | 开发、只调样式、或在没装 fnOS 的机器上跑 |
+| Windows 桌面 | `CHATES-Setup-<版本>.exe`（约 213 MB） | 用户目录，NSIS 安装，自带 Electron 与本机运行时 | 只想用，不想碰命令行 |
+| fnOS 应用 | `chates_<版本>.fpk`（约 60 MB） | `/vol1/@appcenter/chates`，桌面图标进面板 | NAS 常开机，要和影视、相册、笔记放一起 |
+| 纯网页 | `bin/hermes-panel.mjs` | 随便哪台机器，数据目录与代码分离 | 开发、只调样式、或在没装 fnOS 的机器上跑 |
 
 三个形态共用同一份 `app/ui` 与 `app/server`。区别只在宿主：Windows 走 Electron 主进程，fnOS 走应用 socket，纯网页走 TCP。
 
@@ -89,17 +76,52 @@
 
 <table>
 <tr>
-<td width="50%"><img src="docs/img/collab.jpg" alt="专家库页面"></td>
-<td width="50%"><img src="docs/img/tools.jpg" alt="技能与工具页面"></td>
+<td width="50%"><img src="promo/img/collab.jpg" alt="专家库页面"></td>
+<td width="50%"><img src="promo/img/tools.jpg" alt="技能与工具页面"></td>
+</tr>
+<tr>
+<td align="center"><sub>协作 · 315 位专家，按分类筛，一键加入讨论</sub></td>
+<td align="center"><sub>能力 · 二十多个工具集逐个开关，状态写在卡上</sub></td>
 </tr>
 </table>
 
-## 装
+### 几个重做过的机制
+
+**加载与缓存。** 没有模块系统，改任何 JS/CSS 都要同步改引用上的 `?v=`（文件 md5 前 8 位），否则浏览器继续用旧文件。`dev/hermes-dev.sh deploy ui` 会比对并部署整组文件。
+
+**移动端。** 导航两级折叠、胶囊栏横滑、`100dvh` 动态视口、弹窗独立滚动与底部安全区。这块主要在 `panel-navigation.js` 与 `css/base.css`。
+
+**语音。** 录音、朗读、开口打断在 `js/chat/message-ops.js`，后端是 `app/server/panel-speech*.js`、`panel-voice-settings.js`，配置走 `/api/voice/config`，识别链路有兜底和回归测试。
+
+**画布。** `js/chat/canvas.js` + `css/canvas.css`。它是**会话的一种呈现方式**，不是新页面也不是新会话体系：左侧会话树、顶部 header、发送链路全部沿用原实现，`#chatBody` 保留在 DOM 里只是隐藏。一轮对话画成一个节点加一条连线；点一张图即引用它，换生图模型后基于它生成下一张；同一节点能分出多条枝；支持拖拽、缩放 0.25–2.5、上→下 / 左→右两种布局。生图模型来自 `/api/workspace-ui/image-targets`，唯一真源是 `config.yaml` 的 `image_gen` 段。
+
+**配置事务。** 写配置不是直接覆盖文件。`panel-config-txn.js` / `panel_config_txn.py` 带 `raw_hash` 冲突检测，`panel-config-recovery.*` 负责崩溃后恢复。Windows 上备份目录不可写时不再吞成「未收到保存确认」，而是直接回 403 并告诉你哪个目录、怎么授权。
+
+**问题上报。** 提交只走 GitHub Issue，面板里不再存一份收件箱——两边各记一份，最后一定是两边都对不上。入口在维护板块，提交时自动带上版本、系统与来源，附件不带凭据。
+
+## 怎么证明没改坏
+
+拆单文件这种事最怕"看起来一样、其实少了半条逻辑"。所以每次改动都过三层：
+
+| 层 | 手段 | 判据 |
+|---|---|---|
+| 静态 | `dev/arch_lint.py` | 命名与组件契约门禁；存量债登记在 `arch_lint_baseline.json`，新增违规必须处理 |
+| 结构 | `dev/arch_symbols.py` | 全局符号集合与死代码体检；拆完符号数不能少 |
+| 运行时 | `dev/ui_probe.py` | 计算样式与截图对比；先验资源加载、符号数、禁动画，防"两个空壳也全绿" |
+| 生产 | `dev/verify-prod.sh` | 生产目录 vs git 快照逐文件比对（UI/server/bin + Python 层） |
+
+`dev/tests/` 下 **192 个测试**（115 个 `.py`、76 个 `.mjs`、1 个 `.cjs`）以 `rebuild/` 回归为主。动过会话落盘或中断逻辑就顺手跑：
+
+```bash
+node dev/tests/interrupted-tools.cjs app/server/monitor.js
+```
+
+## 跑起来
 
 ### 一、Windows 桌面版
 
-1. 从[下载目录](https://s27.fnnas.net/s/70bb0c6f5b3d4a88a6)取 `CHATES-Setup-1.20.10.exe` 与 `SHA256SUMS.txt`
-2. `certutil -hashfile CHATES-Setup-1.20.10.exe SHA256` 对一遍
+1. 从[下载目录](https://s27.fnnas.net/s/70bb0c6f5b3d4a88a6)取 `CHATES-Setup-1.20.11.exe` 与 `SHA256SUMS.txt`
+2. `certutil -hashfile CHATES-Setup-1.20.11.exe SHA256` 对一遍
 3. 双击安装，一路下一步；装完桌面一个图标
 4. 打开后在「模型」页填供应商 API Key，启动服务
 
@@ -109,7 +131,7 @@
 
 前提：fnOS、约 1 GB 空间、先在应用中心装好 `nodejs_v24`（包清单不声明这个依赖，不会自动装）。
 
-1. 同一个[下载目录](https://s27.fnnas.net/s/70bb0c6f5b3d4a88a6)取 `chates_1.20.10.fpk`
+1. 同一个[下载目录](https://s27.fnnas.net/s/70bb0c6f5b3d4a88a6)取 `chates_1.20.11.fpk`
 2. `sha256sum -c` 对一遍校验值
 3. 应用中心 → 右上角「手动安装」→ 选文件 → 下一步到底；装完应用名是 `chates`
 4. 桌面图标打开面板，「模型」页填供应商 API Key，启动服务
@@ -121,39 +143,32 @@
 ### 三、本地起面板（不依赖 fnOS）
 
 ```bash
-node fpk-bin/hermes-panel.mjs --port 9000 --no-open
+node bin/hermes-panel.mjs --port 9000 --no-open
 ```
 
 纯 TCP 模式拉起 `app/server/monitor.js`，默认端口 8650、自动找空闲端口；数据目录默认 `~/.hermes-panel/data`，与代码分开，升级不丢配置。`--data`、`--var` 可覆盖。完整对话能力仍需要本机有 Hermes 运行时与 Python venv。
 
 ### 四、只调前端样式
 
-面板是静态文件，随便一个静态服务器指到 `app/ui` 就能看配色、间距、侧栏、按钮、空状态。带数据验收得走真实后端。
+```bash
+dev/hermes-dev.sh preview 8917
+```
 
-页面里有一个 `<base href>` 指向部署前缀，用 `file://` 直接打开会把相对路径解析错、资源全 404。验证必须走 HTTP。
+只读 `app/ui` 起静态服务，不碰后端与生产数据。能看到配色、间距、侧栏、按钮、空状态；看不到需要真实数据才渲染的气泡和工具卡。带数据验收用 `dev/hermes-dev.sh probe`。
 
-## 升级与回退
-
-- 支持从 1.20.x 任意版本直接升级，不用逐版递进。
-- 升级前建议先关掉正在运行的 CHATES。
-- 应用数据（会话、配置、知识库）在数据目录，升级不整目录覆盖；Windows 旧安装目录会被复用，安装期只清理 `app/data` 下的旧运行时。
-- 回退：卸载当前版本，装回 1.20.9 安装包。数据目录不随卸载删除；旧版遇到不认识的配置项会忽略，不报错。
+页面里有 `<base href="/app/hermes-agent/">`，用 `file://` 直接打开会把相对路径解析错、资源全 404。验证必须走 HTTP。
 
 ## 仓库结构
 
 ```
-app/ui/        前端：静态 HTML + CSS + 原生 JS（102 个 js，顺序写在 index.html）
-app/server/    后端：按域拆 63 个 panel-*.js，monitor.js 保留跨域编排
-app/python/    对上游 Python 层的补丁（3 个 panel*.py，editable 安装，改文件 + 重启生效）
-app/bin/       hermes 与 monitor-api 的命令行入口
-fpk-bin/       跨平台启动器 hermes-panel.mjs（纯 node，不依赖 fnOS）
-electron/      Windows 桌面壳、NSIS 安装器与安装钩子
-release-tools/ 打包与发布链：fpk / exe / 内核快照 / 发版前置闸 / 新鲜度闸
-kernel/        内核快照（CI 产物，挂 Release，不进 git）
-tests-js/      前端单元测试（vitest）
-data-skeleton/ 首次启动的数据骨架（SOUL / config / knowledge / skills）
-wizard/        安装与卸载向导
-docs/          项目主页（单文件自包含）、下载说明与截图
+app/ui/       前端：静态 HTML + CSS + 原生 JS（90 个 `<script>` 标签按依赖顺序写在 index.html）
+app/server/   后端：按域拆 63 个 panel-*.js，monitor.js 保留跨域编排
+app/python/   对上游 Python 层的补丁（editable 安装，改文件 + 重启生效）
+dev/          开发脚本、门禁、192 个测试
+docs/         项目主页（单文件自包含）与架构、下载说明
+electron/     Windows 桌面壳与 NSIS 安装器
+win/          Windows 侧的批处理与更新脚本
+promo/        README 与主页用的截图
 ```
 
 ## 想一起改？
@@ -168,9 +183,9 @@ docs/          项目主页（单文件自包含）、下载说明与截图
 
 规矩全文在 [CONTRIBUTING.md](CONTRIBUTING.md)，最该看的三节：
 
-- [Commit 怎么写](CONTRIBUTING.md) —— 标题 72 字以内，大改动必须写清「为什么改 / 改成什么 / 怎么验证」
-- [PR 怎么提](CONTRIBUTING.md) —— 一个 PR 一件事，贴命令输出而不是「本地测过了」
-- [评审看什么](CONTRIBUTING.md) —— 只看四件事：意图读不读得懂、有没有验证证据、有没有破坏已有契约、diff 里有没有夹带
+- [Commit 怎么写](CONTRIBUTING.md#二commit-怎么写) —— 标题 72 字以内，大改动必须写清「为什么改 / 改成什么 / 怎么验证」
+- [PR 怎么提](CONTRIBUTING.md#三pr-怎么提) —— 一个 PR 一件事，贴命令输出而不是「本地测过了」
+- [评审看什么](CONTRIBUTING.md#五评审看什么) —— 只看四件事：意图读不读得懂、有没有验证证据、有没有破坏已有契约、diff 里有没有夹带
 
 PR 进来会自动跑三道检查：commit 说明是否说得清、架构门禁（只拦新增，存量 115 条不追究）、敏感信息与外链扫描。
 
@@ -180,47 +195,59 @@ PR 进来会自动跑三道检查：commit 说明是否说得清、架构门禁�
 
 以下路径均相对 `app/ui/`。
 
-1. **分层**：`core/`（基础设施）→ `chat/`（对话）→ `panels/`（页面）→ `js/panel-*.js`（历史补丁）。顺序写死在 `index.html`，不能随便挪。
+1. **分层**：`core/`（基础设施）→ `chat/`（对话）→ `panels/`（页面）→ `panel-*.js`（历史补丁）。顺序写死在 `index.html`，不能随便挪。
 2. **组件**：新代码用 `ui.modal()` / `ui.confirm()` / `ui.toast()`（`js/core/ui-kit.js`），不要手拼弹窗，不要用原生 `confirm()` / `alert()`。
 3. **加页面**：在 `panel-navigation.js` 的 `groups` 加一条 + 在 `index.html` 建静态 `#page-<id>` 容器 + 一个属主 JS。页面容器不许运行时 `createElement` 造。
 4. **改完改版本号**：JS/CSS 引用上的 `?v=` 同步改；颜色走 `var(--token)`，别写死 hex。
 
-改之前先对照 `app/ui/ARCHITECTURE.md`：板块→页面→属主文件的表、覆盖链（哪些符号改了不生效）、组件契约都在里面。里面的数字是快照，以代码为准。
+改之前先对照 `app/ui/ARCHITECTURE.md`：板块→页面→属主文件的表、覆盖链（哪些符号改了不生效）、组件契约都在里面。里面的数字是快照，以脚本输出为准。
 
 ### 后端
 
-接口按域拆在 `app/server/panel-<域>.js`（63 个），多数以 handler 工厂导出，外部依赖（Python 路径、数据根、队列文件、`checkToken`）以参数注入，便于单测。`monitor.js` 保留跨域编排：进程管理、渠道接入、自动更新。Python 层补丁在 `app/python/`，editable 安装，改文件 + 重启即生效。
+接口按域拆在 `app/server/panel-<域>.js`（63 个），多数以 handler 工厂导出，外部依赖（Python 路径、数据根、队列文件、`checkToken`）以参数注入，便于单测。`monitor.js` 保留跨域编排：进程管理、渠道接入、自动更新。Python 层补丁在 `app/python/`（4 个 `panel*.py`），editable 安装，改文件 + 重启即生效。
 
-### 构建与发布
+### 部署与验证
 
-发布链全在 `release-tools/`，都是脚本，没有隐藏步骤：
-
-```bash
-release-tools/preflight_release.py    # 发版前置闸：版本号、清单、敏感信息
-release-tools/build-fpk.sh            # 出 fpk
-release-tools/build-exe.sh            # 出 Windows 安装包（需 Windows 侧 electron 环境）
-```
-
-打包后有一道**新鲜度闸**：解包，按本次提交清单逐文件比对，对不上直接让流水线失败。同步脚本对未登记脱敏规则的文件从「静默跳过」改为报错退出。这两条都是 1.20.10 加的——之前的包可能带着旧内核发出去而没人知道。
-
-### 跑前端测试
+`dev/hermes-dev.sh` 是唯一入口，身份与提权在脚本内处理：
 
 ```bash
-cd tests-js && npm ci && npm test
+dev/hermes-dev.sh status                         # 进程 / 端口 / 运行文件 vs 源码 md5
+dev/hermes-dev.sh check app/ui/js/chat/tabs.js   # node --check / py_compile
+dev/hermes-dev.sh deploy ui                      # 或 server / python
+dev/hermes-dev.sh probe --viewports 375x812,414x896,1440x900
+dev/hermes-dev.sh restart
+dev/hermes-dev.sh logs 80
 ```
+
+`deploy server` 和 `restart` 会掐断活跃会话；UI 改动刷新浏览器即可。不要 `pkill gateway`，不要 root 直跑 `cmd/main`，不要用 `monitor-api restart` 冒充 monitor 已生效——它只重启 gateway 和 dashboard，monitor 主进程还跑着旧代码。
+
+### 检查器与发布
+
+| 脚本 | 作用 |
+|---|---|
+| `dev/arch_lint.py` | 命名与组件契约门禁 |
+| `dev/arch_symbols.py` | 全局符号集合与死代码体检 |
+| `dev/ui_probe.py` | 计算样式与截图对比 |
+| `dev/verify-prod.sh` | 生产目录 vs git 快照逐文件比对 |
+| `dev/deploy-workspace.sh` | 按 `git ls-files` 铺完整运行树，保留文件属主 |
+| `dev/make-release.sh` | `git archive` 出干净源码包，硬检查排除 `.env` / `node_modules` / `__pycache__` |
+| `release-tools/build-fpk.sh` | 打 fnOS `.fpk`，出厂前跑敏感词与骨架审计 |
+| `release-tools/build-exe.sh` | 打 Windows `.exe`，打包后做同一套脱敏检查 |
+| `.github/workflows/release.yml` | 由 GitHub Actions 自动出 fpk + exe 并挂 Release |
+
+发版流程：推脱敏仓 → CI 打包 → Release 出资产。本地不打分发件，出厂的配置骨架由 `release-tools/make-data-skeleton.py` 生成并硬审计（`mcp_servers` 为空、无内网地址、无真实凭据）。
 
 ## 已知限制
 
 - 前端没有模块系统，靠 `<script>` 顺序。漏改 `?v=` 等于没改。
-- `app/ui/js/panel-*.js` 历史模块与 `js/panels/` 职责重叠，动同一面板要两处都看。部分页面有多个补丁层，存在被后面文件覆盖的符号。
-- `app/server/monitor.js` 仍是 **559 KB 单文件**（跨域编排，故意没拆），单测困难。
-- 原生 `confirm()` / `alert()` 仍有残留。
+- `js/panel-*.js` 历史模块与 `js/panels/` 职责重叠，动同一面板要两处都看。部分页面有多个补丁层，存在被后面文件覆盖的符号。
+- `app/server/monitor.js` 仍是 587 KB 单文件（跨域编排，故意没拆），单测困难。
+- 原生 `confirm()` / `alert()` 仍有残留，数量以 `dev/arch_lint.py` 输出为准。
 - 画布节点树按会话存在浏览器 `localStorage`，换浏览器或清缓存不携带；生成的图片本身走工作区目录。
 - 画布是会话视图切换，不新增后端会话类型。生图依赖 `config.yaml` 的 `image_gen` 配置。
-- Windows 面板的配置备份目录若由高权限装出来，当前用户可能没有写权限；症状是保存报 403，修法见安装器说明。
-- 部分运维脚本写死 fnOS 路径，非 fnOS 环境请用 `fpk-bin/hermes-panel.mjs`。
-- Windows 上首次打开工作区终端有 1~2 秒延迟，属 ConPTY 初始化耗时。
-- 移动端打开工作区面板会整屏覆盖聊天区，按设计，点右上角 × 关闭即回对话。
+- Windows 面板的配置备份目录若由高权限装出来，当前用户可能没有写权限；症状是保存报 403，修法见 `docs/` 与安装器说明。
+- 部分运维脚本写死 fnOS 路径，非 fnOS 环境请用 `bin/hermes-panel.mjs`。
+- 文档之间偶有数字出入（页面数、历史模块数）。以代码和检查器输出为准。
 
 ## 文档
 
@@ -230,7 +257,7 @@ cd tests-js && npm ci && npm test
 | `app/ui/README.md` | 前端文件索引与加载顺序 |
 | `docs/ARCHITECTURE.md` | 项目主页与 `docs/index.html` 的结构说明 |
 | `docs/DOWNLOAD.md` | 安装包下载与校验、国内加速链路说明 |
-| `release-notes.md` | 当前版本的改动、升级步骤、验证清单、已知问题 |
+| `dev/外部改造手册.md` | 真机上改 UI / monitor / Python 的命令、调试、备份与回滚 |
 | `JOURNEY.md` | 为什么这么拆、试过哪些没成 |
 | `UPDATE-LOG.md` | 逐版本改动记录 |
 | `WORK-MEMORY.md` | 工作记忆：当前进度、待办、约定 |

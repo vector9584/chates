@@ -854,7 +854,7 @@ function streamChat(payload, cb){
     if(p.delta) cb.onDelta(p.delta);
     else if(p.reasoning && cb.onReasoning) cb.onReasoning(p.reasoning);
     else if(p.tool_progress) cb.onTool(p.tool_progress);
-    else if(p.clarify){ if(window.pwClarifyAsk) window.pwClarifyAsk(p.clarify); }
+    else if(p.clarify){ if(window.pwClarifyAsk) window.pwClarifyAsk(p.clarify,currentSession); }
     else if(p.error) cb.onError(p.error);
     else if(p.info) cb.onInfo(p.info);
     else if(p.usage && cb.onUsage) cb.onUsage(p.usage);
@@ -1062,7 +1062,7 @@ function streamChatSSE(payload, cb){
     chatIdleArm();
     if(p.keepalive) return;   // 工具执行期心跳，只续命不渲染
     if(p.tool_progress) cb.onTool(p.tool_progress);
-    else if(p.clarify){ if(window.pwClarifyAsk) window.pwClarifyAsk(p.clarify); }
+    else if(p.clarify){ if(window.pwClarifyAsk) window.pwClarifyAsk(p.clarify,currentSession); }
     else if(p.delta) cb.onDelta(p.delta);
     else if(p.reasoning && cb.onReasoning) cb.onReasoning(p.reasoning);
     else if(p.error) cb.onError(p.error);
@@ -1124,7 +1124,7 @@ function streamChatXhr(payload, cb){
       chatIdleArm();
       if(p.keepalive) return;   // 工具执行期心跳，只续命不渲染
       if(p.tool_progress) cb.onTool(p.tool_progress);
-      else if(p.clarify){ if(window.pwClarifyAsk) window.pwClarifyAsk(p.clarify); }
+      else if(p.clarify){ if(window.pwClarifyAsk) window.pwClarifyAsk(p.clarify,currentSession); }
       else if(p.delta) cb.onDelta(p.delta);
       else if(p.reasoning && cb.onReasoning) cb.onReasoning(p.reasoning);
       else if(p.error) cb.onError(p.error);

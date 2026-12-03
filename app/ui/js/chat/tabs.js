@@ -1130,6 +1130,7 @@ function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
           tmp.innerHTML = msgs.slice(_prevN).map(function(m){ return msgHTML(m); }).join('');
           while(tmp.firstChild) body.appendChild(tmp.firstChild);
           body.setAttribute('data-sid', sid);
+          lazyMountDetails(body);
           _renderedCount[sid] = msgs.length;
           _renderedKeys[sid] = keys;
           if(window.ToolUI) ToolUI.paintAll(body);
@@ -1169,6 +1170,7 @@ function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
         body.innerHTML = newHtml;
         body.setAttribute('data-sid', sid);
         _markReshaped();
+        lazyMountDetails(body);   /* 折叠卡先只留标题，内容等展开再建 */
         /* 整片新建的这 2.6 秒内，图片一张张解码会把内容一档档撑长；这段里别逐张贴底，
            等安静下来贴最后一次（见 body load 里的 _settleFollow）。 */
         _applyImgSizing(body);   /* 已知尺寸的图先占位，别等解码撑开 */
@@ -1209,9 +1211,21 @@ function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
         var _pin=function(){
           var _b=document.getElementById('chatBody');
           if(!_b || !_follow || userBusy() || currentSession!==_pinSid) return;
+          /* 【2026-12-03 修「切会话后往上滚被拽回底部，4 秒后才能自由滚」】
+             这段钉底原本只看 _follow、不看用户有没有动手。实测（headless + 内置 scrollTop
+             闸门记录，会话 06cbbca1）：切换后用户立刻往上一滚，120ms 内 followChatBottom
+             写回底部、紧接着 _pin 每 120ms 再写一次 scrollHeight，连写 24 次 ≈ 2.9 秒，
+             就是主人说的「4 秒内滚不动」。
+             判据改成位置：用户一滚，当前 scrollTop 就偏离 _pinTop，说明这段位移不是我们钉的
+             （_follow 此刻仍是 true，因为 scroll 事件里的重算被「重绘后 5 秒豁免」挡掉了）——
+             停手，把 _follow 交还滚动逻辑。 */
+          var _cur=_b.scrollTop;
+          if(_pinTop!==null && Math.abs(_cur-_pinTop)>2){ return; }
           _b.scrollTop = _b.scrollHeight;
+          _pinState();
           if(++_pinN < 24) setTimeout(_pin, 120);   /* 约 2.9 秒，覆盖图片解码沉降期 */
         };
+        _pinState();
         setTimeout(_pin, 60);
       }
       scheduleChatFollow();
@@ -1411,6 +1425,41 @@ function focusFileInChat(name){
 }
 window.focusFileInChat = focusFileInChat;
 
+/* ── 折叠卡惰性挂载（2026-12-03 手机发热根因）─────────────────────────
+   实测：一个 218 条消息的长会话渲染出 31.5 万个 DOM 节点，单条助手消息就
+   1.3 万节点——里面 241 个 <details> 全是折叠着的，内容却整棵建了出来。
+   折叠态只需要 <summary>；内容推迟到第一次展开再挂回 DOM。
+   节点一离开文档树就不再参与样式重算/布局/绘制，滚动的代价随之掉一个量级。
+   注意：只用 removeChild 摘下来、引用存在 d.__lazy 里，不是销毁，展开时原样挂回。 */
+function lazyMountDetails(root){
+  if(!root || !root.querySelectorAll) return;
+  var ds = root.querySelectorAll('details:not([data-lazy-ready])');
+  for(var i=0;i<ds.length;i++){
+    var d = ds[i];
+    d.setAttribute('data-lazy-ready','1');
+    if(d.open) continue;
+    var body = [];
+    for(var j=0;j<d.children.length;j++){
+      if(d.children[j].tagName !== 'SUMMARY') body.push(d.children[j]);
+    }
+    if(!body.length) continue;
+    d.__lazy = body;
+    for(var k=0;k<body.length;k++){ d.removeChild(body[k]); }
+  }
+}
+function lazyRestoreDetails(d){
+  if(!d || !d.__lazy) return;
+  var nodes = d.__lazy; d.__lazy = null;
+  for(var i=0;i<nodes.length;i++) d.appendChild(nodes[i]);
+  try{ if(window.ToolUI && ToolUI.paintAll) ToolUI.paintAll(d); }catch(e){}
+  lazyMountDetails(d);
+}
+document.addEventListener('toggle', function(ev){
+  var d = ev.target;
+  if(!d || d.tagName !== 'DETAILS') return;
+  if(d.open) lazyRestoreDetails(d);
+}, true);
+
 function condenseChatBody(){
   if(!autoScrollActive()) return; // 阅读历史时不移除上方消息，避免位置跳动
   var body = document.getElementById('chatBody');
@@ -1438,6 +1487,7 @@ function condenseChatBody(){
     delete _foldedBySid[sid];
     var firstMsg = body.querySelector('.msg');
     while(tmp.firstChild){ body.insertBefore(tmp.firstChild, firstMsg); }
+    lazyMountDetails(body);
     var b2 = document.getElementById('rtCondenseBar'); if(b2) b2.remove();
     body.scrollTop=oldTop+body.scrollHeight-oldHeight;
     _chatScroll.lastTop=body.scrollTop;
@@ -2464,8 +2514,7 @@ function userBusy(){
 }
 function followChatBottom(force){
   var body=document.getElementById('chatBody');
-  /* 【2026-12-02 修「回复完瞬间跳到最顶部」】
-     force=true 是「重绘归位」专用：body.innerHTML=... 那一刻容器高度归零，
+  /* force=true 是「重绘归位」专用：body.innerHTML=... 那一刻容器高度归零，
      浏览器把 scrollTop 钳到 0，这不是用户在滚，是我们在搬 DOM。
      这时如果因为 userBusy()（手指刚离开 400ms 内）直接 return，就等于把用户
      扔在顶部不管了 —— 之后 endTouch 里 chatAtBottom 又是 false，_follow 被打死，
@@ -2473,6 +2522,14 @@ function followChatBottom(force){
      用户真在滚的时候不会有 innerHTML 整片重写，所以这个口子不会被手指抢滚动。 */
   if(!body || !_follow) return;
   if(!force && userBusy()) return;
+  /* 【2026-12-03 修「切会话后往上滚被拽回底部，4 秒后才能自由滚」】
+     真机 + headless 取证（tabs.js 内置 scrollTop 闸门记录）：切会话后 0.7s 内容渲染出来，
+     这时用户已经往上滚到 1057，rAF 的 scheduleChatFollow → followChatBottom 直接
+     `scrollTop = scrollHeight`（12118）把人拽回底部；紧接着 _pin 每 120ms 再钉一次，
+     连写 3 秒 —— 手感就是「4 秒内滚不动」。
+     _follow 为 true 是切换时主动设的，只说明「进去时在底部」，不能证明「用户现在还想贴底」。
+     判据改用位置：当前值已经不等于我们自己上次钉的值，就是用户在滚，放手。 */
+  if(!force && _pinTop!==null && Math.abs(body.scrollTop-_pinTop)>2) return;
   body.scrollTop=body.scrollHeight;
   _chatScroll.lastTop=body.scrollTop;
   hideScrollBtn();
@@ -2483,11 +2540,24 @@ var _settleUntil = 0, _settleT = null;
 var _reshapedAt = 0;
 function _markReshaped(){ _reshapedAt = Date.now(); }
 function _reshapedRecently(){ return Date.now() - _reshapedAt < 5000; }
+/* 【2026-12-03】重绘/切会话后的「沉降钉底」最后一次写下的位置。
+   后面所有自动贴底（followChatBottom 非 force、_settleFollow、rAF 跟随）都拿它当凭据：
+   当前位置已经不等于我们自己钉的那个值 → 用户滚走了，谁都不许再把他拽回底部。 */
+var _pinTop = null;
+function _pinState(){ _pinTop = document.getElementById('chatBody') ? document.getElementById('chatBody').scrollTop : null; }
 function _settleFollow(){
   clearTimeout(_settleT);
   /* 沉降期（重绘后图片一张张解码把高度撑开）这一次贴底同样不能受 userBusy 限制：
      它对应的场景是我们自己刚搬完 DOM，不是用户在滚。 */
-  _settleT = setTimeout(function(){ if(_follow) followChatBottom(true); }, 260);
+  _settleT = setTimeout(function(){
+    if(!_follow) return;
+    var _b=document.getElementById('chatBody');
+    if(!_b) return;
+    /* 【2026-12-03】用户已经滚走（当前值 ≠ 我们钉的值）就别再把他拽回底部 */
+    if(_pinTop!==null && Math.abs(_b.scrollTop-_pinTop)>2) return;
+    followChatBottom(true);
+    _pinState();
+  }, 260);
 }
 function scheduleChatFollow(){
   if(_chatScroll.frame) return;
@@ -2495,6 +2565,7 @@ function scheduleChatFollow(){
     _chatScroll.frame=0;
     positionChatJump();
     followChatBottom();
+    _pinState();
   });
 }
 function scrollChatToBottom(){
@@ -2581,11 +2652,12 @@ function initChatScroll(){
     var at=chatAtBottom(body);
     /* 回弹期间不认「到底了」：手还在动的时候 at 会反复为 true，认了就是抢滚动。
        松手 400ms 后如果确实停在底部，下一次滚动/渲染自然会把它设回 true。 */
-    /* 【2026-12-02】整片重绘（innerHTML=）会让高度瞬间缩水再撑回，
-       这中间的 scroll 不是用户滚出来的。若此时把 _follow 打成 false，
-       之后哪怕内容撑回来也再没人贴底 —— 用户看到的就是「回复完跳到上面去了」。
-       所以重绘后 3 秒内，只要 _follow 还是 true，就无视这次 scroll 的重算。 */
-    if(_follow && !userBusy() && _reshapedRecently()){
+    /* 【2026-12-03 修「切会话后上滚被拽回底部」】这段豁免原本是「重绘后 5 秒内一律不重算
+       _follow」，于是切会话（每次切换都 _markReshaped）后 5 秒里用户怎么往上滚，_follow
+       都赖在 true 上，followChatBottom 每次 rAF 都往底部写 —— 手感就是滚不动。
+       豁免只为挡「高度缩回撑开的假 scroll」，而那种 scroll 的位置与用户滚到的地方不同：
+       只要本次 scroll 的位置不是我们自己钉的 _pinTop，就是人在滚，照常重算。 */
+    if(_follow && !userBusy() && _reshapedRecently() && (_pinTop===null || Math.abs(body.scrollTop-_pinTop)<=2)){
       /* 只跳过 _follow 的重算，滚动锚定与按钮状态照旧维护 */
       body.style.overflowAnchor = 'none';
       hideScrollBtn(); _pushRead();

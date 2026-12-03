@@ -75,7 +75,7 @@
       if(r.usage)state.cb.onUsage?.(r.usage);
       // 2026-11-12：刷新/重连后把还挂着的确认卡补回来（服务端 job.pending_clarify 落盘）。
       // 只在没结束的状态下补，已完结的执行记录里那张卡已经作废。
-      if(!terminal.has(j.status)&&j.pending_clarify){try{window.pwClarifyAsk?.(j.pending_clarify);}catch(e){}}
+      if(!terminal.has(j.status)&&j.pending_clarify){try{window.pwClarifyAsk?.(j.pending_clarify,(j.pending_clarify&&j.pending_clarify.session_id)||state.sid);}catch(e){}}
       if(terminal.has(j.status)){finish(state,j.status,r.error);return;}
       /* 排队那句不写正文（2026-11-13 用户第 44 条）：状态条已经写着「⏳排队中，轮到它会自动开始」，
          底下再挂一行「消息已保存，轮到时会自动执行」就是同一句话说两遍。 */
@@ -91,7 +91,7 @@
       if(p.info)state.cb.onInfo?.(p.info, p);
       // clarify：agent 停下来等选择 → 排队链路里也要出卡片（持久化队列是面板的真实通道，
       // 不走 streamChat/streamChatSSE，所以这里必须单独接一次）
-      if(p.clarify){try{window.pwClarifyAsk?.(p.clarify);}catch(e){}}
+      if(p.clarify){try{window.pwClarifyAsk?.(p.clarify,(p.clarify&&p.clarify.session_id)||state.sid);}catch(e){}}
     }
     if(packet.done)finish(state,packet.status,packet.error);
     updateSend();
@@ -141,7 +141,7 @@
   async function submit(payload, cb) {
     // 2026-11-12：前面那条还挂着一张没人答的确认卡时，新消息会排在它后面一直发不出去。
     // 用户既然发了新消息，就把卡片按「跳过」结掉，让阻塞的线程先收尾。
-    try{if(typeof window.pwClarifyDismissPending==='function')window.pwClarifyDismissPending();}catch(e){}
+    try{if(typeof window.pwClarifyDismissPending==='function')window.pwClarifyDismissPending(undefined,payload.session_id);}catch(e){}
     const id=payload.request_id,existing=subscriptions.get(id);
     if(existing)return;
     const state={id,sid:payload.session_id,cb,text:'',reasoning:'',seq:0,status:'pending',finished:false,failures:0};
@@ -237,6 +237,17 @@
      真消息落盘后由 renderTurn/重绘接管，占位自己退出。 */
   function syncPendingBubbles(live){
     const body=document.getElementById('chatBody');if(!body)return;
+    /* 2026-12-03（主人实测「消息气泡怎么重复了」）：同一个 data-request-id 在 chatBody
+       里出现了两个 .msg.user，一个带 running、一个不带，尺寸位置一模一样叠着。
+       不管是谁插进来的（占位/重建/快照还原/并发两次 renderTurn），这里统一收口：
+       同 id 只留最后一个，多余的摘掉。顺手清掉同 id 的重复助手侧。 */
+    ['user','assistant'].forEach(function(_role){
+      const _seen={};
+      [...body.querySelectorAll('.msg.'+_role+'[data-request-id]')].forEach(function(n){
+        const _id=n.getAttribute('data-request-id');
+        if(_seen[_id]) { try{n.remove();}catch(e){} } else _seen[_id]=1;
+      });
+    });
     const alive={};(live||[]).forEach(j=>{alive[j.id]=j.status==='running'?'running':'queued';});
     [...body.querySelectorAll('.msg.user.pw-queue-ph')].forEach(el=>{
       const id=el.getAttribute('data-request-id');
@@ -485,7 +496,7 @@
       for(const j of jobs){
         if(j.session_id!==currentSession||!j.pending_clarify)continue;
         if(j.status==='done'||j.status==='failed'||j.status==='cancelled')continue;
-        try{window.pwClarifyAsk?.(j.pending_clarify);}catch(e){}
+        try{window.pwClarifyAsk?.(j.pending_clarify,j.session_id);}catch(e){}
       }
       /* 顶栏状态先从队列补，再画消息蒙版 —— 顺序反过来的话 renderAlarms 一抛异常，
          补状态这段就被 catch 吞掉，刷新后顶栏永远是空的。 */

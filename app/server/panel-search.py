@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
 """Read-only search across panel, room and channel conversations.
 
-2026-11-11 性能重写（第 36 项）：
-  旧版对 2 字关键词（「面板」「会话」这种中文最常见长度）走的是
-  `instr(lower(content))` —— 1.8G 的 messages 表全表扫，实测 8.5s 且被
-  7s 超时打断（partial=True），等于每次都白跑一遍还只回 6 条。
-  trigram FTS 只对 >=3 字生效，2 字必然退化，所以这里改成：
-    · >=3 字 → messages_fts_trigram，ORDER BY timestamp DESC LIMIT 200
-    · <3 字  → 先按 last_activity_at 取最近 600 个会话，再只在这些会话里 LIKE
-  两条路径都有 LIMIT，延迟可预期；超时也保留已经拿到的结果，不再整段丢弃。
+2026-12-03 重写：
+  结果横跨面板 JSON 与 state.db，同一当前会话被重复列出，且 state.db 标题为空时
+  回退显示 api_server；热门关键词还因 FTS 命中后 ORDER BY timestamp 触发临时排序，
+  真测达 16 秒。现按会话/消息唯一键去重，并在 FTS 子查询先限 200 个 rowid。
+  三字以上走 trigram；短词走最近 600 会话分批 LIKE。
 """
 import json, sqlite3, sys, time
 from pathlib import Path
@@ -38,6 +35,18 @@ def add(kind, sid, title, body, index, ts, role='assistant', message_id=None):
     out.append(dict(kind=kind, session_id=sid, title=title or '未命名会话',
                     snippet=('…' if start else '') + body[start:end] + ('…' if end < len(body) else ''),
                     message_index=index, message_id=message_id, ts=ts or 0, role=role))
+
+# 双数据源同一个当前 API 会话可能同时存在于面板 JSON 和 state.db。
+# 面板 JSON 是 UI 原生记录，优先保留；数据库命中按消息 ID 或会话内片段去重。
+def dedupe_results(rows):
+    seen = set(); result = []
+    for item in rows:
+        sid = str(item.get('session_id') or '')
+        mid = item.get('message_id')
+        key = (sid, 'message', str(mid)) if mid is not None else (sid, 'snippet', item.get('snippet',''))
+        if key in seen: continue
+        seen.add(key); result.append(item)
+    return result
 
 if not q:
     print('{"results":[],"total":0}'); sys.exit()
@@ -149,15 +158,14 @@ try:
     # 结果集只取决于数据本身，不再取决于当次机器负载。
     if len(q) >= 3:
         query = '"' + q.replace('"', '""') + '"'
-        # 2026-12-02 关键性能修复（deepseek 11.09s → 0.02s）：
-        # 「FTS 表 join messages 再 ORDER BY timestamp」会让 SQLite 对每个 FTS 命中行
-        # 回表读整行（content 是大列），再做外部排序 —— 命中几千行时就是十几秒。
-        # 改成 IN (子查询)：先拿 FTS 的 rowid 集合，再按主键回表、排序、LIMIT。
-        # 实测 0.15s(无排序) / 11.09s(有排序) → 0.02s，且结果集与原来一致。
+    # 查询并获取匹配行 ID，分为三字以上的 FTS 路径和短词路径。
+    if len(q) >= 3:
+        query = '"' + q.replace('"', '""') + '"'
+        # 先由 FTS 截取最多 200 个命中 rowid，再以主键回表筛 role/active；
+        # 不按 timestamp/id 对全部 FTS 命中排序，避免热门词触发临时 B-tree 全量排序。
         sql = ("SELECT m.id, m.timestamp FROM messages m WHERE m.id IN ("
-               "SELECT f.rowid FROM messages_fts_trigram f WHERE messages_fts_trigram MATCH ?) "
-               "AND m.role IN ('user','assistant') AND m.active=1 "
-               "ORDER BY m.timestamp DESC LIMIT " + str(LIMIT))
+               "SELECT f.rowid FROM messages_fts_trigram f WHERE messages_fts_trigram MATCH ? LIMIT " + str(LIMIT) + ") "
+               "AND m.role IN ('user','assistant') AND m.active=1")
         args = (query,)
         try:
             id_rows = list(c.execute(sql, args))
@@ -227,6 +235,7 @@ try:
 except sqlite3.Error:
     partial = True
 
+out = dedupe_results(out)
 out.sort(key=lambda x: x['ts'], reverse=True)
 print(json.dumps({'results': out[offset:offset + 40], 'total': len(out), 'offset': offset,
                   'has_more': offset + 40 < len(out), 'partial': partial, 'capped': capped,

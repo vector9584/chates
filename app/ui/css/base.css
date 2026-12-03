@@ -2109,7 +2109,12 @@ body.bp-restoring #chatBody{opacity:0}
    失败整块染红。颜色全部取主题变量，浅色/深色各一套表面色，不写死 hex。 */
 .tool-cmd.is-cmd,.tool-cmd.is-args,.tool-cmd.is-line,
 .tool-out{white-space:normal;max-height:none;overflow:visible}
-.tool-cmd.is-line{font-family:var(--font);color:var(--text2);border-left:2px solid var(--accent);padding-left:10px}
+/* 2026-12-03（Issue #41 主人报「代码没有正常渲染」）：is-line 是「一行灰字预览」，
+   但兜底路径里 raw 可能带换行（多行 shell/python 片段的 label）。
+   white-space:normal 会把换行全折成空格 —— 多行代码挤成一行 839×113 的长条。
+   改成 pre-wrap + 断词，行数跟原文一致；单行短标签的观感不变。 */
+.tool-cmd.is-line{font-family:var(--font);color:var(--text2);border-left:2px solid var(--accent);padding-left:10px;
+  white-space:pre-wrap;word-break:break-word}
 .tool-cmd.is-cmd{display:flex;gap:0;align-items:stretch;padding:0;background:transparent}
 .tool-cmd.is-args{padding:10px 12px 12px}
 
