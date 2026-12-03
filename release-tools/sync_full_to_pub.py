@@ -51,7 +51,12 @@ PUB_ROOT_FILES = (".env.example", ".gitattributes", ".gitignore", "AGENTS.md",
                   "CLAUDE.md", "CONTRIBUTING.md", "JOURNEY.md", "LICENSE",
                   "NOTICE", "README.md", "RELEASE.md", "UPDATE-LOG.md",
                   "WORK-MEMORY.md", "build-slim.sh", "manifest",
-                  "release-notes.md", "sync-fpk-webdav.sh")
+                  "release-notes.md", "sync-fpk-webdav.sh",
+                  # GitHub Pages 宣传页（pages.yml 只发布这 7 个文件）：
+                  # 自包含单文件，无外链依赖，2026-12-03 敏感扫描零命中
+                  "index.html", "favicon-16.png", "favicon-32.png",
+                  "favicon-180.png", "favicon-192.png", "favicon-512.png",
+                  "favicon.ico")
 # 只在脱敏仓存在的生成物（每次发布重新生成，不回流全量仓）
 PUB_ONLY_GENERATED = {"data-skeleton/.env.example", "release-tools/app-source.json"}
 

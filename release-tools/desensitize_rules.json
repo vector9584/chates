@@ -17,10 +17,9 @@
   "why": "全量仓内部构建流（本机 fpk），公开仓走 release.yml"
  },
  ".github/workflows/pages.yml": {
-  "no_pub": true,
-  "rules": [],
-  "why": "全量仓 Pages 部署流，公开仓不用；且它引用的根 index.html 不在公开包，只会是死配置"
- },
+       "rules": [],
+       "why": "公开仓要它：GitHub Pages 宣传页部署流；index.html 与 6 个 favicon 已进 PUB_ROOT_FILES"
+     },
  ".github/workflows/pr-checks.yml": {
   "no_pub": true,
   "rules": [],
@@ -53,6 +52,34 @@
  "LICENSE": {
   "rules": [],
   "why": "2026-12-03 定口径：两仓统一 GPL-3.0 全文，单真源原样复制；上游 Hermes Agent 的 MIT 声明移入 NOTICE，不再各写一份"
+ },
+ "index.html": {
+  "rules": [],
+  "why": "GitHub Pages 宣传页，自包含单文件；2026-12-03 敏感扫描零命中，原样复制"
+ },
+ "favicon-16.png": {
+  "rules": [],
+  "why": "宣传页图标，二进制原样复制"
+ },
+ "favicon-32.png": {
+  "rules": [],
+  "why": "宣传页图标，二进制原样复制"
+ },
+ "favicon-180.png": {
+  "rules": [],
+  "why": "宣传页图标，二进制原样复制"
+ },
+ "favicon-192.png": {
+  "rules": [],
+  "why": "宣传页图标，二进制原样复制"
+ },
+ "favicon-512.png": {
+  "rules": [],
+  "why": "宣传页图标，二进制原样复制"
+ },
+ "favicon.ico": {
+  "rules": [],
+  "why": "宣传页图标，二进制原样复制"
  },
  "README.md": {
   "opaque": true,
