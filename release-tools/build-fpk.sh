@@ -337,8 +337,13 @@ if [ -f config/ICON_256.PNG ]; then
 fi
 ok "ICON.PNG + ICON_256.PNG"
 
-# 6) LICENSE + wizard
-[ -f LICENSE ] && cp LICENSE "$STAGE/" || true
+# 6) LICENSE + NOTICE + wizard
+# 分发件必须自带许可文本：LICENSE 是本仓 GPL-3.0 正文，NOTICE 是上游 MIT 声明。
+# 少任何一份，拿到 fpk 的人就看不出这份代码从哪来、按什么条款分发（2026-12-03 补）。
+for f in LICENSE NOTICE; do
+  if [ -f "$f" ]; then cp "$f" "$STAGE/"; else die "缺 $f：分发包必须带许可文本"; fi
+done
+ok "LICENSE + NOTICE"
 # wizard 是应用中心的安装引导页（JSON 数组），缺了安装时会少一步说明
 if [ -d wizard ]; then
   mkdir -p "$STAGE/wizard"
@@ -382,7 +387,9 @@ else
   rm -rf "$STAGE/app"
   MEMBERS="app.tgz cmd config manifest ICON.PNG"
   if [ -f "$STAGE/ICON_256.PNG" ]; then MEMBERS="$MEMBERS ICON_256.PNG"; fi
-  if [ -f "$STAGE/LICENSE" ];      then MEMBERS="$MEMBERS LICENSE"; fi
+  for f in LICENSE NOTICE; do
+    if [ -f "$STAGE/$f" ]; then MEMBERS="$MEMBERS $f"; fi
+  done
   if [ -d "$STAGE/wizard" ];       then MEMBERS="$MEMBERS wizard"; fi
   ( cd "$STAGE" && tar czf "$ROOT/$OUT" $MEMBERS ) || die "tar 打包失败"
 fi

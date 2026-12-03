@@ -123,6 +123,13 @@ bash "$ROOT/release-tools/sync-dual.sh"
 RES="electron/resources/chates"
 rm -rf "$RES"; mkdir -p "$RES"/{app,runtime,data}
 
+# 0) 许可文本 —— 与 build-fpk.sh 同一条规矩：分发件必须自带 LICENSE + NOTICE。
+#    必须落进 $RES/app/：pack_payload 只打 ["app","data"] 两组，放 $RES 根会被漏掉。
+for f in LICENSE NOTICE; do
+  [ -f "$f" ] || die "缺 $f：分发包必须带许可文本"
+  cp "$f" "$RES/app/"
+done
+
 # 1) app —— 面板与服务器代码（从真源 app/ 直接拷，不读副本）
 for d in server ui; do
   [ -d "app/$d" ] && cp -a "app/$d" "$RES/app/"

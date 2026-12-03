@@ -185,7 +185,7 @@ function switchTabCore(sid) {
   }
   var body = document.getElementById('chatBody');
   if (body && currentSession && _cacheSane(currentSession, body)) {
-    _chatHTML[currentSession] = body.innerHTML;
+    _chatHTML[currentSession] = _clarifyCapture(currentSession, body);
     /* 光存 HTML 字符串不够（2026-11-20 第六次）：切回来要 innerHTML 重写一遍，
        189 个 img 全部重新解码，高度从 0 一档档撑开 —— 用户说的「切过去一两秒才开始跳」。
        这里把节点本身搬进文档片段存着，切回来直接 append，图片位图还在，一次解码都不用。 */
@@ -273,6 +273,14 @@ function switchTabCore(sid) {
       /* 节点级还原：不重排、不解码，位置也在原样 */
       while (body.firstChild) body.removeChild(body.firstChild);
       body.appendChild(_fragBack);
+      /* 节点级还原只搬来了消息节点：卡片在缓冲区里，得按同一份消息重建一次 */
+      _fragBack = null;
+      try {
+        var _buf = window.pwChatDomCache && window.pwChatDomCache(sid);
+        if (_buf) Array.prototype.slice.call(_buf.children).forEach(function (c) {
+          body.appendChild(c);
+        });
+      } catch (e) {}
       body.setAttribute('data-sid', sid);
       _markReshaped();
       if(window.ToolUI) ToolUI.paintAll(body);
@@ -280,7 +288,7 @@ function switchTabCore(sid) {
       loadSessionMessages(sid, true);
     } else if (cached) {
       // 命中内存快照：立即恢复渲染（0 延迟），后台静默拉取最新消息覆盖，避免显示过期内容
-      body.innerHTML = cached;
+      body.innerHTML = _clarifyJoin(sid, cached);
       body.setAttribute('data-sid', sid);
       _markReshaped();
       _settleUntil = Date.now() + 1600;   /* 快照图重新解码也要沉降，别一张一贴 */
@@ -1074,7 +1082,7 @@ function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
       var anchor=captureScrollAnchor(body);
       var following=autoScrollActive();
       var msgs = dedupeGhostMsgs(s.messages || []);
-      if(!msgs.length){ body.innerHTML = welcomeHTML(); body.setAttribute('data-sid', sid); _markReshaped(); _renderOlderBar(sid); return; }
+      if(!msgs.length){ body.innerHTML = _clarifyJoin(sid, welcomeHTML()); body.setAttribute('data-sid', sid); _markReshaped(); _renderOlderBar(sid); return; }
       if(!_renderedKeys[sid] && !_dimTried[sid]){
         var _pu = [];
         msgs.forEach(function(m){ _pu = _pu.concat(_msgImgUrls(m)); });
@@ -1134,7 +1142,7 @@ function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
           _renderedCount[sid] = msgs.length;
           _renderedKeys[sid] = keys;
           if(window.ToolUI) ToolUI.paintAll(body);
-          _chatHTML[sid] = body.innerHTML;
+          _chatHTML[sid] = _clarifyCapture(sid, body);
           condenseChatBody();
           _renderOlderBar(sid);
           if(!following) restoreScrollAnchor(body, anchor, prevTop); else followChatBottom();
@@ -1167,7 +1175,7 @@ function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
           scheduleChatFollow();
           return;
         }
-        body.innerHTML = newHtml;
+        body.innerHTML = _clarifyJoin(sid, newHtml);
         body.setAttribute('data-sid', sid);
         _markReshaped();
         lazyMountDetails(body);   /* 折叠卡先只留标题，内容等展开再建 */
@@ -1192,7 +1200,7 @@ function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
         });
       } finally { window._pwHistoryRendering = false; }
       if(window.ToolUI) ToolUI.paintAll(body);
-      _chatHTML[sid] = body.innerHTML;  // 回写快照缓存，下次切换 0 延迟
+      _chatHTML[sid] = _clarifyCapture(sid, body);  // 回写快照缓存，下次切换 0 延迟（卡片一起带上）
       _renderedCount[sid] = msgs.length;
       _renderedKeys[sid] = keys;        /* 整片重绘完也要记指纹，否则下次轮询又会重画一遍 */
       /* 顺序反了会白算：折叠「查看更早 N 条」本身会改高度，必须先把折叠做完再还原阅读位置，
@@ -2545,6 +2553,102 @@ function _reshapedRecently(){ return Date.now() - _reshapedAt < 5000; }
    当前位置已经不等于我们自己钉的那个值 → 用户滚走了，谁都不许再把他拽回底部。 */
 var _pinTop = null;
 function _pinState(){ _pinTop = document.getElementById('chatBody') ? document.getElementById('chatBody').scrollTop : null; }
+
+/* ── clarify 卡片的会话归属（2026-12-03 主人四条要求）
+ *
+ * 病根：卡片以前是「append 到当前显示的 chatBody」，而 chatBody 是整片重绘的
+ * （innerHTML = newHtml），一重绘卡片就没了，只能等 4 秒轮询补回来 ——
+ * 看起来就是「选完之后停在会话面板上」「切个会话它跑到别的会话里」。
+ *
+ * 治法：卡片放进「它自己会话」的 HTML 缓存 _chatHTML[sid] 里（带 data-pos 记位置），
+ * 重绘时由 msgHTML 之后的注入步骤原样搬回来。这样：
+ *   ① 归属会话 —— 存在哪个 sid 的缓存里就是谁的，切会话各看各的；
+ *   ② 一气泡多卡 —— 每个卡按自己的 clarify_id 存，互不覆盖；
+ *   ③ 答完 —— 卡片自己变成静态记录（panel-clarify.js finishCard），缓存跟着更新。
+ * 时间顺序：data-pos="flow" 跟在最后一条消息后面（来的时候正流着），
+ *           data-pos="history" 来自已存消息，也接在末尾（它本来就是历史的一部分）。
+ */
+window.pwChatDomCache = function (sid) { return _clarifyBuffers[sid] || null; };
+
+var _clarifyBuffers = {};
+function _clarifyBuffer(sid) {
+  if (!_clarifyBuffers[sid]) {
+    var d = document.createElement('div');
+    d.setAttribute('data-clarify-host', sid);
+    _clarifyBuffers[sid] = d;
+  }
+  return _clarifyBuffers[sid];
+}
+
+/* 重绘 / 快照回写都要走这里。两条不可违反的规矩：
+   ① 缓冲区只存副本（cloneNode），绝不把屏幕上的节点搬走 —— 搬走等于当场把卡片从屏幕上抹掉；
+   ② 返回的 HTML 里剔掉卡片本身，卡片只活在缓冲区这一份，否则「HTML 一份 + 缓冲区一份」切回来就成两张。 */
+function _clarifyCapture(sid, body) {
+  body = body || document.getElementById('chatBody');
+  if (!body) return '';
+  var buf = _clarifyBuffer(sid);
+  Array.prototype.slice.call(body.querySelectorAll('.pw-clarify')).forEach(function (c) {
+    var id = c.getAttribute('data-clarify-id') || '';
+    var ex = id ? buf.querySelector('.pw-clarify[data-clarify-id="' + id + '"]') : null;
+    var copy = c.cloneNode(true);
+    copy.hidden = false;
+    if (ex) buf.replaceChild(copy, ex); else buf.appendChild(copy);
+  });
+  var holder = document.createElement('div');
+  holder.innerHTML = body.innerHTML;
+  Array.prototype.slice.call(holder.querySelectorAll('.pw-clarify')).forEach(function (c) {
+    c.parentNode && c.parentNode.removeChild(c);
+  });
+  return _clarifyJoin(sid, holder.innerHTML);
+}
+window.pwClarifyCapture = _clarifyCapture;
+
+/* 把一个会话的 HTML 拆成「消息段 + 卡片段」，卡片段按 data-pos 插回去 */
+function _clarifySplit(html) {
+  var holder = document.createElement('div');
+  holder.innerHTML = html || '';
+  var cards = [];
+  holder.querySelectorAll('.pw-clarify').forEach(function (c) {
+    var pos = c.getAttribute('data-pos') || 'flow';
+    cards.push({ el: c, pos: pos });
+    c.parentNode && c.parentNode.removeChild(c);
+  });
+  return { msgs: holder.innerHTML, cards: cards };
+}
+function _clarifyJoin(sid, html) {
+  var buf = _clarifyBuffer(sid);
+  if (!buf.children.length) return html;
+  var holder = document.createElement('div');
+  holder.innerHTML = html || '';
+  /* 传进来的 HTML 里万一已经带了卡片，先剔掉，保证同一个 clarify_id 只出现一次 */
+  Array.prototype.slice.call(holder.querySelectorAll('.pw-clarify')).forEach(function (c) {
+    c.parentNode && c.parentNode.removeChild(c);
+  });
+  Array.prototype.slice.call(buf.children).forEach(function (c) {
+    holder.appendChild(c.cloneNode(true));
+  });
+  return holder.innerHTML;
+}
+
+/* 卡片内容变了（插入 / 答完）→ 把当前显示的会话重算一遍缓存 */
+window.pwClarifySnapshot = function (sid) {
+  if (!sid || sid !== currentSession) return;
+  var body = document.getElementById('chatBody');
+  if (!body || body.getAttribute('data-sid') !== sid) return;
+  _chatHTML[sid] = _clarifyCapture(sid, body);
+};
+
+/* 2026-12-03：切走之前先把这一屏的 DOM 连同卡片拍进快照，
+   否则「卡片在会话 A、切到 B 再切回 A」时 A 的缓存里没有卡片，看着像它跑到了 B。
+   openTab 在切换前调一次（幂等，切的就是当前会话时无副作用）。 */
+window.pwClarifyFreezeAll = function () {
+  try { if (currentSession) window.pwClarifySnapshot(currentSession); } catch (e) {}
+};
+
+/* 供 panel-clarify 判断「这个会话现在是不是开着」用。_openTabs 是文件级 var，
+   不是 window 属性，跨文件读不到，所以在这里开一个只读入口。 */
+window._getOpenTabs = function () { return _openTabs || []; };
+window._setOpenTabsForProbe = function (a) { if (Array.isArray(a)) _openTabs = a; };
 function _settleFollow(){
   clearTimeout(_settleT);
   /* 沉降期（重绘后图片一张张解码把高度撑开）这一次贴底同样不能受 userBusy 限制：
@@ -2839,6 +2943,8 @@ function switchTab(sid){
 }
 function openTab(sid){
   var ch = window.chatChannel, was = ch ? !!ch.active : false;
+  /* 切走前把当前会话（含卡片）拍进快照，切回来才原样还在 */
+  try { if (sid !== currentSession) window.pwClarifyFreezeAll && window.pwClarifyFreezeAll(); } catch (e) {}
   if (ch) ch.leave();
   var r = openTabCore(sid);
   if (was && ch) {ch.afterSwitch(sid); window.dispatchEvent(new Event('panel-session-changed'));}

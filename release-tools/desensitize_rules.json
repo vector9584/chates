@@ -12,16 +12,19 @@
   "why": "公开仓单独维护 PR 模板"
  },
  ".github/workflows/Build_fnos-hermes-agent.yml": {
+  "no_pub": true,
   "rules": [],
   "why": "全量仓内部构建流（本机 fpk），公开仓走 release.yml"
  },
  ".github/workflows/pages.yml": {
+  "no_pub": true,
   "rules": [],
-  "why": "全量仓 Pages 部署流，公开仓不用"
+  "why": "全量仓 Pages 部署流，公开仓不用；且它引用的根 index.html 不在公开包，只会是死配置"
  },
  ".github/workflows/pr-checks.yml": {
+  "no_pub": true,
   "rules": [],
-  "why": "全量仓 PR 检查流，公开仓不用"
+  "why": "全量仓 PR 检查流，公开仓不用；它引用 dev/ 三个脚本，公开仓没有该目录"
  },
  ".github/workflows/release.yml": {
   "rules": [],
@@ -39,9 +42,17 @@
   "opaque": true,
   "why": "全量仓为开发手册，公开仓为使用者说明，内容不同步"
  },
+ "CONTRIBUTING.md": {
+  "rules": [],
+  "why": "2026-12-03 重写为本项目贡献规矩（上游内核贡献单独一节指路），两仓同一份，原样复制"
+ },
+ "NOTICE": {
+  "rules": [],
+  "why": "上游 MIT 声明与本仓 GPL-3.0 的关系说明，两仓同一份"
+ },
  "LICENSE": {
-  "opaque": true,
-  "why": "许可文本两仓不同（全量仓 GPL-3.0 继承上游，公开仓短文本）——待主人确认口径"
+  "rules": [],
+  "why": "2026-12-03 定口径：两仓统一 GPL-3.0 全文，单真源原样复制；上游 Hermes Agent 的 MIT 声明移入 NOTICE，不再各写一份"
  },
  "README.md": {
   "opaque": true,
@@ -227,6 +238,10 @@
   "rules": [],
   "why": "聊天气泡样式，纯 CSS 无实例差异，原样复制"
  },
+ "app/ui/css/panel-clarify.css": {
+  "rules": [],
+  "why": "澄清卡片样式；无隐私内容，原样复制"
+ },
  "app/ui/css/panel-durable.css": {
   "rules": [],
   "why": "2026-12-01 补登记：此前未登记导致同步静默跳过（全量直出，无敏感内容）"
@@ -335,6 +350,10 @@
  "app/ui/js/panel-maintenance-ui.js": {
   "rules": [],
   "why": "维护页渲染逻辑两侧一致"
+ },
+ "app/ui/js/panel-model-v2-sheets.js": {
+  "rules": [],
+  "why": "模型配置抽屉；无实例路径与凭据，原样复制"
  },
  "app/ui/js/panel-model-v2-pages.js": {
   "rules": [],

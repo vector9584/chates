@@ -146,7 +146,10 @@ try:
     except sqlite3.Error: partial = True
 
     got = 0
-    cols = "s.id,COALESCE(s.title,s.display_name,s.source),m.content,m.id,m.timestamp,m.role"
+    # 2026-12-03：标题不再回退到 s.source。419 个 api_server 会话没有标题，
+    # 回退成 source 让结果里出现一整屏同名的「api_server」，看着像重复内容。
+    # 这里留空，末尾用首条用户消息兜底（见 backfill_titles）。
+    cols = "s.id,COALESCE(s.title,s.display_name,''),m.content,m.id,m.timestamp,m.role"
     # 2026-12-02 修「同样搜同一个词，结果条数每次都不同」：
     # 原来是「FTS join messages join sessions + ORDER BY timestamp DESC + 读正文」一条 SQL，
     # 正文是超大列（单行可达 27KB），负载高时 2 秒进度回调会在排序/读列中途把它打断，
@@ -182,7 +185,7 @@ try:
             _ph = ','.join('?' * len(_chunk))
             try:
                 rows.extend(c.execute(
-                    "SELECT m.id,m.content,s.id,COALESCE(s.title,s.display_name,s.source),m.timestamp,m.role "
+                    "SELECT m.id,m.content,s.id,COALESCE(s.title,s.display_name,''),m.timestamp,m.role "
                     "FROM messages m JOIN sessions s ON s.id=m.session_id WHERE m.id IN (" + _ph + ")", _chunk))
             except sqlite3.OperationalError:
                 partial = True
@@ -236,7 +239,53 @@ except sqlite3.Error:
     partial = True
 
 out = dedupe_results(out)
+
+# ── 3. 无标题会话兜底 ─────────────────────────────────────────────
+# state.db 里 419 个 api_server 会话 title/display_name 都是空。原来回退成
+# source 名，搜索结果里就出现一整屏同名的「api_server」——用户以为重复了，
+# 其实是不同会话。这里用该会话首条用户消息的前 40 字当标题，一次 IN 查询
+# 最多 60 个会话，实测 5ms 内。
+def backfill_titles(rows, conn_factory):
+    nameless = sorted({r['session_id'] for r in rows
+                       if not str(r.get('title') or '').strip()
+                       or str(r.get('title')) == '未命名会话'})
+    if not nameless: return
+    names = {}
+    try:
+        c2 = conn_factory()
+        chunk = nameless[:60]
+        ph = ','.join('?' * len(chunk))
+        for sid, content in c2.execute(
+                "SELECT session_id, content FROM messages WHERE session_id IN (" + ph + ")"
+                " AND role='user' AND active=1 ORDER BY timestamp", chunk):
+            if sid in names: continue
+            t = text(content).strip().replace('\n', ' ')
+            t = ' '.join(t.split())
+            if t: names[sid] = t[:40] + ('…' if len(t) > 40 else '')
+        c2.close()
+    except sqlite3.Error:
+        pass
+    for r in rows:
+        if not str(r.get('title') or '').strip() or str(r.get('title')) == '未命名会话':
+            r['title'] = names.get(r['session_id']) or '未命名会话'
+
+backfill_titles(out, lambda: sqlite3.connect('file:' + str(root / 'state.db') + '?mode=ro',
+                                             uri=True, timeout=2))
 out.sort(key=lambda x: x['ts'], reverse=True)
+
+# ── 4. 一个会话一行 ────────────────────────────────────────────────
+# 「搜索所有会话」原来按消息出结果：同一个会话最多刷 10 条，标题又都一样，
+# 一屏看下去就是「重复内容」。改成按会话聚合，只留最新一条命中，
+# 该会话总共命中几处记在 hits 上（前端可显示「共 N 处」）。
+_grouped = {}
+for _r in out:
+    _sid = _r['session_id']
+    if _sid in _grouped:
+        _grouped[_sid]['hits'] += 1
+    else:
+        _r['hits'] = 1
+        _grouped[_sid] = _r
+out = list(_grouped.values())
 print(json.dumps({'results': out[offset:offset + 40], 'total': len(out), 'offset': offset,
                   'has_more': offset + 40 < len(out), 'partial': partial, 'capped': capped,
                   'note': db_note},

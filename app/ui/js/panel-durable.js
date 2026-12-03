@@ -492,9 +492,12 @@
            ① panel-clarify.js 还没加载完，快照先到，window.pwClarifyAsk 是 undefined；
            ② 卡片已经画好，又被某次 chatBody 重绘冲掉；
            ③ 事件流没把 clarify 那帧送到。
-         队列每 4 秒就带着 pending_clarify 回来，以它为准补一次，ask() 自己按 clarify_id 去重。 */
+         队列每 4 秒就带着 pending_clarify 回来，以它为准补一次，ask() 自己按 clarify_id 去重。
+         【2026-12-03 主人第 1 条】原来这里只要 j.session_id===currentSession，
+         别的会话挂着的提问永远补不回来（切过去也没有）。现在凡已打开的标签都补，
+         ask() 自己会把卡片挂进对应会话的 DOM / 缓存里，不会串到当前屏幕。 */
       for(const j of jobs){
-        if(j.session_id!==currentSession||!j.pending_clarify)continue;
+        if(!j.pending_clarify)continue;
         if(j.status==='done'||j.status==='failed'||j.status==='cancelled')continue;
         try{window.pwClarifyAsk?.(j.pending_clarify,j.session_id);}catch(e){}
       }
@@ -872,7 +875,7 @@
        1s 最多快照一次；收尾/切会话那几处仍然强制写，切走再回来不会丢内容。 */
     if(autoScrollActive())followChatBottom();
     var _now=Date.now();
-    if(!_chatSnapAt[view.sid]||_now-_chatSnapAt[view.sid]>1000){_chatHTML[view.sid]=body.innerHTML;_chatSnapAt[view.sid]=_now;}
+    if(!_chatSnapAt[view.sid]||_now-_chatSnapAt[view.sid]>1000){_chatHTML[view.sid]=(window.pwClarifyCapture?window.pwClarifyCapture(view.sid,body):body.innerHTML);_chatSnapAt[view.sid]=_now;}
   }
   document.addEventListener('hermes:display',function(){views.forEach(view=>{view.toolSignature=null;var node=document.querySelector('.msg.assistant[data-request-id="'+view.id+'"] .durable-tools');if(node)node.replaceChildren();renderTurn(view);});});
   // Discord 式状态文案：动词 + 目标（"读取 index.html" / "运行代码 import subprocess…"）

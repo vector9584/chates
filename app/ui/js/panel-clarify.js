@@ -16,10 +16,12 @@
   var answeredKey = 'panel-clarify-answered-v1';
   function answeredSet() { try { return JSON.parse(localStorage.getItem(answeredKey) || '{}') || {}; } catch (e) { return {}; } }
   function rememberAnswered(id) { try { var s = answeredSet(); s[id] = Date.now(); localStorage.setItem(answeredKey, JSON.stringify(s)); } catch (e) {} }
+  /* 2026-12-03：卡片物理上已经跟着自己会话走（存在各自会话的快照里），
+     切换会话时 DOM 整片换掉，不需要再按 currentSession 去 hidden 别的卡片。
+     残留的 hidden 一律解除，否则从旧缓存搬回来的卡会一直看不见。 */
   window.addEventListener('panel-session-changed', function () {
-    var sid = (typeof window.currentSession === 'string') ? window.currentSession : '';
     document.querySelectorAll('.pw-clarify[data-session-id]').forEach(function (card) {
-      card.hidden = card.getAttribute('data-session-id') !== sid;
+      if (card.hidden) card.hidden = false;
     });
   });
 
@@ -45,10 +47,21 @@
     var foot = card.querySelector('.pw-clarify-foot');
     if (foot) foot.remove();
     card.classList.add('is-done');
+    /* 答完就不是「需要你确认」了：换成静态记录头（问题本身保留，方便事后回看问了什么）。
+       2026-12-03 主人第 3 条：卡片选项消失，留下一条可读的记录。 */
+    var badge = card.querySelector('.pw-clarify-badge');
+    if (badge) { badge.textContent = '已确认'; badge.classList.add('is-done'); }
+    var mode = card.querySelector('.pw-clarify-mode');
+    if (mode) mode.remove();
+    card.setAttribute('role', 'note');
+    card.removeAttribute('aria-label');
+    /* 答完状态跟着卡片走：切走再切回、或重绘后从缓存搬回来，仍是「已确认」而不是又问一遍。
+       缓存在提交前就更新一次（幂等），提交失败回滚时再拍一次。 */
     var done = document.createElement('div');
     done.className = 'pw-clarify-done';
     done.innerHTML = '<span class="pw-clarify-done-mark">✓</span>' + esc(summary);
     card.appendChild(done);
+    try { window.pwClarifySnapshot && window.pwClarifySnapshot(card.getAttribute('data-session-id')); } catch (e) {}
   }
 
   function submit(card, body) {
@@ -97,16 +110,35 @@
       '</label>';
   }
 
-  function ask(clarify, sid) {
+  function ask(clarify, sid, opts) {
     if (!clarify || !clarify.clarify_id) return;
     sid = sid || clarify.session_id || '';
+    if (!sid) return;
+    var fromHistory = !!(opts && opts.fromHistory);
+    /* 2026-12-03 主人第 1 条：卡片归各自的会话。
+       以前这里要求「本卡片的会话 == 当前打开的会话」，别的会话的提问直接丢掉；
+       现在只要它属于一个已打开的标签就收下，先 hidden 挂着，切过去才显示。
+       卡片一律从所在会话的缓存直接挂进 DOM（而不是渲染在「当前正在显示的那个会话」下面）。 */
+    var openTabs = [];
+    try {
+      openTabs = Array.isArray(window._getOpenTabs && window._getOpenTabs()) && window._getOpenTabs().length
+        ? window._getOpenTabs()
+        : (Array.isArray(window._openTabs) ? window._openTabs : []);
+    } catch (e) {}
     var activeSid = (typeof window.currentSession === 'string') ? window.currentSession : '';
-    if (!sid || !activeSid || sid !== activeSid) return;
+    var known = (sid === activeSid) || openTabs.indexOf(sid) !== -1;
+    if (!known) return;
     if (answeredSet()[clarify.clarify_id]) return;
     var body = document.getElementById('chatBody');
     if (!body) return;
-    // 同一个 clarify 重复推送（重连/回放）只渲染一次
-    if (body.querySelector('.pw-clarify[data-clarify-id="' + clarify.clarify_id + '"]')) return;
+    /* 判「这一屏是不是这个会话」不能只认 data-sid 属性：首次进入会话时主循环还没跑过，
+       属性是空的，卡片会被当成「本会话没渲染过」直接丢掉。三个信号任一命中即可。 */
+    var shownBody = (body.getAttribute('data-sid') === sid || sid === activeSid
+      || (activeSid === '' && body.querySelector('.msg'))) ? body : null;
+    var docCache = (typeof window.pwChatDomCache === 'function') ? window.pwChatDomCache(sid) : null;
+    if (!shownBody && !docCache) return;   /* 这个会话没渲染过：切过去时由快照补挂 */
+    // 同一个 clarify 重复推送（重连/回放）只渲染一次（显示中的 DOM 与缓存容器各查一次）
+    if ((shownBody || docCache).querySelector('.pw-clarify[data-clarify-id="' + clarify.clarify_id + '"]')) { return; }
 
     var id = 'c' + (++SEQ);
     var choices = Array.isArray(clarify.choices) ? clarify.choices.map(function (c) { return String(c); }).filter(function (c) { return c.trim(); }) : [];
@@ -117,7 +149,7 @@
     card.className = 'pw-clarify pw-clarify-' + kind;
     card.setAttribute('data-clarify-id', clarify.clarify_id);
     card.setAttribute('data-session-id', sid);
-    card.hidden = sid !== activeSid;
+    card.hidden = false;   /* 卡片已经放进它自己会话的容器里了，不需要再按当前会话 hidden */
     card.setAttribute('role', 'group');
     card.setAttribute('aria-label', '需要你确认的问题');
 
@@ -156,15 +188,9 @@
       });
     }
 
-    // 单选：点选项直接提交，少一次点击（多选/开放仍需点提交）
-    if (kind === 'single') {
-      card.querySelectorAll('.pw-clarify-opts > .pw-clarify-opt > input[type="radio"]').forEach(function (r) {
-        r.addEventListener('change', function () {
-          if (!r.checked) return;
-          submit(card, { clarify_id: clarify.clarify_id, response: r.value });
-        });
-      });
-    }
+    /* 单选不再「点一下就提交」。以前点普通选项会直接提交，可点「其他（自己填）」那行时
+       radio 先被勾上、change 立刻触发，提交上去的是字面量 __other__，用户一个字还没打。
+       现在三种形态统一走「提交」按钮：它才读得到其他框里的真实文字。 */
 
     var btn = card.querySelector('.pw-clarify-submit');
     if (btn) {
@@ -209,22 +235,38 @@
       setTimeout(function () { try { taEl.focus(); } catch (e) {} }, 30);
     }
 
-    /* 2026-12-02：卡片插在「已经写出来的正文」之后、「后面还要写的正文」之前。
-       以前直接 append 到 chatBody 末尾：整轮回复还在流的时候它一直占着最底部，
-       新正文只能往上长，用户怎么滚都到不了底，还以为是输入框把消息挡住了。 */
+    /* 2026-12-03：插进「这张卡片所属会话」的 DOM 里，不是当前屏幕上那个会话。
+       会话正在显示 → 按 position 插在对应位置；没在显示 → 进缓存片段，切过去就在。
+       position = 'history'：来自已存消息，直接接到末尾（它本来就是历史的一部分）。 */
+    var isShown = !!shownBody;
+    var target = isShown ? body : docCache;
+    try { window.__pwcT = (window.__pwcT || []).concat([{sid: clarify.clarify_id, shown: isShown, sameBody: body === document.getElementById('chatBody'), targetIsBody: target === document.getElementById('chatBody'), targetTag: target ? target.nodeName : 'null', tgtKids: target ? target.childNodes.length : -1}]); } catch (e) {}
+    card.setAttribute('data-pos', fromHistory ? 'history' : 'flow');
     var _anchor = null;
-    try {
-      if (typeof window.pwClarifyAnchor === 'function') _anchor = window.pwClarifyAnchor(window.currentSession);
-    } catch (e) {}
-    if (_anchor && _anchor.parentNode === body) body.insertBefore(card, _anchor);
-    else body.appendChild(card);
-    scrollToBottom();
-    /* 卡片在等人，不是模型在算：把状态条从「正在回复 Ns」换成「等你选一个」，
-       否则用户看着计时器一直涨，以为我卡死了。选完/超时后正常的工具事件会覆盖它。 */
-    try { if (window.genBarShow) window.genBarShow('ask'); } catch (e) {}
-    try {
-      if (window.matchMedia && window.matchMedia('(max-width: 760px)').matches && taEl) taEl.focus();
-    } catch (e) {}
+    if (isShown && !fromHistory) {
+      try {
+        if (typeof window.pwClarifyAnchor === 'function') _anchor = window.pwClarifyAnchor(window.currentSession);
+      } catch (e) {}
+    }
+    if (!_anchor) {
+      /* 拿不到锚点宁可自己造一个隐形插槽：insertBefore 需要参照节点，
+         有子节点时是原子操作，没有就自己造一个。 */
+      var mk = document.createElement('span');
+      mk.style.display = 'none';
+      target.appendChild(mk);
+      _anchor = mk;
+    }
+    target.insertBefore(card, _anchor.nextSibling);
+    if (isShown) {
+      scrollToBottom();
+      /* 卡片在等人，不是模型在算：把状态条从「正在回复 Ns」换成「等你选一个」，
+         否则用户看着计时器一直涨，以为我卡死了。选完/超时后正常的工具事件会覆盖它。 */
+      try { if (window.genBarShow) window.genBarShow('ask'); } catch (e) {}
+      try {
+        if (window.matchMedia && window.matchMedia('(max-width: 760px)').matches && taEl) taEl.focus();
+      } catch (e) {}
+    }
+    try { window.pwClarifySnapshot && window.pwClarifySnapshot(sid); } catch (e) {}
   }
 
   window.pwClarifyAsk = ask;

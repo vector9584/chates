@@ -596,7 +596,7 @@ function sendRaw(text){
         if(!Object.keys(_genToolRunningIds).length) setBubbleStatus(asst,'generating');
         /* 流式期间就把标记抽掉，别等 onDone —— 流被硬掐断时 onDone 根本不来，
            标记会原样留在正文底部（2026-11-13 用户实测）。chip 同步补上。 */
-        _throttledRender(sid, function(){ var _sg = splitSysMarkers(fullText.slice(_tailFrom)); mdEl.innerHTML = renderMarkdown(_sg.text, true); setBubbleFlags(asst, _sg.flags); if(autoScrollActive()) followChatBottom(); _chatHTML[sid] = body.innerHTML; }, 100);
+        _throttledRender(sid, function(){ var _sg = splitSysMarkers(fullText.slice(_tailFrom)); mdEl.innerHTML = renderMarkdown(_sg.text, true); setBubbleFlags(asst, _sg.flags); if(autoScrollActive()) followChatBottom(); _chatHTML[sid] = (window.pwClarifyCapture ? window.pwClarifyCapture(sid, body) : body.innerHTML); }, 100);
         // 流式语音朗读：自动朗读开启时边生成边逐句朗读（首个 delta 打开 WS，增量持续喂给服务端按句合成）
         if(localStorage.getItem('fnos-voice-autoplay') === '1'){
           if(!_voiceStream.active){ _voiceStreamOpen(); }
@@ -617,7 +617,7 @@ function sendRaw(text){
         }
         rb.querySelector('.reasoning-text').textContent += r;
         rb.scrollTop = rb.scrollHeight;
-        _throttledRender(sid + '::reason', function(){ if(autoScrollActive()) followChatBottom(); _chatHTML[sid] = body.innerHTML; }, 150);
+        _throttledRender(sid + '::reason', function(){ if(autoScrollActive()) followChatBottom(); _chatHTML[sid] = (window.pwClarifyCapture ? window.pwClarifyCapture(sid, body) : body.innerHTML); }, 150);
       },
       onTool: function(tp){
         // 状态条与工具执行实时同步：按工具类型显示（Agent/写代码/搜索/浏览…），全部完成→恢复思考/回复
@@ -655,7 +655,7 @@ function sendRaw(text){
           toolList.appendChild(chip);
           updateToolSummary();
           if(autoScrollActive()) followChatBottom();
-          _chatHTML[sid] = body.innerHTML;
+          _chatHTML[sid] = (window.pwClarifyCapture ? window.pwClarifyCapture(sid, body) : body.innerHTML);
           return;
         }
         var id = tp.toolCallId || tp.tool || 'tool';
@@ -682,7 +682,7 @@ function sendRaw(text){
         if(_chat.tools_collapse && window.ToolUI) ToolUI.defaultClosed(toolBox); // 强制折叠只在用户没点过时生效
         if(_chat.tools_hidden) toolBox.style.display='none';
         if(autoScrollActive()) followChatBottom();
-        _chatHTML[sid] = body.innerHTML;
+        _chatHTML[sid] = (window.pwClarifyCapture ? window.pwClarifyCapture(sid, body) : body.innerHTML);
       },
       onInfo: function(i){
         if(!i) return;
@@ -706,7 +706,7 @@ function sendRaw(text){
           }
         }
         followChatBottom();
-        _chatHTML[sid] = body.innerHTML;
+        _chatHTML[sid] = (window.pwClarifyCapture ? window.pwClarifyCapture(sid, body) : body.innerHTML);
       },
       onUsage: function(u){
         if(!u) return;
@@ -717,7 +717,7 @@ function sendRaw(text){
           meta.textContent = chatSenderName()+' · '+fmtDateTime(Date.now())+' · ' + t + ' tokens';
         }
       },
-      onError: function(err){ var _raw = String(err||''); var _needCfg = /No inference provider configured/i.test(_raw); var _html = _needCfg ? '⚠ 尚未配置模型服务：请先到「模型」页添加模型供应商并填写 API Key。<br><span style="font-size:11px;opacity:.8">（网关返回：'+esc(_raw)+'）</span>' : '⚠ '+esc(_raw); mdEl.innerHTML = '<span class="error-text">'+_html+'</span>' + (_needCfg ? '<div style="margin-top:8px"><button onclick="gotoProviderConfig()" style="padding:5px 12px;border-radius:8px;border:1px solid var(--red);background:transparent;color:var(--red);cursor:pointer;font-size:12px">去配置模型 →</button></div>' : ''); if(_needCfg) renderConfigBanner(); genBarDone('error','回复出错', null, sid); _tabStreaming[sid]=false; renderSessionTabs(); clearBubbleStatus(asst,0); _chatHTML[sid] = body.innerHTML; _voiceStreamStop(); },
+      onError: function(err){ var _raw = String(err||''); var _needCfg = /No inference provider configured/i.test(_raw); var _html = _needCfg ? '⚠ 尚未配置模型服务：请先到「模型」页添加模型供应商并填写 API Key。<br><span style="font-size:11px;opacity:.8">（网关返回：'+esc(_raw)+'）</span>' : '⚠ '+esc(_raw); mdEl.innerHTML = '<span class="error-text">'+_html+'</span>' + (_needCfg ? '<div style="margin-top:8px"><button onclick="gotoProviderConfig()" style="padding:5px 12px;border-radius:8px;border:1px solid var(--red);background:transparent;color:var(--red);cursor:pointer;font-size:12px">去配置模型 →</button></div>' : ''); if(_needCfg) renderConfigBanner(); genBarDone('error','回复出错', null, sid); _tabStreaming[sid]=false; renderSessionTabs(); clearBubbleStatus(asst,0); _chatHTML[sid] = (window.pwClarifyCapture ? window.pwClarifyCapture(sid, body) : body.innerHTML); _voiceStreamStop(); },
       onDone: function(aborted){
         _flushStreamRender(sid); _flushStreamRender(sid + '::reason');
         _tabStreaming[sid]=false; renderSessionTabs();
@@ -790,7 +790,7 @@ function sendRaw(text){
         if(_tailFrom > 0 && !_finalText.trim() && !toolCount && asst.parentNode){
           asst.parentNode.removeChild(asst);
         }
-        _chatHTML[sid] = body.innerHTML;  // 完成后同步缓存
+        _chatHTML[sid] = (window.pwClarifyCapture ? window.pwClarifyCapture(sid, body) : body.innerHTML);  // 完成后同步缓存
         condenseChatBody();
         loadSessions();
 

@@ -822,6 +822,10 @@
        用户改完基础名点保存，后缀由保存那一步重新拼，不会越存越长。 */
     var savedKeyLabels = members.map(function (m) { return m.key_label || ''; });
     var nameI = input(editing ? nameBase(self.name || '', savedKeyLabels) : (seed.name || ''), '例如 ZeroAPI');
+    /* 2026-12-03：倍率原来靠前端从名字尾巴正则抠（「… 0.23x」），用户换个
+       命名法就整批没了 —— 属于替用户规定命名。改成显式字段：填了就显示在
+       卡片价格小标上，不填就不显示。内核完全不读它，纯备注。 */
+    var multI = input(editing ? String(self.multiplier || '') : '', '例如 0.23x（可留空）');
     /* 地址提示：以前只有一句「不含查询参数的 HTTP/HTTPS 地址」，用户对着
        「https://api.example.com/v1」这个占位符猜不透末尾那截要不要自己加
        （2026-11-29 原话：「这个还得我自己拼 /v1，选不同的模式真的有用吗」）。
@@ -894,6 +898,7 @@
 
     sheet.body.append(field('官方服务商', presetSel, '选官方厂商自动填好地址和协议并锁住地址；中转站 / 自建端点选「自定义」'));
     sheet.body.append(field('服务名称', nameI, '同一服务商的多把密钥共用这个名字', true));
+    sheet.body.append(field('倍率', multI, '填了就显示在卡片上，留空则不显示。内核不读它，纯给自己标价'));
     sheet.body.append(urlField);
     /* 协议不是摆设：它决定请求长什么样、用哪个鉴权头 ——
        chat_completions = POST /chat/completions + Authorization: Bearer
@@ -1109,7 +1114,7 @@
            后端 patch() 对 request_extra 在「整卡广播」之前就落进 shared，
            所以下面每一把密钥都会写进 providers.<id>.extra_body，不会漏。 */
         var dsEditExtra = mp && mp.deepseekExtra ? mp.deepseekExtra() : null;
-        var editChanges = { name: name, base_url: url, api_mode: modeSel.value };
+        var editChanges = { name: name, base_url: url, api_mode: modeSel.value, multiplier: String(multI.value || '').trim() };
         if (dsEditExtra !== null && dsEditExtra !== undefined) editChanges.request_extra = dsEditExtra;
         try {
           var saved = await M.mutate({
@@ -1183,6 +1188,7 @@
         made = await M.mutate({
           action: 'create',
           changes: { name: name, base_url: url, api_mode: modeSel.value,
+                     multiplier: String(multI.value || '').trim(),
                      key_label: plan[0].label,
                      credential: { action: 'replace', value: plan[0].value },
                      models: plan[0].models },
@@ -1203,7 +1209,8 @@
         try {
           var more = await M.mutate({
             action: 'group_update', id: newId,
-            changes: { name: name, base_url: url, api_mode: modeSel.value },
+            changes: { name: name, base_url: url, api_mode: modeSel.value,
+                       multiplier: String(multI.value || '').trim() },
             keys: plan.map(function (x, idx) {
               return { id: idx === 0 ? newId : '', key_label: x.label,
                        credential: { action: 'replace', value: x.value }, models: x.models };

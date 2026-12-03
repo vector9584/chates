@@ -39,6 +39,16 @@
   letter-spacing: .02em;
 }
 
+/* 答完之后这张卡是「记录」不是「提问」：牌子转绿、整体收一档，
+   一眼能看出这条已经过去了（2026-12-03 主人第 3 条）。 */
+.pw-clarify-badge.is-done {
+  color: #1a9d55;
+  background: rgba(26, 157, 85, .12);
+}
+.pw-clarify.is-done .pw-clarify-q {
+  opacity: .82;
+}
+
 .pw-clarify-mode {
   font-size: 11px;
   color: var(--text3, #8a8f98);

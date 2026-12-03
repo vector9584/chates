@@ -49,9 +49,9 @@ PUB_DIRS = ("app", "cmd", "config", "data-skeleton", "docs", "electron",
             "win", "wizard", ".github")
 PUB_ROOT_FILES = (".env.example", ".gitattributes", ".gitignore", "AGENTS.md",
                   "CLAUDE.md", "CONTRIBUTING.md", "JOURNEY.md", "LICENSE",
-                  "README.md", "RELEASE.md", "UPDATE-LOG.md", "WORK-MEMORY.md",
-                  "build-slim.sh", "manifest", "release-notes.md",
-                  "sync-fpk-webdav.sh")
+                  "NOTICE", "README.md", "RELEASE.md", "UPDATE-LOG.md",
+                  "WORK-MEMORY.md", "build-slim.sh", "manifest",
+                  "release-notes.md", "sync-fpk-webdav.sh")
 # 只在脱敏仓存在的生成物（每次发布重新生成，不回流全量仓）
 PUB_ONLY_GENERATED = {"data-skeleton/.env.example", "release-tools/app-source.json"}
 
@@ -155,11 +155,12 @@ def apply_one(k: str, rules: dict) -> None:
 
 def diff_report(rules: dict):
     a, b = scan(FULL), scan(PUB)
-    only_full = sorted(k for k in a if k not in b)
-    only_pub = sorted(k for k in b if k not in a)
+    no_pub = {k for k in set(a) | set(b) if is_no_pub(k, rules)}
+    only_full = sorted(k for k in a if k not in b and k not in no_pub)
+    only_pub = sorted(k for k in b if k not in a and k not in no_pub)
     differ = []
     for k in sorted(a):
-        if k in b and sha(a[k]) != sha(b[k]):
+        if k in b and k not in no_pub and sha(a[k]) != sha(b[k]):
             differ.append(k)
     return only_full, only_pub, differ
 
@@ -170,6 +171,22 @@ def covered(rel: str, rules: dict) -> bool:
         return True
     for key in rules:
         if key.endswith("/") and rel.startswith(key):
+            return True
+    return False
+
+
+def is_no_pub(rel: str, rules: dict) -> bool:
+    """标了 no_pub=true 的路径「不进公开包」：全量仓留着，公开仓不该有。
+
+    2026-12-03：原来只在 why 里写「公开仓不用」，可 rules:[] 的语义是原样复制，
+    于是 pages.yml / pr-checks.yml / Build_fnos-hermes-agent.yml 三个内部流被搬进
+    公开仓——它们引用的根 index.html 与 dev/ 脚本在那边根本不存在，PR 检查与 Pages
+    部署长期是死配置。语义必须落成字段，不能靠备注。"""
+    meta = rules.get(rel)
+    if meta and meta.get("no_pub") is True:
+        return True
+    for key, m in rules.items():
+        if key.endswith("/") and rel.startswith(key) and m.get("no_pub") is True:
             return True
     return False
 
@@ -302,6 +319,11 @@ def main() -> int:
         return 0 if not bad else 1
 
     copied = 0
+    # no_pub：全量仓有、公开仓不该有 —— 已经躺在那儿的就移出
+    for k in sorted(scan(PUB)):
+        if is_no_pub(k, rules):
+            os.unlink(os.path.join(PUB, k))
+            print(f"   [移出公开包] {k}")
     unregistered = []
     for k in only_full + differ:
         if k not in rules:
