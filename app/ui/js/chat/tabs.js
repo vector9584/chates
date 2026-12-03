@@ -2569,6 +2569,9 @@ function _pinState(){ _pinTop = document.getElementById('chatBody') ? document.g
  *           data-pos="history" 来自已存消息，也接在末尾（它本来就是历史的一部分）。
  */
 window.pwChatDomCache = function (sid) { return _clarifyBuffers[sid] || null; };
+/* 会话还没挂过缓存时也要能拿到（拿到就是空容器，卡片先存进去，切过去由 _clarifyJoin 带出来）。
+   没有这个入口，没打开的会话推来的卡片会被直接丢掉——等于「卡不属于它的会话」。 */
+window.pwChatDomCacheEnsure = function (sid) { return sid ? _clarifyBuffer(sid) : null; };
 
 var _clarifyBuffers = {};
 function _clarifyBuffer(sid) {

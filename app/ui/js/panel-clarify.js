@@ -126,8 +126,6 @@
         : (Array.isArray(window._openTabs) ? window._openTabs : []);
     } catch (e) {}
     var activeSid = (typeof window.currentSession === 'string') ? window.currentSession : '';
-    var known = (sid === activeSid) || openTabs.indexOf(sid) !== -1;
-    if (!known) return;
     if (answeredSet()[clarify.clarify_id]) return;
     var body = document.getElementById('chatBody');
     if (!body) return;
@@ -135,8 +133,14 @@
        属性是空的，卡片会被当成「本会话没渲染过」直接丢掉。三个信号任一命中即可。 */
     var shownBody = (body.getAttribute('data-sid') === sid || sid === activeSid
       || (activeSid === '' && body.querySelector('.msg'))) ? body : null;
-    var docCache = (typeof window.pwChatDomCache === 'function') ? window.pwChatDomCache(sid) : null;
-    if (!shownBody && !docCache) return;   /* 这个会话没渲染过：切过去时由快照补挂 */
+    /* 不在屏幕上的会话也要收：卡片进它自己的缓存容器，切过去时由 _clarifyJoin 带出来。
+       以前这里直接 return，等于「别的会话推来的卡不存在」。 */
+    var docCache = null;
+    try {
+      docCache = window.pwChatDomCacheEnsure ? window.pwChatDomCacheEnsure(sid)
+        : (typeof window.pwChatDomCache === 'function' ? window.pwChatDomCache(sid) : null);
+    } catch (e) {}
+    if (!shownBody && !docCache) return;
     // 同一个 clarify 重复推送（重连/回放）只渲染一次（显示中的 DOM 与缓存容器各查一次）
     if ((shownBody || docCache).querySelector('.pw-clarify[data-clarify-id="' + clarify.clarify_id + '"]')) { return; }
 
