@@ -122,8 +122,12 @@ node dev/tests/interrupted-tools.cjs app/server/monitor.js
 
 1. 从[下载目录](https://s27.fnnas.net/s/70bb0c6f5b3d4a88a6)取 `CHATES-Setup-1.20.11.exe` 与 `SHA256SUMS.txt`
 2. `certutil -hashfile CHATES-Setup-1.20.11.exe SHA256` 对一遍
-3. 双击安装，一路下一步；装完桌面一个图标
-4. 打开后在「模型」页填供应商 API Key，启动服务
+3. 双击安装。**没买代码签名证书，Windows 一定会拦一次**，属预期：
+   - Edge/Chrome 下载完提示「不常下载，可能有害」→ 文件列表右侧 `⋯` → **保留**
+   - 运行后蓝色大屏「Windows 已保护你的电脑」→ **更多信息** → **仍要运行**
+   - 装完杀软再报一次的话，把文件发我，我按报毒名去厂商申诉
+4. 一路下一步；装完桌面一个图标
+5. 打开后在「模型」页填供应商 API Key，启动服务
 
 升级只换程序本体，`%APPDATA%\CHATES` 里的 `.env`、`config.yaml`、笔记、知识库一个字节不动。
 
