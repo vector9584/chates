@@ -456,6 +456,28 @@
     }
   }
 
+  function syncChatModelCatalog(catalog) {
+    if (!catalog || !Array.isArray(catalog.providers)) return;
+    var providers = catalog.providers.filter(function (p) { return p.enabled !== false; }).map(function (p) {
+      var models = (p.models || []).map(function (m) {
+        return { id: m.id, name: m.name || m.id, enabled: m.enabled !== false };
+      });
+      return {
+        id: p.id,
+        name: p.display_name || p.name || p.id,
+        enabled: p.enabled !== false,
+        base_url: p.base_url || '',
+        model: models.find(function (m) { return m.enabled; })?.id || '',
+        models: models
+      };
+    });
+    _cfg.providers = providers;
+    _cfg.primary = catalog.primary || _cfg.primary || {};
+    _cfg.active_provider = catalog.active_provider || '';
+    _cfg.fallback_providers = catalog.fallback_providers || [];
+    window.dispatchEvent(new CustomEvent('panel-model-config-changed', { detail: { revision: catalog.revision } }));
+  }
+
   /* ── 数据加载 ───────────────────────────────────────── */
   async function load(parts) {
     var want = function (name) { return !parts || parts.indexOf(name) >= 0; };
@@ -484,6 +506,7 @@
     }
     if (want('voice')) jobs.push(voiceGet().then(function (out) { S.voice = out; }).catch(function () { S.voice = S.voice || null; }));
     var results = await Promise.allSettled(jobs);
+    if (want('catalog') && S.catalog) syncChatModelCatalog(S.catalog);
     var failed = results.filter(function (row) { return row.status === 'rejected'; });
     S.loaded = true;
     S.error = failed.length ? '部分数据读取失败（' + failed.length + ' 项），可点右上角刷新重试' : '';

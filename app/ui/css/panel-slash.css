@@ -156,7 +156,28 @@
 .pc-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .pc-name {
   font-size: 13px; font-weight: 600; color: var(--text, #1f2937);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  /* 2026-12-03 晚：卡片宽 98px，单行 ellipsis 把「Gemini-稳定通道」砍成
+     「Gemini-稳…」。改成最多两行折行，行高收紧，两行正好放得下 6 个字 ×2。
+     超两行才省略——名字本身很少超过 12 字。 */
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; word-break: break-word; line-height: 1.25;
+  flex: 1 1 auto; min-width: 0;
+}
+/* 价签 + 品牌单独一行，不再跟标题抢宽度。价签用强调色，是这几个 key
+   之间最硬的区分项（0.23x / 0.4x / 0.058x）。 */
+.pc-meta { display: flex; align-items: center; gap: 4px; margin-top: 3px; flex-wrap: nowrap; }
+.pc-price {
+  flex: none; font-size: 10px; line-height: 15px; padding: 0 5px;
+  border-radius: 7px; font-weight: 600;
+  color: var(--accent, #5e64f3);
+  background: color-mix(in srgb, var(--accent, #5e64f3) 12%, transparent);
+}
+.pc-brand {
+  flex: 0 1 auto; min-width: 0; font-size: 10px; line-height: 15px; padding: 0 5px;
+  border-radius: 7px; color: var(--text3, #6b7280);
+  border: 1px solid var(--border, #d0d4da);
+  overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .pc-n {
   flex: none; font-size: 11px; line-height: 16px; padding: 0 6px;

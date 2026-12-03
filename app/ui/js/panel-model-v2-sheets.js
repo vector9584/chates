@@ -822,6 +822,16 @@
        用户改完基础名点保存，后缀由保存那一步重新拼，不会越存越长。 */
     var savedKeyLabels = members.map(function (m) { return m.key_label || ''; });
     var nameI = input(editing ? nameBase(self.name || '', savedKeyLabels) : (seed.name || ''), '例如 ZeroAPI');
+    /* 地址提示：以前只有一句「不含查询参数的 HTTP/HTTPS 地址」，用户对着
+       「https://api.example.com/v1」这个占位符猜不透末尾那截要不要自己加
+       （2026-11-29 原话：「这个还得我自己拼 /v1，选不同的模式真的有用吗」）。
+       实测结论：内核只往后补 /chat/completions 或 /messages，**从不替你补 /v1** ——
+       填到哪一层，请求就从哪一层往后接。所以地址直接照抄服务商文档里的 base_url。 */
+    var URL_TIP = '照抄服务商文档的 base_url，到哪一层就填到哪一层（常见结尾 /v1）。'
+      + '内核只在后面补 /chat/completions 或 /messages，不会替你补 /v1';
+    /* 2026-12-03 补：上一轮加 URL_TIP 时把这行声明整个吞掉了，
+       providerForm 直接 ReferenceError: urlI is not defined —— 编辑卡片根本打不开。
+       urlI 必须在 lockUrl / urlField / presetSel.onchange 之前声明。 */
     var urlI = input(editing ? (self.base_url || '') : (seed.base_url || ''), 'https://api.example.com/v1');
     var modeSel = select([
       ['', '由内核识别'],
@@ -840,7 +850,7 @@
       if (q) {
         var t = on
           ? '官方端点地址固定，已锁定 —— 要改地址，把上面「官方服务商」切成「自定义」'
-          : '不含查询参数的 HTTP/HTTPS 地址';
+          : URL_TIP;
         q.setAttribute('data-tip', t);
         q.setAttribute('aria-label', t);
       }
@@ -859,7 +869,7 @@
       /* 换服务商＝换地址，DeepSeek 那段参数跟着出现/消失（编辑态、新建态都走这里） */
       if (mp && mp.setDeepseekBase) mp.setDeepseekBase(urlI.value);
     };
-    var urlField = field('服务地址', urlI, '不含查询参数的 HTTP/HTTPS 地址', true);
+    var urlField = field('服务地址', urlI, URL_TIP, true);
 
     /* 选了「自定义」却手填官方端点的情形：卡片那边照样按地址认成官方（后端
        norm_endpoint 只看地址），但这里刻意不锁 —— 用户明确选了自定义，就是
@@ -873,7 +883,7 @@
       if (!q) return;
       var t = hit
         ? '这地址是「' + hit.name + '」的官方端点；切到上面「官方服务商」选中它，地址会锁住'
-        : '不含查询参数的 HTTP/HTTPS 地址';
+        : URL_TIP;
       q.setAttribute('data-tip', t);
       q.setAttribute('aria-label', t);
     });
@@ -885,7 +895,15 @@
     sheet.body.append(field('官方服务商', presetSel, '选官方厂商自动填好地址和协议并锁住地址；中转站 / 自建端点选「自定义」'));
     sheet.body.append(field('服务名称', nameI, '同一服务商的多把密钥共用这个名字', true));
     sheet.body.append(urlField);
-    sheet.body.append(field('接口协议', modeSel, '不确定就留「由内核识别」'));
+    /* 协议不是摆设：它决定请求长什么样、用哪个鉴权头 ——
+       chat_completions = POST /chat/completions + Authorization: Bearer
+       anthropic_messages = POST /messages + x-api-key + anthropic-version
+       codex_responses = OpenAI Responses API
+       三个后端都真实现（panel-models.js 的 apiEndpoint / testModel 按它分派）。
+       用户原话「选不同的模式真的有用吗」—— 有用，但只在服务商不是 OpenAI 兼容时才需手动选。 */
+    sheet.body.append(field('接口协议', modeSel,
+      '决定请求路径和鉴权方式（OpenAI 兼容 / Anthropic / Responses）。'
+      + '绝大多数服务选 OpenAI 兼容；不确定就留「由内核识别」，按地址自动判'));
 
     /* ── 密钥：一行一把，两态同一套 ──
        新增态默认给一行空白，编辑态载入已有密钥。编辑时留空 = 保持原值；

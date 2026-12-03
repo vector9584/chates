@@ -49,8 +49,9 @@ export class ChatQueue {
     return this;
   }
   public(job, withPayload = false) {
-    const {payload, snapshot, input_hash, ...view} = job;
+    const {payload, snapshot, input_hash, answered_clarify_ids, ...view} = job;
     if (withPayload) { view.message = payload.message; view.model = payload.model; view.provider = payload.provider; }
+    if (answered_clarify_ids?.length) view.answered_clarify_ids = [...answered_clarify_ids];
     view.identity = snapshot.identity || null;
     view.user_identity = snapshot.user_identity || null;
     return clone(view);
@@ -102,6 +103,7 @@ export class ChatQueue {
     const saved = this.jobs.get(job.id);
     if (saved?.cancel_requested_at) job.cancel_requested_at = saved.cancel_requested_at;
     if (saved?.resolved_at) job.resolved_at = saved.resolved_at;
+    if (saved?.answered_clarify_ids) job.answered_clarify_ids = [...saved.answered_clarify_ids];
     job.seq = Math.max(job.seq, saved?.seq || 0);
     const next = {...job, seq: job.seq + 1, updated_at: Date.now()};
     this.store(job.id).write(next);
@@ -169,7 +171,18 @@ export class ChatQueue {
       }
       // 2026-11-12：clarify 卡片的请求原本只在事件流里，刷新页面就丢了（agent 还在服务端干等）。
       // 存到 job 上一起落盘，重连时的 snapshot 就能把卡片重新渲染出来。
-      if (packet.clarify) job.pending_clarify = clone(packet.clarify);
+      if (packet.clarify) {
+        const clarifyId = packet.clarify.clarify_id;
+        const consumed = Array.isArray(job.answered_clarify_ids) && job.answered_clarify_ids.includes(clarifyId);
+        if (consumed) {
+          job.pending_clarify = null;
+          packet = {...packet, clarify: null};
+        } else {
+          const clarify = {...clone(packet.clarify), session_id: job.session_id};
+          job.pending_clarify = clarify;
+          packet = {...packet, clarify};
+        }
+      }
       packets.push(clone(packet));
       if (packet.tool_progress || packet.error || packet.clarify) flush();
       else if (!timer) timer = setTimeout(() => { try { flush(); } catch {} }, this.flushMs);
@@ -215,8 +228,11 @@ export class ChatQueue {
     let n = 0;
     for (const job of this.jobs.values()) {
       const c = job.pending_clarify;
-      if (c && typeof c === 'object' && c.clarify_id === clarifyId) {
-        job.pending_clarify = null; this.commit(job); n++;
+      const already = Array.isArray(job.answered_clarify_ids) && job.answered_clarify_ids.includes(clarifyId);
+      if ((c && typeof c === 'object' && c.clarify_id === clarifyId) || already) {
+        job.pending_clarify = null;
+        job.answered_clarify_ids = [...new Set([...(job.answered_clarify_ids || []), clarifyId])];
+        this.commit(job); n++;
       }
     }
     return n;

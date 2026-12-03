@@ -333,7 +333,32 @@ function buildMiniData(){
   // 模型选择器：按 Provider 分组展示模型列表（Issue #5），避免全部挤在一起
   var modelGroups = [];
   (_cfg.providers||[]).filter(function(p){return p.enabled!==false;}).forEach(function(p){
-    var provName = p.name || p.id;
+    /* 2026-12-03 修：同一服务商下挂多把 key 时，卡片全叫「ZeroAPI」分不清。
+       配置里 name 存的是「ZeroAPI · Gemini-稳定通道 0.23x」这种拼接串，剥出
+       key_label 才是用户真正起的那个名字。拿不到 key_label 就退回 name。
+       品牌名（· 之前那截）留作 pc-sub 用，让人知道是哪个服务商的。 */
+    var _rawName = String(p.name || p.id || '');
+    var _lbl = String(p.key_label || '').trim();
+    if (!_lbl) {
+      var _bar = _rawName.indexOf(' · ');
+      _lbl = _bar > 0 ? _rawName.slice(_bar + 3) : _rawName;
+    }
+    var _brand = _rawName.indexOf(' · ') > 0 ? _rawName.slice(0, _rawName.indexOf(' · ')) : '';
+    /* 只有多把 key 共用同一个品牌时才显示品牌名 —— 单卡时标题本身就是全名，
+       再补一行「ZeroAPI」纯属重复 */
+    var _sameBrand = (_brand && (_cfg.providers||[]).filter(function(q){
+      return q.enabled !== false && String(q.name||'').indexOf(_brand + ' · ') === 0;
+    }).length > 1) ? _brand : '';
+    var provName = _lbl || _rawName;
+    /* 2026-12-03 晚：卡片只有 98px 宽，标题里塞「Gemini-稳定通道 0.23x」会被
+       ellipsis 砍成「Gemini-稳…」，一个来源都认不出。倍率是这堆 key 之间最硬
+       的区分项，剥出来单做成小标，标题只留名字本体。
+       ⚠️ 只听配置里的 multiplier 字段（用户在编辑卡手填），不再从 name 尾巴
+       用正则抠 —— 那样用户换个命名规则（去掉 0.23x）就整批消失，属于猜。 */
+    var _price = String(p.multiplier || '').trim();
+    if (_price) {
+      provName = provName.replace(/\s*[×xX]?\s*(\d+(?:\.\d+)?)\s*[xX倍]\s*$/, '').trim() || provName;
+    }
     var provId = p.id || p.name;
     var models = (p.models && p.models.length) ? p.models : [{ id:p.model||'auto', name:p.model||'auto', enabled:true }];
     var enabledModels = [];
@@ -353,7 +378,8 @@ function buildMiniData(){
       }
       enabledModels.push({ t: modelName, d: modelId, ico:'⚙️', active: isActive, provider: provId, model: modelId });
     });
-    if(enabledModels.length) modelGroups.push({ name: provName, base_url: p.base_url||'', items: enabledModels });
+    if(enabledModels.length) modelGroups.push({ name: provName, brand: _sameBrand, price: _price,
+      key_label: _lbl, base_url: p.base_url||'', items: enabledModels });
   });
   if(!modelGroups.length) modelGroups = [{ name:'未配置', items:[{ t:'未配置模型', d:'请到「模型」页添加', ico:'⚙️' }] }];
   // A connector shortcut is actionable only when its credentials are saved.
@@ -545,6 +571,18 @@ function modelPickBack(){
   positionPopup(activeBtn);
   var first=body.querySelector('.prov-card'); if(first && window.innerWidth>768) first.focus();
 }
+function refreshOpenModelPicker(){
+  if(activePanel!=='model'||!popup||!popup.classList.contains('open'))return;
+  var body=document.getElementById('popupBody');if(!body)return;
+  var search=document.getElementById('popupSearch'),query=search?search.value:'';
+  var groups=buildMiniData().model.groups||[];
+  if(_modelLevel===2&&!groups.some(function(g){return g.name===_modelProvider;})){_modelLevel=1;_modelProvider=null;}
+  body.innerHTML=buildMiniPopupBody('model',buildMiniData().model);
+  if(search)search.value=query;
+  filterMiniPopup();
+  positionPopup(activeBtn);
+}
+window.addEventListener('panel-model-config-changed',refreshOpenModelPicker);
 function buildMiniPopupBody(key,d){
   var body='';
   if(key==='quick'){
@@ -626,8 +664,14 @@ function buildMiniPopupBody(key,d){
         var _srch = g.name + ' ' + items.map(function(it){ return it.t || ''; }).join(' ');
         /* 一级卡片高亮：这个来源下有选中的模型就加 .on */
         body += '<button type="button" class="prov-card'+(act?' on':'')+'" data-prov="'+DOM.escAttr(g.name)+'" data-search="'+DOM.escAttr(_srch)+'" aria-pressed="'+!!act+'" onclick="modelPickProvider(this)">'
-              + '<div class="pc-top"><span class="pc-name">'+esc(g.name)+'</span>'
+              + '<div class="pc-top"><span class="pc-name" title="'+DOM.escAttr(g.name)+'">'+esc(g.name)+'</span>'
               + '<span class="pc-n">'+items.length+'</span></div>'
+              + (g.price || g.brand
+                  ? '<div class="pc-meta">'
+                    + (g.price ? '<span class="pc-price">'+esc(g.price)+'</span>' : '')
+                    + (g.brand ? '<span class="pc-brand">'+esc(g.brand)+'</span>' : '')
+                    + '</div>'
+                  : '')
               + '<div class="pc-sub">'+(act ? '\u5f53\u524d\uff1a'+esc(act) : (items.length ? '\u9009\u4e00\u4e2a\u6a21\u578b' : '\u6682\u65e0\u53ef\u7528\u6a21\u578b'))+'</div>'
               + '</button>';
       });
