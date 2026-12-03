@@ -240,7 +240,7 @@
   "ui/js/chat/message-ops.js": "1a399f321c1e42abf731e6b7773e6762973ab3d4781f844cc4306e632c9259fa",
   "ui/js/chat/new-dialog.js": "91aefc12ee8008acaaed046477747ea7941a79e29da21c520e640523fd8c1b2f",
   "ui/js/chat/roundtable.js": "ee40c010c32057a1cba3e2e966c0a4aafe0a6dde0dcc9b189deab21b4b254f88",
-  "ui/js/chat/tabs.js": "aca3f39be25fff63770c721a906c1263b3f2befee6e5d753a649ce8ebb72e229",
+  "ui/js/chat/tabs.js": "032f396b6df2758c41d0e399fcd68bc00a1c60b074763e2e3830d2d3202323f9",
   "ui/js/chat/toolcard.js": "a8df5766905ab9f12e235602ed192a36e26ccd7ff5994943748f6f2186581705",
   "ui/js/core/api.js": "d1eda949cfbdb0df9a449ffbe76b6e683098a56e2d86fd56e0fdad6bf813bde4",
   "ui/js/core/boot-mask.js": "5f27e0d096886ccc08417445058562d44a97c54fb9fd754ee5e4369f55cc482e",
@@ -323,6 +323,6 @@
   "ui/scripts/qrcode.min.js": "4a31bdf3e32772d5a3cfefd581a35f9bd8efe2ec6c50e194fc037e88f060d0e8",
   "ui/sw.js": "8a3d2166b04a6ba510dc4abd03ee2863466e12ba152a91f90811b724ea9e951a"
  },
- "fullHead": "a1061d7ef4be2785aefb6ed61468d0e348c9f19b",
- "generatedAt": "2026-12-03T22:06:44"
+ "fullHead": "971881e3b00549ec2176378451224821dd33637f",
+ "generatedAt": "2026-12-03T22:09:01"
 }

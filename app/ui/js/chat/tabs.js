@@ -2587,7 +2587,12 @@ function _clarifyBuffer(sid) {
    ① 缓冲区只存副本（cloneNode），绝不把屏幕上的节点搬走 —— 搬走等于当场把卡片从屏幕上抹掉；
    ② 返回的 HTML 里剔掉卡片本身，卡片只活在缓冲区这一份，否则「HTML 一份 + 缓冲区一份」切回来就成两张。 */
 function _clarifyCapture(sid, body) {
-  body = body || document.getElementById('chatBody');
+  /* body 没传时必须先确认「这一屏就是这个会话」，否则会把当前屏幕的卡片拍进别人的缓存
+     —— 那是 2026-12-03 探针实测到的串会话根因（capture(sidA, null) 把 B 的卡写进了 A）。 */
+  if (!body) {
+    if (!sid || sid !== currentSession) return '';
+    body = document.getElementById('chatBody');
+  }
   if (!body) return '';
   var buf = _clarifyBuffer(sid);
   Array.prototype.slice.call(body.querySelectorAll('.pw-clarify')).forEach(function (c) {
