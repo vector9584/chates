@@ -10,17 +10,19 @@
 # 用法：
 #   release-tools/release.sh --tag 1.20.8
 #   release-tools/release.sh --tag 1.20.8 --dry
+#   release-tools/release.sh --fetch-only --tag 1.20.11  # 已发布版本只拉资产到 NAS，不改 GitHub Release
 # ============================================================================
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-TAG=""; DRY=0
+TAG=""; DRY=0; FETCH_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --tag) TAG="${2:-}"; shift 2 ;;
     --dry) DRY=1; shift ;;
+    --fetch-only) FETCH_ONLY=1; shift ;;
     *) echo "未知参数: $1" >&2; exit 2 ;;
   esac
 done
@@ -43,6 +45,33 @@ if [ -z "$TOKEN" ]; then
   done
 fi
 [ -n "$TOKEN" ] || die "没有 GitHub token（GITHUB_TOKEN / GH_TOKEN / .env 里的 GITHUB_PAT）"
+
+# 已发布版本可选只拉取资产。此分支不创建 tag/release、不上传 GitHub，
+# 下载官方 Release 全部资产到 release/，校验 SHA256SUMS，再同步到 NAS 共享目录。
+if [ "$FETCH_ONLY" -eq 1 ]; then
+  c '1;36' "== 拉取已发布资产 $TAG =="
+  mkdir -p release
+  API="https://api.github.com/repos/$REPO"
+  RELEASE_JSON=$(curl -sf -H "Authorization: token $TOKEN" -H "Accept: application/vnd.github+json" "$API/releases/tags/$TAG") \
+    || die "GitHub Release $TAG 不存在"
+  python3 - "$TOKEN" "$REPO" "$TAG" <<'PY'
+import json, os, pathlib, sys, urllib.request
+_token, repo, tag = sys.argv[1:]
+d = json.loads(urllib.request.urlopen(urllib.request.Request(
+    f'https://api.github.com/repos/{repo}/releases/tags/{tag}',
+    headers={'Authorization': f'token {_token}', 'Accept':'application/vnd.github+json', 'User-Agent':'chates-release'})).read())
+out = pathlib.Path('release'); out.mkdir(exist_ok=True)
+for a in d.get('assets', []):
+    req = urllib.request.Request(a['browser_download_url'], headers={'User-Agent':'chates-release'})
+    data = urllib.request.urlopen(req, timeout=300).read()
+    (out / a['name']).write_bytes(data)
+    print(f"{a['name']} {len(data)} bytes")
+PY
+  [ -s release/SHA256SUMS.txt ] || die "Release 缺少 SHA256SUMS.txt"
+  ( cd release && sha256sum -c SHA256SUMS.txt ) || die "Release 资产 SHA256 校验失败"
+  ok "官方资产下载并校验通过；现可同步 release/ 内容到目标共享目录"
+  exit 0
+fi
 
 # ------------------------------------------------ 找产物
 c '1;36' "== 收集产物 =="
