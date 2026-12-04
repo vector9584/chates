@@ -211,6 +211,30 @@
       else await request('/api/chat/stop','POST',{session_id:currentSession});
       refreshQueue();
     }catch(e){toast('停止未确认：'+e.message);}
+    /* 2026-12-04 主人：「会话中断的时候，那个卡片就不会消失」。
+       根因有两层：
+         ① 中断只做了 cancel/stop + refreshQueue，**完全没管屏幕上挂着的 clarify 卡片**。
+            中断后这一轮 agent 已经结束，卡片永远不会有人来答（队列里也没 pending 了），
+            但 DOM 里还挂着 → 一直留在会话里。
+         ② 我一开始改在 compose.js 的 `function chatStop()` 里 —— 那个函数被
+            本文件第 207 行的 `window.chatStop` **覆盖**掉了（ARCHITECTURE.md 讲的覆盖链），
+            所以改了等于没改。真正生效的是这里。
+
+       做法：收掉**当前会话**的待答卡片并记账（pwClarifyDismiss 内部做 rememberAnswered），
+       防止队列快照回来又贴一张。别的会话的卡归它们自己，不动。 */
+    try{
+      var _stopSid = (typeof currentSession !== 'undefined') ? currentSession : '';
+      var _body = document.getElementById('chatBody');
+      if(_body && window.pwClarifyDismiss){
+        var _shown = _body.getAttribute('data-sid');
+        /* 只清当前会话的：body 上挂着 data-sid，不匹配就说明这一屏不是它 */
+        if(!_stopSid || !_shown || _shown === _stopSid){
+          var _killed = window.pwClarifyDismiss(_body) || 0;
+          if(_killed){ try{ console.warn('[clarify] 中断清理待答卡片', _killed, '张'); }catch(e2){} }
+        }
+      }
+      if(window.pwClarifySnapshot && _stopSid){ try{ window.pwClarifySnapshot(_stopSid); }catch(e3){} }
+    }catch(e4){}
   };
   /* 单条取消：给「还没执行」的气泡下方那个「取消」按钮用（不是全停）。
      /api/chat/queue/:id/cancel 对 pending 是直接从队列摘掉，对 running 才是中断，

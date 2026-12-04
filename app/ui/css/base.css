@@ -302,7 +302,10 @@
        输入框是绝对定位的浮层，不吃布局，所以必须靠这段留白把最后一条气泡顶上去；
        没有它就必然出现「滚到底了，最下面那条还被输入框盖住一半」。 */
     .chat-body{flex:1;min-height:0;overflow-y:auto;padding:20px 16px;
-        padding-bottom:calc(var(--composer-h,108px) + 44px);
+        /* 2026-12-04：底部必须让开「绝对定位」的输入框（实测 60px 高 + 12px 底距 = 72px）。
+           原来只留 --composer-h + 44px，手机上算出来 84px，卡片滚到末尾时最后一张
+           只露出一个边，看着像凭空多了个空框。这里加到 +72px，保证最后一条完整露出。 */
+        padding-bottom:calc(var(--composer-h,108px) + 72px);
         display:flex;flex-direction:column;gap:16px}
     .msg{max-width:85%;display:flex;flex-direction:column;gap:4px}
     .msg.user{align-self:flex-end;align-items:flex-end}
@@ -1888,11 +1891,29 @@
 .boot-panel{display:none;flex-direction:column;justify-content:center;gap:9px;
   padding:14px 16px 12px;border:1px solid var(--border);border-radius:22px;
   background:var(--bg2);color:var(--text);box-shadow:0 2px 8px rgba(0,0,0,.06);
-  transition:opacity .25s ease,min-height .2s ease}
-body.theme-dark .boot-panel{box-shadow:0 2px 8px rgba(0,0,0,.2)}
+  /* 2026-12-04：只留 opacity 过渡。
+     原来还有 `min-height .2s ease` —— Safari 会从 auto 开始做插值，
+     表现为面板「先长高再缩回」，主人看到的就是输入框两倍高、内容上下居中。
+     高度不需要动画，直接锁定。 */
+  transition:opacity .25s ease}
 .boot-panel.show{display:flex}
+body.theme-dark .boot-panel{box-shadow:0 2px 8px rgba(0,0,0,.2)}
+
+/* 2026-12-04 主人：「那个蒙版…在移动端它的那个非常高，它不只是遮住了这个输入框，
+   它是整个覆盖了很大的一个面积。我的意思就是输入框那个大小」。
+   根因：.boot-panel 只有 min-height（由 JS 按输入框高度写入），没有 max-height，
+   手机窄屏下四步换行 + 标题 + 提示 + 进度条一路撑到 663px（视口才 711px，占 93%）。
+   现在：高度上限 = 输入框高度 + 允许的那点余量，超出内部滚动，绝不吃掉会话区。
+   高度由 JS 写入 --bp-h（实测输入框高度），这里兜底 128px。 */
+/* 2026-12-04：高度由 JS 直接锁成输入框实测高度（height/maxHeight/minHeight 三者同值），
+   这里只兜底溢出裁剪，不再用 max-height + 余量（那会让框比输入框高）。 */
+.boot-panel{
+  overflow:hidden;
+}
 .boot-panel.leaving{opacity:0}
-/* 蒙版在位时把原输入区整个撤走：不是遮住，是换掉 */
+/* 蒙版在位时把原输入区整个撤走：不是遮住，是换掉。
+   2026-12-04 回到这个做法 —— 蒙版现在和切换会话的 busy 蒙版一样，
+   insertBefore 在原输入区**前面**（同一位置），所以原输入区整块隐藏即可。 */
 .bp-swapped{display:none!important}
 .bp-head{display:flex;align-items:center;gap:8px}
 .bp-spin{width:14px;height:14px;flex:0 0 auto;border-radius:50%;
@@ -1928,6 +1949,81 @@ body.theme-dark .boot-panel{box-shadow:0 2px 8px rgba(0,0,0,.2)}
 .bp-acts button{padding:6px 12px;min-height:34px;font:inherit;font-size:13px;
   border:1px solid var(--border);border-radius:10px;background:var(--bg1);color:var(--text);cursor:pointer}
 .bp-acts button:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--border))}
+
+/* 2026-12-04：四步塞进「输入框那块高度」（手机实测 50px），必须精打细算：
+     6px 上内边距
+     + 14px 标题行（转圈 11 + 文字 12.5）
+     +  2px 间距
+     + 12px 步骤行（圆点 8 + 文字 9.5）
+     +  3px 间距
+     +  2px 进度条
+     + 5px 下内边距
+     ≈ 44px，留 6px 余量。
+   之前把 steps 的 font-size 设成 0 又给固定 height，结果整行算出 0×0 被裁掉，
+   面板就成了一个空框 —— 主人说的「莫名其妙的框框」正是这个。 */
+@media (max-width: 760px){
+  .boot-panel,
+  .boot-panel.show,
+  .boot-panel.ready,
+  .boot-panel.leaving{
+    /* 2026-12-04 Safari 版：手机上直接用**具体像素**封顶，不依赖变量。
+       52px 正好放得下「标题 14 + 步骤 12 + 进度条 2 + 内边距 11」。 */
+    max-height:52px !important;
+    height:auto;
+    overflow:hidden !important;
+    min-height:0;
+  }
+  .boot-panel{
+    gap:2px;
+    padding:6px 12px 5px;
+    border-radius:14px;
+    justify-content:flex-start;
+  }
+  .bp-head{gap:6px;height:14px;flex:0 0 auto;align-items:center}
+  .bp-spin{width:11px;height:11px;border-width:1.5px}
+  .bp-title{font-size:12px;line-height:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .bp-sec{font-size:10px;line-height:14px}
+
+  /* 四个步骤：一行排开，8px 圆点 + 9.5px 文字，全部必须可见 */
+  .bp-steps{
+    display:flex !important;   /* 压过上面那条窄屏隐藏规则 */
+    flex:0 0 auto;
+    flex-wrap:nowrap;
+    gap:0 7px;
+    margin:0;
+    padding:0;
+    height:12px;
+    align-items:center;
+    overflow:hidden;
+    list-style:none;
+    display:flex;
+  }
+  .bp-steps li{
+    display:flex;
+    flex:0 0 auto;
+    align-items:center;
+    gap:3px;
+    height:12px;
+    font-size:9.5px;
+    line-height:12px;
+    white-space:nowrap;
+    opacity:.6;
+  }
+  .bp-steps li.active,.bp-steps li.done{opacity:1}
+  .bp-steps li i{
+    width:8px;height:8px;
+    min-width:8px;
+    border-width:1.1px;
+    font-size:5px;line-height:8px;
+    flex:0 0 auto;
+  }
+
+  .bp-msg{display:none}     /* 高度不够，当前步由高亮项表达 */
+  .bp-cur{display:none}
+  .bp-acts{display:none}
+  .bp-bar{flex:0 0 auto;height:2px;margin-top:1px}
+}
+
 .bp-acts button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .boot-panel [hidden]{display:none!important}
 .boot-panel.ready{border-color:color-mix(in srgb,var(--accent) 45%,var(--border));
@@ -1936,6 +2032,74 @@ body.theme-dark .boot-panel{box-shadow:0 2px 8px rgba(0,0,0,.2)}
   display:flex;align-items:center;justify-content:center;font-size:9px}
 .boot-panel.ready .bp-spin::after{content:"✓"}
 .boot-panel.ready .bp-title{color:var(--accent)}
+
+/* 2026-12-04 最终保障（Safari 版）。
+   主人实测：Chrome 正常、Safari 高框 —— 所以之前所有基于 Chrome 内核的测量都复现不出来。
+
+   Safari 的两个差异点：
+   ① `max-height: var(--bp-h, 56px) !important` 这种「变量+兜底+!important」组合，
+      Safari 在变量未定义时可能整条声明失效 → 高度完全不受控；
+   ② 更关键：.boot-panel 是 display:flex 的容器，Safari 对 flex 子项的
+      `min-height:auto` 处理比 Chrome 宽松 —— 内容（四步换行）会把容器撑破 max-height。
+
+   所以这里改成 Safari 也认的写法：
+   · 先用**具体像素值**做绝对兜底（不用变量，Safari 一定认）
+   · 再用变量覆盖（能取到就用真实输入框高度）
+   · 容器和它的直接子项都要压住 min-height / flex-shrink
+   · 加 -webkit- 前缀的旧写法兜老版本 */
+.boot-panel{
+  box-sizing:border-box;
+  overflow:hidden !important;
+  min-height:0;
+  /* 绝对兜底：不依赖变量，Safari 必认 */
+  max-height:64px;
+  height:auto;
+  /* 有变量就用真实输入框高度覆盖（Safari 支持 var，只是不支持「变量+兜底+!important」组合） */
+  max-height:var(--bp-h, 64px);
+  -webkit-box-sizing:border-box;
+}
+/* flex 子项在 Safari 里默认 min-height:auto 会把容器撑开，逐个压住 */
+.boot-panel > *{
+  flex:0 0 auto;
+  min-height:0;
+  min-width:0;
+}
+/* 2026-12-04 主人贴出真实元素属性后才看清：
+     style="min-height: 175px; …; height: 23px !important"
+   min-height 对 height 有否决权 —— JS 一边写 height、一边写 min-height，
+   结果 height 永远被 min-height 顶回去。这里用 CSS 强制把 min-height 归零，
+   高度只由 height / max-height 决定，任何内联 min-height 都压不过 !important。 */
+.boot-panel,
+.boot-panel.show,
+.boot-panel.ready,
+.boot-panel.warn,
+.boot-panel.stalled,
+.boot-panel.bp-busy{
+  min-height:0 !important;
+}
+/* 步骤行：不许撑破父级，但也不能把文字裁掉（12px 行高 + 圆点）
+   这里只压 flex 行为，高度交给父级的 overflow 裁 */
+.boot-panel .bp-steps{
+  flex:0 0 auto;
+  min-height:0;
+  overflow:hidden;
+}
+/* ready 完成态同样不许例外 */
+.boot-panel.show,
+.boot-panel.ready,
+.boot-panel.leaving{
+  overflow:hidden !important;
+  min-height:0;
+  max-height:64px;
+  max-height:var(--bp-h, 64px);
+}
+/* Safari 专用：桌面端输入框高，用 108px 兜底；手机端 52px 由下面的 @media 覆盖 */
+@media (min-width: 761px){
+  .boot-panel, .boot-panel.show, .boot-panel.ready, .boot-panel.leaving{
+    max-height:120px;
+    max-height:var(--bp-h, 120px);
+  }
+}
 /* 放不下就简化：只留「转圈 + 标题 + 秒数 + 进度条」，步骤让位。
    两处触发：窄屏（手机）/ 矮屏（横屏手机、小窗），以及 JS 量出内容高于原输入框时加 .compact */
 /* 会话读取门（2026-11-20）：一行「转圈 + 正在读取会话…」，顶替输入区，
@@ -1950,12 +2114,15 @@ body.theme-dark .boot-panel{box-shadow:0 2px 8px rgba(0,0,0,.2)}
 .boot-panel.compact{gap:7px;padding:12px 14px 10px}
 .boot-panel.compact .bp-steps{display:none}
 .boot-panel.compact .bp-cur{display:flex}
-@media (max-width:520px){
-  .boot-panel{padding:12px 14px 10px;border-radius:18px;gap:7px}
+/* 2026-12-04：这两条原本是「窄屏放不下就藏步骤」，但它正好命中手机（366×711），
+   把四步整行 display:none 掉 —— 面板只剩标题+进度条，看着就是一个空框。
+   现在高度由 JS 锁成输入框高度、步骤已按 9.5px 精排进 12px 行，
+   所以这两条只在「桌面窄窗」时生效，手机端让位给下面 @media (max-width:760px) 的显式 display:flex。 */
+@media (min-width:521px) and (max-width:760px){
   .boot-panel .bp-steps{display:none}
   .boot-panel .bp-cur{display:flex}
 }
-@media (max-height:620px){
+@media (max-height:520px){
   .boot-panel .bp-steps{display:none}
   .boot-panel .bp-cur{display:flex}
 }
@@ -2100,8 +2267,14 @@ details.tool-call[open]>.tool-body{animation:tcReveal .16s ease-out both}
    以前蒙版只管输入框，会话队列和草稿箱还没恢复完，聊天区已经先画了一半 —— 
    历史先出来、占位气泡再插进来、草稿又把输入框重填一次，画面就一闪一闪。
    现在由 boot-mask 给 body 挂 .bp-restoring，等队列+草稿都报到再淡入。 */
+/* 2026-12-04 主人反复强调：「那个蒙版只遮住的是我的输入框，不要影响我看会话内容」。
+   原来这里是 body.bp-restoring #chatBody{opacity:0} —— 蒙版在位时整片会话被藏掉，
+   上下文压缩数据都加载出来了却一个气泡也看不见。
+   现在只压暗输入区，会话内容照常可见可读。 */
 #chatBody{transition:opacity .18s ease}
-body.bp-restoring #chatBody{opacity:0}
+body.bp-restoring #chatComposer,
+body.bp-restoring .chat-composer,
+body.bp-restoring .input-outer{opacity:.45;pointer-events:none}
 
 /* ── 工具调用结构化排版（2026-11-30）─────────────────────────────────────
    主人原话：「现在都是 json 格式，我看着就是一排字」。

@@ -2110,6 +2110,17 @@ function firstByteTimeoutMs(provider) {
   if (per > 0) return Math.min(per, 180000);
   return 120000;
 }
+/* 流内静默窗口（2026-12-04）：已经吐过字之后，多久没新字才判「上游中途死了」。
+   跟首字节窗口是两件事 —— 首字节管「连得上吗」，静默管「吐着吐着还活着吗」。
+   中转站排队、长思考、reasoning 阶段都可能安静几十秒到几分钟，那是正常的。
+   所以：取首字节窗口的 5 倍作为基准，下限 5 分钟、上限 10 分钟。
+   超了这个窗口才认为上游真挂了，交给切路逻辑换下一路（允许重写）。 */
+const IDLE_WINDOW_FLOOR_MS = 300000;   // 5 分钟
+const IDLE_WINDOW_CEIL_MS = 600000;    // 10 分钟
+function idleTimeoutMs(firstByteMs) {
+  const base = Math.max(Number(firstByteMs) || 0, 1) * 5;
+  return Math.min(Math.max(base, IDLE_WINDOW_FLOOR_MS), IDLE_WINDOW_CEIL_MS);
+}
 /* clarify（等人点按钮）的等待窗口：取 config.yaml 的 agent.clarify_timeout，
  * 再留 2 分钟缓冲。读文件失败就退回 12 分钟。别把它并进 PROVIDER_TIMEOUT_MS——
  * 那是「模型不出数据」的判据，等人不算模型卡住。 */
@@ -2467,6 +2478,13 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
           if (isFallback) {
             sendJSON({ info: `主模型超时，切换备选: ${provider.name}...` });
           }
+          /* 2026-12-04：换路重写前必须清空上一路已经吐出的半截正文和工具事件，
+             否则新一路的内容会接在旧半截后面，主人看到的是一段拼尸。
+             只在「确实要重写」时清（i>0 且上一路 failed 过），第一路不动。 */
+          if (isFallback) {
+            fullReply = "";
+            responseTools = [];
+          }
 
           try {
  
@@ -2525,7 +2543,17 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
                会让循环走 break 跳出所有 provider，切路逻辑完全绕过 —— 这是「6 次超时
                备用模型一次没试过」的直接原因。现在两处超时都抛带 firstByteTimeout/
                idleTimeout 标记的错误，交给 catch 走切路。 */
-            const IDLE_TIMEOUT_MS = firstByteMs;
+            /* 2026-12-04（主人定：拆开 + 静默超时后允许换路）：
+               原来 `const IDLE_TIMEOUT_MS = firstByteMs;` —— 首字节窗口被直接
+               复用成「流内静默窗口」，同一个数管两件完全不同的事：
+                 ①首字节：连接/排队阶段，超时 = 这条路不通，该立刻切；
+                 ②流内静默：已经吐过字又停住，超时 = 上游中途挂了。
+               后果是拿面板里 60/120 秒的首字时限去卡「两次吐字之间的间隔」，
+               中转排队、长思考、reasoning 阶段一律被当场打死。日志里 211 次
+               「N 分钟没有返回任何数据」全是这么来的。
+               现在拆成两个独立数值，静默窗口比首字窗口宽松（见 idleTimeoutMs）。 */
+            const FIRST_BYTE_TIMEOUT_MS = firstByteMs;
+            const IDLE_TIMEOUT_MS = idleTimeoutMs(firstByteMs);
             let idleTimer = null;
             let gotFirstByte = false;
             const _timeoutErr = (kind, ms) => {
@@ -2540,11 +2568,14 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
             };
             const resetIdle = () => {
               if (idleTimer) clearTimeout(idleTimer);
+              /* 还没收到首字节 → 这是连接/排队窗口；已经收到 → 这是流内静默窗口。
+                 两个值分开算（2026-12-04），别再拿首字时限卡吐字间隔。 */
+              const _window = gotFirstByte ? IDLE_TIMEOUT_MS : FIRST_BYTE_TIMEOUT_MS;
               idleTimer = setTimeout(() => {
                 idleTimedOut = true;
                 try { timeoutController.abort(); } catch {}
                 try { reader.cancel().catch(() => {}); } catch {}
-              }, IDLE_TIMEOUT_MS);
+              }, _window);
             };
             try {
               resetIdle();
@@ -2558,14 +2589,14 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
             } catch (e) {
               if (e.name !== "AbortError") throw e;
               /* abort 由计时器发起：按「有没有收到过字节」判是哪一层超时 */
-              throw _timeoutErr(gotFirstByte ? 'idle' : 'first', IDLE_TIMEOUT_MS);
+              throw _timeoutErr(gotFirstByte ? 'idle' : 'first', gotFirstByte ? IDLE_TIMEOUT_MS : FIRST_BYTE_TIMEOUT_MS);
             } finally {
               if (idleTimer) clearTimeout(idleTimer);
             }
             /* 计时器已经 abort 但 read 返回 done 的情况（cancel 生效）：同样要切路，
                不能静默 break —— 空回复 + 超时标记，信息更清楚。 */
             if (idleTimedOut && !hasRealReply()) {
-              throw _timeoutErr(gotFirstByte ? 'idle' : 'first', IDLE_TIMEOUT_MS);
+              throw _timeoutErr(gotFirstByte ? 'idle' : 'first', gotFirstByte ? IDLE_TIMEOUT_MS : FIRST_BYTE_TIMEOUT_MS);
             }
             {
               localParser.flush();
@@ -2606,9 +2637,18 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
               if (!hasRealReply()) { /* 没有正文才能安全换路 */ }
               continue;
             }
-            /* 首字节 / 流内静默超时：同样是「这条路不通」，切下一路。
-               有正文的情况下先保住已有内容不丢，交给上层 finalize。 */
-            if ((e.firstByteTimeout || e.idleTimeout) && hasRealReply()) break;
+            /* 首字节 / 流内静默超时（2026-12-04 主人定）：
+               —— 首字节超时 + 已有正文：上游还没吐字就死了，但前面几路已经攒了
+                  内容，这时候换路会整段重写，保留原文更划算，直接收口。
+               —— 流内静默超时 + 已有正文：吐了一半上游彻底不吭声了，这轮不换
+                  就只能中断，用户得自己重发重来。宁可整段重写，也要换下一路。
+               两者区别就在这：一个还有救（保留），一个没救（必须换）。 */
+            if (e.idleTimeout && hasRealReply()) {
+              log(`[SSE] 流内静默超时但已有正文，按主人定策换下一路重写 session=${sessionId}`);
+              sendJSON({ info: `「${provider.name}」吐了一半后静默，换下一路重写` });
+              continue;
+            }
+            if (e.firstByteTimeout && hasRealReply()) break;
             if (isFallback) sendJSON({ info: `备选 "${provider.name}" 失败: ${errMsg}` });
             else sendJSON({ info: `主路 "${provider.name}" 失败（${errMsg}），切换下一路` });
           }
@@ -2984,6 +3024,12 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
       if (stopCtrl.signal.aborted) break;
       const provider = allProviders[i];
       const isFallback = i > 0;
+      /* 2026-12-04：换路重写前清空上一路的半截正文与工具事件，原因同 SSE 路径 ——
+         不清就是两段内容首尾相接，主人看到的是拼尸。 */
+      if (isFallback) {
+        fullReply = "";
+        responseTools = [];
+      }
       /* 超时切到下一路这句必须留得住：以前它只是流头一句 info，备选一开始吐字就
          被前端清空，主人永远看不到换成了谁。前端把它折成 chip，这里只管发一次。 */
       if (isFallback) sendJSON({
@@ -3035,13 +3081,32 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
         _armTimeoutRef.fn = armTimeoutToolAware;
         attemptMs = providerTimeoutMs(provider) || PROVIDER_TIMEOUT_MS;
         armTimeoutToolAware(attemptMs);
+        /* 2026-12-04：WS 路径原来只有「整轮总预算」一个计时器（attemptMs，默认
+           10 分钟），没有流内静默检测。后果是——已经吐了半截、上游彻底不吭声时，
+           必须干等到总预算用完才报错，而那一刻 realReply 成立又不给换路，等于
+           白等十分钟还是中断。这里补一个流内静默计时器：只有吐过字节后才启用，
+           窗口取 idleTimeoutMs（5~10 分钟），超了置 idleTimedOut 并 abort，
+           交给 decideSwitch 走「静默超时允许换路」。 */
+        let idleTimedOut = false;
+        let idleTimer = null;
+        const _idleWindow = idleTimeoutMs(firstByteTimeoutMs(provider));
+        const armIdle = () => {
+          if (idleTimer) clearTimeout(idleTimer);
+          idleTimer = setTimeout(() => {
+            if (runningTools.size) { armIdle(); return; }   // 工具在跑不算静默
+            idleTimedOut = true;
+            try { timeoutController.abort(); } catch {}
+          }, _idleWindow);
+        };
+        let _sawAnyByte = false;
+        const _markByte = () => { if (!_sawAnyByte) { _sawAnyByte = true; } armIdle(); };
         const signal = combineSignals([timeoutController.signal, stopCtrl.signal]);
 
         const upstream = await chatRequest(provider, normalizedMessage, history, signal, sessionId);
             {const linked=getSession(sessionId);if(linked&&recordGatewaySession(linked,upstream,{streamId}))saveSession(linked);}
 
         const localParser = createSSEParser(
-          (delta) => { armTimeoutToolAware(); fullReply += delta; sendJSON({ delta }); cacheEntry.reply = fullReply; },
+          (delta) => { _markByte(); armTimeoutToolAware(); fullReply += delta; sendJSON({ delta }); cacheEntry.reply = fullReply; },
           () => {},
           (err) => { requestError = err; sendJSON({ error: err }); cacheEntry.error = err; },
           (toolEvent) => {
@@ -3079,7 +3144,7 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
             } catch {}
             sendJSON({ usage });
           },
-          (r) => { armTimeoutToolAware(); sendJSON({ reasoning: r }); },
+          (r) => { _markByte(); armTimeoutToolAware(); sendJSON({ reasoning: r }); },
           (clarifyEvent) => {
             /* 2026-11-12：clarify 是「等人点按钮」，不是「模型卡住」。
              * 以前这里沿用 300s 空闲超时，用户没在 5 分钟内点选，整轮直接被判
@@ -3105,6 +3170,7 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
         } finally {
           localParser.flush();
           reader.releaseLock();
+          if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
         }
 
         if (!requestError) requestError = null;
@@ -3122,6 +3188,9 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
           hasMore: i + 1 < allProviders.length,
           providerRejected: _rejected,
           cancelled: _cancelled,
+          // 2026-12-04：流内静默超时优先于 realReply —— 吐了一半又彻底静默，
+          // 不换就是死路，宁可整段重写也要给出完整回答。
+          idleTimeout: idleTimedOut,
           realReply: _hasRealReply(fullReply),
           toolsRunning: runningTools.size > 0,
         });

@@ -344,6 +344,11 @@ function renderMarkdown(text, streaming){
   html = inlineAudioPlayers(html);
   html = html.replace(/<a[^>]*href="mailto:[^"]*"[^>]*>(.*?)<\/a>/gi, '$1');
   // Use a stable URL for generated pictures even when emitted as Markdown.
+  /* 2026-12-04：老消息里存过 /app/<老应用名>/api/workspace-ui/session-file/...
+     这类地址（应用改名后网关只认 /app/chates，一律 404）。这条正则原来只认
+     /data/sessions/ 开头，改名后的接口地址漏在外面裸奔。现在接口形式也纳入，
+     统一交 chatImgSrc 归一化前缀。 */
+  if(typeof chatImgSrc==='function')html=html.replace(/(<img\b[^>]*\bsrc=")((?:\/app\/[^\/]+)?\/api\/workspace-ui\/session-(?:file|sticker)\/[^"<>]+)(")/gi,function(all,start,src,end){var full=chatImgSrc(src);return start+DOM.escAttr(full)+end+' data-full="'+DOM.escAttr(full)+'" loading="lazy"';});
   if(typeof chatImgSrc==='function')html=html.replace(/(<img\b[^>]*\bsrc=")(\/(?:app\/hermes-agent\/)?(?:data|vol1\/@apphome\/hermes-agent\/data)\/sessions\/[^"<>]+)(")/gi,function(all,start,src,end){var full=chatImgSrc(src);return start+DOM.escAttr(chatThumbSrc(full))+end+' data-full="'+DOM.escAttr(full)+'" onerror="if(!this.dataset.fb&&this.dataset.full){this.dataset.fb=1;this.src=this.dataset.full}" loading="lazy"';});
   if(BASE){
     html = html.replace(/(<img[^>]+src=")(\/(?:tmp|uploads|workspace|data)\/[^"]+)(")/gi, function(m,p,path,q){ return p+BASE+path+q; });

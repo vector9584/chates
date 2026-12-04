@@ -223,6 +223,27 @@ body.theme-dark .chat-body .msg.assistant .msg-bubble{color:var(--hp-ink)}
 }
 @keyframes hp-ring-breathe-mobile{0%,100%{opacity:.35}50%{opacity:1}}
 
+/* ═══ 2026-12-03 第三次降载：手机整屏静止 ═══════════════════════════════
+   第二次降载（上面那段）把 conic-gradient 换成了纯 opacity 呼吸，但真机实测
+   主线程仍然 23.1%、RecalcStyleCount 97/10s。原因不在跑马灯本身，而在它带来的
+   **每帧合成层提交**：气泡里 218 条消息、每条一枚绝对定位的环带层，只要还有
+   一条在动，整块 layer tree 每次都要重新提交。
+   手机上这个视觉收益（一条正在跑的会话的呼吸）远不值这个电量，这里彻底关掉：
+   运行态改为静态实心描边，排队态保留一次性静态光晕（非动画），零动画 = 零合成提交。 */
+@media(max-width:820px){
+  .chat-body .msg.running .hp-ring{
+    animation:none !important;
+    opacity:1;
+    border-color:var(--hp-c2);
+  }
+  .chat-body .msg.running .hp-line{stroke:transparent}
+  .chat-body .msg.queued .hp-halo,
+  .chat-body .msg.queued .hp-line,
+  .chat-body .msg.queued .hp-shape{animation:none !important}
+  .chat-body .msg.queued .hp-halo{opacity:var(--hp-glow-peak);stroke-width:var(--hp-glow-width)}
+  .chat-body .msg.queued .hp-line{stroke:var(--hp-breath)}
+}
+
 /* ── 真头像：把 .chat-sender 里的 .pw-avatar（可能是 gif 的 <img>）搬进 40px 方图。
  * 槽位自己不再画 emoji；背景/边框留着当图片还没加载出来时的底。 */
 .chat-body .msg-avatar .pw-avatar{

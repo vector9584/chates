@@ -74,6 +74,11 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  /* 2026-12-04：必须定位。里面那个隐藏的 radio/checkbox 是 position:absolute，
+     以前这里没给 relative，它就一路往上找定位祖先、落到页面根上，
+     offset 按整页算 —— 长会话里被算到 17000px 之外，选项等于「消失」，
+     点提交也选不中（表现为「点了卡片之后面板空了」）。 */
+  position: relative;
   min-height: 44px;
   padding: 8px 12px;
   box-sizing: border-box;
@@ -173,6 +178,45 @@
   line-height: 1.5;
 }
 
+/* 2026-12-04：常驻的「补充说明」行。
+   跟选项卡视觉区分 —— 虚线左边框 + 更淡的底色，一眼看出「这是补充，不是又一个选项」。 */
+.pw-clarify-note-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  border: 1px dashed var(--border, rgba(0, 0, 0, .16));
+  border-radius: 10px;
+  background: transparent;
+  cursor: text;
+}
+.pw-clarify-note-row:focus-within {
+  border-color: var(--accent, #2f7cf6);
+  border-style: solid;
+}
+.pw-clarify-note-cap {
+  flex: 0 0 auto;
+  font-size: 12.5px;
+  color: var(--text2, #5b6169);
+  white-space: nowrap;
+}
+.pw-clarify-note {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: inherit;
+  font-size: 14px;
+  color: var(--text, #1a1a1a);
+  background: transparent;
+  border: 0;
+  outline: none;
+  padding: 0;
+}
+.pw-clarify-note::placeholder {
+  color: var(--text3, #9aa0a6);
+}
+
 .pw-clarify-text:focus {
   border-color: var(--accent, #2f7cf6);
 }
@@ -191,20 +235,26 @@
 
 .pw-clarify-submit {
   flex: 0 0 auto;
-  min-height: 36px;
-  padding: 0 18px;
-  border: 0;
-  border-radius: 9px;
-  background: var(--accent, #2f7cf6);
-  color: #fff;
-  font-size: 14px;
-  font-weight: 600;
+  min-height: 32px;
+  padding: 0 16px;
+  /* 2026-12-04 主人：「提交按钮的绿色配上白色的字，非常刺眼」。
+     深色主题 accent 是亮青色 #71dbc0，压纯白字对比过强。
+     统一改成柔和实心：14% accent 底 + accent 字。 */
+  border: 1px solid color-mix(in srgb, var(--accent, #2f7cf6) 45%, var(--border, rgba(0,0,0,.14)));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent, #2f7cf6) 14%, transparent);
+  color: var(--accent, #2f7cf6);
+  font-size: 12.5px;
+  font-weight: 500;
   cursor: pointer;
-  transition: filter .15s ease, opacity .15s ease;
+  transition: background .15s ease, border-color .15s ease, opacity .15s ease;
 }
 
-.pw-clarify-submit:hover { filter: brightness(1.06); }
-.pw-clarify-submit:disabled { opacity: .6; cursor: default; }
+.pw-clarify-submit:hover {
+  background: color-mix(in srgb, var(--accent, #2f7cf6) 22%, transparent);
+  border-color: var(--accent, #2f7cf6);
+}
+.pw-clarify-submit:disabled { opacity: .5; cursor: default; }
 
 .pw-clarify-hint {
   flex: 1 1 auto;
@@ -275,3 +325,36 @@
 @media (prefers-color-scheme: dark) {
   .pw-clarify { box-shadow: none; }
 }
+
+
+/* 2026-12-04 主人：「点其他输入想法时键盘弹出，输入框不在键盘上方，被压在最下面，而且滚动不了」。
+   两个配合：
+   ① 「其他」输入框获得焦点时给 chatBody 底部垫出键盘高度，保证能滚到它露出来；
+   ② 输入框自身加 scroll-margin，浏览器原生滚动的落点也留出空隙。 */
+.pw-clarify-other-input {
+  scroll-margin-bottom: 320px;
+  scroll-margin-top: 80px;
+}
+/* 用 !important：chatBody 在其他样式表里有 padding 声明，优先级比这里高，
+   实测不加时 padding-bottom 仍是 0，底部垫高完全不生效。 */
+body.kb-open #chatBody {
+  padding-bottom: calc(var(--kb-h, 300px) + 12px) !important;
+}
+
+/* 2026-12-04：单题卡的倒计时（和组卡同一逻辑，只认服务端 expires_at） */
+.pw-clarify-countdown {
+  margin-left: auto;
+  padding: 0 7px;
+  border-radius: 4px;
+  background: var(--bg3, rgba(0, 0, 0, .05));
+  color: var(--text2, #5b6169);
+  font-size: 11px;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .3px;
+}
+.pw-clarify-countdown.is-urgent {
+  background: color-mix(in srgb, #e5484d 14%, transparent);
+  color: #e5484d;
+}
+.pw-clarify-countdown.is-expired { opacity: .5; }

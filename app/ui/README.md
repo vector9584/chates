@@ -142,7 +142,7 @@ Python 先截断文件再求值，右侧一抛异常文件就永久变空。先�
 2. 结构用 `ui.*` 造，不要手拼模态框
 3. 样式写进 `css/panel-<名字>.css`，颜色走 `var(--token)`，不写死 hex
 4. 在 `index.html` 的 `js/panels/` 段末尾加 `<script src="js/panels/<名字>.js?v=<md5前8位>"></script>`
-5. 同步源码仓 `data/workspace/fnos-hermes-agent-src/ui/`，两边必须逐字节一致
+5. 同步回源码仓（`app/ui/` 是面板前端的源），运行目录与源码必须逐字节一致
 
 ## 历史遗留：`js/panel-*.js`（34 个）
 

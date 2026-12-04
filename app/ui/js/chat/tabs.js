@@ -269,6 +269,8 @@ function switchTabCore(sid) {
   if (body) {
     var cached = _chatHTML[sid];
     var _fragBack = _domCacheTake(sid);
+    /* 2026-12-03：切回「已经打开过」的会话，必须有东西可画。
+       以前三条路都空着就落进 else 里的「正在加载…」，只要后端没立刻回，屏幕就是空的。 */
     if (_fragBack && _fragBack.firstChild) {
       /* 节点级还原：不重排、不解码，位置也在原样 */
       while (body.firstChild) body.removeChild(body.firstChild);
@@ -296,8 +298,15 @@ function switchTabCore(sid) {
       followChatBottom(true);
       loadSessionMessages(sid, true);
     } else {
-      /* 2026-11-20 修闪动：原本先塞「加载中…」，高度从三万多掉到 0，scrollTop 被钳到 0，
-         用户看到的是「画面闪到顶部 → 半秒后弹到底部」。旧内容留着，等新内容整片替换。 */
+      /* 2026-12-03 兜底（第三次）：切换/打开会话时三条路都空 —— 内存快照没有、节点缓存没有，
+         上一屏还挂在别的会话上。此时必须**立刻清空并将 data-sid 设成本会话**，
+         否则卡片插入时按 data-sid 找不到归属，就会写进别处；等 fetch 回来再整片重绘。
+         同时把 loading 标记立起来，供 _clarifyJoin 判定"还没内容"而不是"内容为空"。 */
+      if (body.getAttribute('data-sid') !== sid) {
+        body.innerHTML = '';
+        body.setAttribute('data-sid', sid);
+      }
+      body.setAttribute('data-loading', '1');
       loadSessionMessages(sid);
     }
   }
@@ -777,6 +786,7 @@ function _chToolLabel(name, args){
   return args.command || args.path || args.query || args.pattern ||
          args.text || args.code || args.url || '';
 }
+
 function channelMessagesHTML(msgs){
   msgs = msgs || [];
   var out = [];
@@ -1177,6 +1187,9 @@ function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
         }
         body.innerHTML = _clarifyJoin(sid, newHtml);
         body.setAttribute('data-sid', sid);
+        /* 2026-12-03 白屏/空卡：整片重绘会把卡片表单换成缓存版（可能是「已答完」），
+           刚提交的信息就丢了。这里是权威渲染，重画完立刻以这一屏为准拍快照。 */
+        try { window.pwClarifySnapshot && window.pwClarifySnapshot(sid); } catch (e) {}
         _markReshaped();
         lazyMountDetails(body);   /* 折叠卡先只留标题，内容等展开再建 */
         /* 整片新建的这 2.6 秒内，图片一张张解码会把内容一档档撑长；这段里别逐张贴底，
@@ -1274,7 +1287,7 @@ function patchLastMessage(sid){
       lastEl.outerHTML = html;
       body.setAttribute('data-sid', sid);
       if(window.ToolUI) ToolUI.paintAll(body);
-      _chatHTML[sid] = body.innerHTML;
+      _chatHTML[sid] = _clarifyCapture(sid, body);   /* 走到 capture，卡片才不会从缓存里丢 */
       if(keepScroll){ followChatBottom(); }
       scheduleChatFollow();
       condenseChatBody();
@@ -1377,7 +1390,7 @@ function loadOlderMessages(sid){
       _renderedCount[sid] = (_renderedCount[sid] || 0) + older.length;
       if(window.ToolUI) ToolUI.paintAll(body);
       _applyImgSizing(body);
-      _chatHTML[sid] = body.innerHTML;
+      _chatHTML[sid] = _clarifyCapture(sid, body);
       body.scrollTop = oldTop + (body.scrollHeight - oldH);
       _chatScroll.lastTop = body.scrollTop;
       _renderOlderBar(sid);
@@ -2080,6 +2093,13 @@ var _lbImgs = [], _lbIdx = 0;
 function chatImgSrc(u){
   if(!u) return '';
   if(/^(https?:|data:|blob:)/i.test(u)) return u;
+  /* 2026-12-04：历史消息里存过「老应用名 + 接口路径」的图片地址，比如
+     /app/hermes-agent/api/workspace-ui/session-file/... —— 应用改名成 chates 之后
+     网关只认 /app/chates 前缀，这类地址一律 404（浏览器控制台一片红）。
+     凡是 /app/<任意应用名>/api/workspace-ui/... 都先把前缀剥掉，交给下面统一补
+     BASE，不认死应用名，改名/多实例都不会再裂。 */
+  var apiM = u.match(/^\/app\/[^\/]+(\/api\/workspace-ui\/.*)$/);
+  if(apiM) u = apiM[1];
   /* 宿主机绝对路径必须映射到应用前缀，否则 BASE + '/vol1/...' 拼出
      /app/<app>/vol1/@apphome/... 必 404（2026-11-16 生图裂图根因：
      image_generate 返回的是宿主机 data 下的绝对路径，
@@ -2595,16 +2615,33 @@ function _clarifyCapture(sid, body) {
   }
   if (!body) return '';
   var buf = _clarifyBuffer(sid);
-  Array.prototype.slice.call(body.querySelectorAll('.pw-clarify')).forEach(function (c) {
+  /* 2026-12-04 主人：「刷新页面选择再提交，提交按钮就用不了了」。
+     真凶：这里原来查的是 `.pw-clarify`，而组内的每一道题也是 `.pw-clarify.pwc-q`——
+     于是**整组的子题目被逐个当成独立卡片 clone 进缓冲区**，
+     组容器本身反而没存。缓冲区里攒了一堆高度 0 的孤儿题卡，
+     下次切回来把它们贴出来的是孤儿、不是组 → 提交按钮当然点不了。
+
+     修：同时收「组容器」和「顶层单卡」，且**排除组内的 .pwc-q**（它们是组的一部分，不单独存）。 */
+  var _topCards = body.querySelectorAll('.pw-clarify-group, .pw-clarify:not(.pwc-q)');
+  Array.prototype.slice.call(_topCards).forEach(function (c) {
     var id = c.getAttribute('data-clarify-id') || '';
-    var ex = id ? buf.querySelector('.pw-clarify[data-clarify-id="' + id + '"]') : null;
+    var isGroup = c.classList.contains('pw-clarify-group');
+    var sel = isGroup
+      ? '.pw-clarify-group[data-clarify-id="' + id + '"]'
+      : '.pw-clarify[data-clarify-id="' + id + '"]:not(.pwc-q)';
+    var ex = id ? buf.querySelector(sel) : null;
     var copy = c.cloneNode(true);
     copy.hidden = false;
     if (ex) buf.replaceChild(copy, ex); else buf.appendChild(copy);
   });
   var holder = document.createElement('div');
   holder.innerHTML = body.innerHTML;
-  Array.prototype.slice.call(holder.querySelectorAll('.pw-clarify')).forEach(function (c) {
+  /* 拼 HTML 时把卡片整块剔掉（组容器 + 顶层单卡），卡片只活在缓冲区那一份 */
+  Array.prototype.slice.call(holder.querySelectorAll('.pw-clarify-group, .pw-clarify:not(.pwc-q)')).forEach(function (c) {
+    c.parentNode && c.parentNode.removeChild(c);
+  });
+  /* 兜底：万一还有漏网的 pwc-q（脱离了组的散装题卡），一并清掉 */
+  Array.prototype.slice.call(holder.querySelectorAll('.pw-clarify.pwc-q')).forEach(function (c) {
     c.parentNode && c.parentNode.removeChild(c);
   });
   return _clarifyJoin(sid, holder.innerHTML);
@@ -2628,8 +2665,12 @@ function _clarifyJoin(sid, html) {
   if (!buf.children.length) return html;
   var holder = document.createElement('div');
   holder.innerHTML = html || '';
-  /* 传进来的 HTML 里万一已经带了卡片，先剔掉，保证同一个 clarify_id 只出现一次 */
-  Array.prototype.slice.call(holder.querySelectorAll('.pw-clarify')).forEach(function (c) {
+  /* 传进来的 HTML 里万一已经带了卡片，先剔掉，保证同一个 clarify_id 只出现一次。
+     2026-12-04：组容器也要剔（原来只剔 .pw-clarify，组会重复贴出两份）。 */
+  Array.prototype.slice.call(holder.querySelectorAll('.pw-clarify-group, .pw-clarify:not(.pwc-q)')).forEach(function (c) {
+    c.parentNode && c.parentNode.removeChild(c);
+  });
+  Array.prototype.slice.call(holder.querySelectorAll('.pw-clarify.pwc-q')).forEach(function (c) {
     c.parentNode && c.parentNode.removeChild(c);
   });
   Array.prototype.slice.call(buf.children).forEach(function (c) {
@@ -2640,17 +2681,41 @@ function _clarifyJoin(sid, html) {
 
 /* 卡片内容变了（插入 / 答完）→ 把当前显示的会话重算一遍缓存 */
 window.pwClarifySnapshot = function (sid) {
-  if (!sid || sid !== currentSession) return;
   var body = document.getElementById('chatBody');
-  if (!body || body.getAttribute('data-sid') !== sid) return;
-  _chatHTML[sid] = _clarifyCapture(sid, body);
+  if (!body) return;
+  /* 以「屏幕上现在是哪个会话」为准：currentSession 可能还没同步到位，
+     而按传入 sid 硬拍会把这一屏的卡片写进别人的缓存（串会话就是这么来的）。 */
+  var shown = body.getAttribute('data-sid');
+  /* 2026-12-03 白屏 bug：答卡片后 finishCard 会带上卡片自己的会话 id，
+     此时 body 还没挂 data-sid（新会话首条消息、或 DOM 重绘后属性被清掉），
+     旧代码直接 return —— 缓存里还是「没答完」的表单版，下一次重绘把它贴回来，
+     屏幕上就只剩一张空卡。属性缺失时退回用传入 sid 兜底。 */
+  if (!shown) shown = sid || currentSession || '';
+  if (!shown) return;
+  if (sid && shown !== sid) return;
+  /* 2026-12-03 严重 bug（选完 chat-body 全空）：
+     这里原来直接 _chatHTML[shown] = _clarifyCapture(...)。而 capture 在「缓存里只有卡片、
+     消息还在加载」时会拿 body.innerHTML 拼串——只要那一瞬间 body 是空的/只有一张卡，
+     就把 _chatHTML[shown] 写成空串，之后每次「切回会话 / 轮询重绘」都按这个空串重建，
+     整屏消息就永久没了（刷新才回来，因为刷新会丢弃内存缓存重新拉）。 */
+  var _hasMsg = !!body.querySelector('.msg');
+  if (!_hasMsg) {
+    /* 这一屏没有消息（正文还在加载 / 已经被清空）：只更新卡片缓冲区，
+       绝不写 _chatHTML —— 否则一行空串就把整个会话的正文缓存抹了，切回来就是全空。 */
+    return;
+  }
+  _chatHTML[shown] = _clarifyCapture(shown, body);
 };
 
 /* 2026-12-03：切走之前先把这一屏的 DOM 连同卡片拍进快照，
    否则「卡片在会话 A、切到 B 再切回 A」时 A 的缓存里没有卡片，看着像它跑到了 B。
    openTab 在切换前调一次（幂等，切的就是当前会话时无副作用）。 */
 window.pwClarifyFreezeAll = function () {
-  try { if (currentSession) window.pwClarifySnapshot(currentSession); } catch (e) {}
+  try {
+    var body = document.getElementById('chatBody');
+    var sid = currentSession || (body && body.getAttribute('data-sid'));
+    if (sid) window.pwClarifySnapshot(sid);
+  } catch (e) {}
 };
 
 /* 供 panel-clarify 判断「这个会话现在是不是开着」用。_openTabs 是文件级 var，

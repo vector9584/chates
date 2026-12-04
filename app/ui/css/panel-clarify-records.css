@@ -1,0 +1,250 @@
+/* 2026-12-04 clarify（确认提问）渲染在「工具调用详情」里。
+   主人要求：「不要单独做卡片了」「要考虑卡片组、单选多选、用户自定义」，
+   以及第 1 条「上下左右间距一点都没考虑」。
+
+   外层 .tool-body 自己有 padding（base.css），这里只负责块内节奏：
+   · 问题与选项之间 10px
+   · 选项之间 8px（行间 8px，换行也匀）
+   · 选项内部左右 12px / 上下 8px，最小 36px 高（手指点得中）
+   · 「你的选择」上方 12px 虚线分隔
+   手机端整体放大一档。 */
+
+.tcq {
+  /* 2026-12-04：.tool-body 本身没有内边距（我之前注释里说它有，是错的），
+     所以内容一直贴着工具卡的边框。这里自己给足上下左右的呼吸。 */
+  padding: 8px 12px 10px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 一组题目时，题与题之间再拉开距离（历史记录展开后可能有多题） */
+.tcq-list > .tcq + .tcq {
+  border-top: 1px dashed var(--border, rgba(0, 0, 0, .10));
+  margin-top: 14px;
+  padding-top: 14px;
+}
+
+.tcq-idx {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  margin-bottom: 8px;
+  border-radius: 50%;
+  background: var(--accent-bg, rgba(47, 124, 246, .10));
+  color: var(--accent, #2f7cf6);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.tcq-q {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text, #1a1a1a);
+  word-break: break-word;
+  margin: 0 0 7px;
+}
+
+.tcq-mode {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  margin: 0 0 8px;
+  padding: 0 7px;
+  border-radius: 4px;
+  background: var(--accent-bg, rgba(47, 124, 246, .09));
+  color: var(--accent, #2f7cf6);
+  font-size: 11px;
+  line-height: 17px;
+}
+
+.tcq-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tcq-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  box-sizing: border-box;
+  padding: 4px 9px;
+  border: 1px solid var(--border, rgba(0, 0, 0, .13));
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text2, #5b6169);
+  background: transparent;
+}
+
+/* 标记：单选是圆，多选是方。15px + 2px 边框 —— 13px/1px 缩放下分不出来。 */
+.tcq-mark {
+  flex: 0 0 13px;
+  width: 13px;
+  height: 13px;
+  min-width: 13px;
+  border: 1.5px solid var(--border2, rgba(0, 0, 0, .3));
+  border-radius: 50%;
+  box-sizing: border-box;
+  position: relative;
+}
+.tcq-multi .tcq-mark {
+  border-radius: 2px;
+}
+
+.tcq-opt.is-picked {
+  border-color: var(--accent, #2f7cf6);
+  background: var(--accent-bg, rgba(47, 124, 246, .09));
+  color: var(--accent, #2f7cf6);
+  font-weight: 500;
+}
+
+.tcq-opt.is-picked .tcq-mark {
+  border-color: var(--accent, #2f7cf6);
+}
+
+.tcq-opt.is-picked .tcq-mark::after {
+  content: "";
+  position: absolute;
+  inset: 1.5px;
+  border-radius: 50%;
+  background: var(--accent, #2f7cf6);
+}
+.tcq-multi .tcq-opt.is-picked .tcq-mark::after {
+  border-radius: 0;
+}
+
+/* 「你的选择」/「自填」：与选项之间留 12px，虚线分隔 */
+.tcq-ans {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border, rgba(0, 0, 0, .11));
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.tcq-ans-cap {
+  flex: 0 0 auto;
+  min-width: 52px;
+  color: var(--text3, #9aa0a6);
+  font-size: 11px;
+}
+
+.tcq-ans-val {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text, #1a1a1a);
+  font-weight: 500;
+  word-break: break-word;
+}
+
+/* 自填的答案：不用主色，避免和「选中了某个选项」混淆 */
+.tcq-ans-extra .tcq-ans-val {
+  font-weight: 400;
+  color: var(--text2, #5b6169);
+}
+
+.tcq-wait {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border, rgba(0, 0, 0, .11));
+  font-size: 12px;
+  color: var(--accent, #2f7cf6);
+}
+.tcq-wait.is-muted {
+  color: var(--text3, #9aa0a6);
+}
+
+/* ── 手机端：整体放大一档 ───────────────────────────────── */
+@media (max-width: 760px) {
+  .tcq { padding: 8px 10px 9px; }
+  .tcq-opts { gap: 6px; }
+  .tcq-opt { min-height: 32px; padding: 5px 9px; font-size: 12.5px; }
+  .tcq-ans { margin-top: 8px; padding-top: 8px; font-size: 12px; }
+}
+
+/* 2026-12-04：留档（工具详情展开后）的 clarify 多题翻页条。
+   主人：「左右按钮翻页的…我在展开工具详情里面看到的，也要是这样的效果」。 */
+.tcq-nav-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, .07));
+}
+
+.tcq-nav-prog {
+  flex: 0 0 auto;
+  padding: 0 7px;
+  border-radius: 4px;
+  background: var(--bg3, rgba(0, 0, 0, .05));
+  color: var(--text2, #5b6169);
+  font-size: 11px;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tcq-nav-prev,
+.tcq-nav-next {
+  min-height: 22px;
+  padding: 1px 9px;
+  border: 1px solid var(--border, rgba(0, 0, 0, .14));
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text2, #5b6169);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.tcq-nav-next { margin-left: auto; }
+.tcq-nav-prev:not(:disabled):hover,
+.tcq-nav-next:not(:disabled):hover {
+  border-color: var(--accent, #2f7cf6);
+  color: var(--accent, #2f7cf6);
+}
+.tcq-nav-prev:disabled,
+.tcq-nav-next:disabled { opacity: .38; cursor: default; }
+
+/* 翻页模式下，题与题之间不再画分隔线（一次只露一题） */
+.tcq-list[data-tcq-paged="1"] > .tcq + .tcq { border-top: 0; margin-top: 0; padding-top: 0; }
+.tcq-list > .tcq[hidden] { display: none !important; }
+
+/* 2026-12-04 主人：「多组卡片的话，第一个的问题上方会多出来一些空白。到第二题、第三题又正常了」。
+   实测第一题 padding-top 是 8px、后续题是 0 —— 因为 `.tcq` 基础样式有 padding-top，
+   而 `+ .tcq` 那条只作用于第二个及以后的兄弟节点，第一题漏掉了。
+   这里统一：翻页模式下每题上边距都归零，只保留上下呼吸的底部间距。 */
+.tcq-list[data-tcq-paged="1"] > .tcq { padding-top: 0; }
+
+/* 2026-12-04 主人：「上一题下一题那一行离卡片的顶部标题太近了，稍微往下一点点」。
+   实测导航栏底到第一题只有 8px。加宽到 14px，让它和标题之间有口气。 */
+.tcq-list[data-tcq-paged="1"] > .tcq-nav-bar {
+  padding-bottom: 10px;
+  margin-bottom: 14px;
+}
+
+/* 2026-12-04：历史卡明确标注已回答多少题，避免和「还在等你」的卡混淆 */
+.tcq-done-tag {
+  flex: 0 0 auto;
+  padding: 0 7px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent, #2f7cf6) 12%, transparent);
+  color: var(--accent, #2f7cf6);
+  font-size: 11px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+.tcq-done-tag.is-partial {
+  background: var(--bg3, rgba(0, 0, 0, .05));
+  color: var(--text3, #9aa0a6);
+}
+.tcq-nav-bar .tcq-nav-next { margin-left: auto; }
+/* 有「已回答」标签时，让标签吃掉中间空间，按钮保持靠右 */
+.tcq-nav-bar .tcq-done-tag { margin-right: auto; }

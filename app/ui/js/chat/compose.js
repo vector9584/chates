@@ -1146,6 +1146,11 @@ function chatStop(){
   }
   if(_msgState.ws){ try{ _msgState.ws.close(1000, 'user stop'); }catch(e){} _msgState.ws=null; }
   if(_msgState.abortCtrl) _msgState.abortCtrl.abort();
+  /* ⚠️ 2026-12-04：这个函数**会被覆盖**。
+     panel-durable.js 里有 `window.chatStop = async function(){...}`，
+     它在后面加载，直接把本函数替换掉 —— 所以「中断时清理 clarify 卡片」的逻辑
+     必须写在 panel-durable.js 那一份里（本文件改了等于没改）。
+     这里保留原逻辑不动，只留这条提示，别再往这儿加东西。 */
 }
 
 /* 附件上传（Profile 隔离：profile=当前 Agent，存 profiles/<agent>/uploads/） */

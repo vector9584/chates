@@ -84,6 +84,32 @@ window.ToolCard = (function(){
       if(el.classList.contains('tool-call')){ var k=keyCard(el); if(k) st.card[k]=el.open; }
       else if(el.classList.contains('tool-calls')){ var b=el.getAttribute('data-box'); if(b) st.box[b]=el.open; }
     }, true);
+
+    /* 2026-12-04：留档（工具详情里）的 clarify 多题翻页。
+       主人要的是「展开工具详情也能左右翻页」，和活卡片组一个样子。
+       这里用事件委托，因为留档 HTML 是批量 innerHTML 插进来的。 */
+    document.addEventListener('click', function(ev){
+      var btn = ev.target && ev.target.closest ? ev.target.closest('.tcq-nav-prev, .tcq-nav-next') : null;
+      if(!btn) return;
+      var bar = btn.closest('.tcq-nav-bar');
+      var list = btn.closest('.tcq-list');
+      if(!bar || !list) return;
+      var items = list.querySelectorAll(':scope > .tcq[data-tcq-idx]');
+      if(!items.length) return;
+      var cur = 0;
+      for(var i=0;i<items.length;i++){ if(!items[i].hidden){ cur = i; break; } }
+      var nxt = cur + (btn.classList.contains('tcq-nav-next') ? 1 : -1);
+      if(nxt < 0 || nxt >= items.length) return;
+      for(var j=0;j<items.length;j++) items[j].hidden = (j !== nxt);
+      var prog = bar.querySelector('.tcq-nav-prog');
+      if(prog) prog.textContent = (nxt+1) + '/' + items.length;
+      var prev = bar.querySelector('.tcq-nav-prev');
+      var next = bar.querySelector('.tcq-nav-next');
+      if(prev) prev.disabled = (nxt <= 0);
+      if(next) next.disabled = (nxt >= items.length - 1);
+      ev.preventDefault();
+      ev.stopPropagation();
+    }, true);
   }
 
   function statusOf(tp, hist, turn, isLast){
@@ -101,16 +127,16 @@ window.ToolCard = (function(){
   }
 
   function headHTML(tp, S){
-    var _isTodo = (tp.tool === 'todo' || tp.tool === 'todo_tool' || tp.tool === 'todos');
-    var emoji = tp.emoji || (window.TOOL_EMOJI && TOOL_EMOJI[tp.tool]) || '🔧';
-    /* 2026-11-29 主人：「执行的时候是扳手，完成的时候是书本，不要用扳手、书本了，用🎯」。
-       待办卡是长驻卡：图标随状态在 🔧/📖 之间跳，会让人以为换了一张卡。
-       todo 一律 🎯，压过 tp.emoji 与兜底 —— 这张卡只表达「正在办的事」。
-       其它工具仍各用各的图标（终端💻 / 代码🐍），不跟着全站统一。 */
-    if(_isTodo) emoji = '🎯';
+    /* 2026-12-04 主人第 3 条：「这个问题应该是普遍问题，要不就不分家，弄成统一的」。
+       图标现在只由工具名决定，一份表在 js/shared/tool-names.js 的 TOOL_ICON 里。
+       不再读 tp.emoji（它只在执行完成后才落盘 —— 正是「跑着是扳手 🔧、跑完变问号 ❓」
+       的根因），也不再各处各写兜底。三种状态同一张脸。 */
+    var emoji = (typeof window !== 'undefined' && window.toolIconOf)
+      ? window.toolIconOf(tp.tool || tp.name)
+      : '🔧';
     var name  = tp.toolZh || (window.TOOL_NAME_ZH && TOOL_NAME_ZH[tp.tool]) || nameOf(tp.tool) || tp.tool || '工具';
     /* todo 的标题带上进度：光写「todos」看不出这次动了哪几条，任务清单本身才是要点。 */
-    if(_isTodo){
+    if(tp.tool === 'todo' || tp.tool === 'todo_tool' || tp.tool === 'todos'){
       var prog = todoProgress(tp);
       name = prog ? ('待办清单 ' + prog) : '待办清单';
     }
@@ -504,11 +530,166 @@ window.ToolCard = (function(){
     return hit;
   }
 
+  /* ── clarify（确认提问）专用渲染 ────────────────────────────────────────
+     2026-12-04 主人：不要单独做卡片，就渲染在工具调用详情里。
+     三种情况都要照顾到：
+       · 单选：只高亮一个
+       · 多选：高亮多个
+       · 用户自填：答案不在 options 里（「其他」框 / 补充说明），单独标出来
+     数据来源：tp.args（问题+选项+多选标志）与 tp.result（用户最终回答）。 */
+
+  function isClarifyTool(tp){
+    return !!tp && /^(clarify|clarify_tool)$/i.test(String(tp.tool || tp.name || ''));
+  }
+
+  function clarifyData(tp){
+    var a = parseAny(tp.args) || {};
+    var r = parseAny(tp.result) || {};
+    var q = r.question || a.question || tp.label || '';
+    var opts = r.choices_offered || a.choices || [];
+    if (!Array.isArray(opts)) opts = [];
+    var multi = !!a.multi_select;
+    var ans = r.user_response;
+    /* 2026-12-04：一次问多题时 result 里是 answers[]，每项自带 question/choices。
+       这里优先用 answers[i] 的字段，保证历史记录里每题都按自己的选项渲染。 */
+    if (Array.isArray(r.answers) && r.answers.length) {
+      var one = r.answers[0] || {};
+      q = one.question || q;
+      opts = Array.isArray(one.choices_offered) ? one.choices_offered : opts;
+      ans = one.user_response;
+      var qa = (Array.isArray(a.questions) ? a.questions[0] : null);
+      if (qa && typeof qa === 'object') multi = !!qa.multi_select;
+    }
+    if (ans === undefined || ans === null) ans = '';
+    var picked = {};
+    var list = [];
+    if (Array.isArray(ans)) {
+      ans.forEach(function (x) { var s = String(x).trim(); if (s) { picked[s] = 1; list.push(s); } });
+    } else {
+      var s1 = String(ans).trim();
+      if (s1) { picked[s1] = 1; list.push(s1); }
+    }
+    /* 单选会以「甲：补充内容」保存（选项+补充说明合并），选项高亮要拆出来认 */
+    var optSet = {};
+    opts.forEach(function (o) { optSet[String(o)] = 1; });
+    if (list.length === 1 && list[0].indexOf('：') > 0) {
+      var head = list[0].split('：')[0];
+      if (optSet[head]) picked[String(head)] = 1;
+    }
+    var extra = list.filter(function (x) {
+      return !optSet[x] && !(x.indexOf('：') > 0 && optSet[x.split('：')[0]]);
+    });
+    return { q: String(q), opts: opts.map(String), multi: multi, answers: list, picked: picked, extra: extra };
+  }
+
+  /* 2026-12-04 主人：「左右按钮翻页的，它是在我输入完之后，你留档存下去的时候，
+     我在展开工具详情里面看到的，也要是这样的效果」「这卡片组你还没有弄好，
+     里面现在还是排列的1234纵向下来的，没有那种翻页的功能」。
+     —— 留档（工具详情展开后）也改成左右翻页：一次只露一题，
+        顶部「1/N」+ 底部「‹ 上一题 / 下一题 ›」，和活卡片组一个样子。
+     多题时由一个微型控制器管翻页；单题时不显示翻页条。 */
+  function clarifyBodyHTML(tp, S){
+    var r = parseAny(tp.result) || {};
+    var a = parseAny(tp.args) || {};
+    var rows = [];
+    if (Array.isArray(r.answers) && r.answers.length) {
+      var qmeta = Array.isArray(a.questions) ? a.questions : [];
+      r.answers.forEach(function (item, i) {
+        var meta = qmeta[i] || {};
+        rows.push({
+          q: String(item.question || meta.question || ''),
+          opts: Array.isArray(item.choices_offered) ? item.choices_offered
+                : (Array.isArray(meta.choices) ? meta.choices : []),
+          multi: !!(item.multi_select || meta.multi_select),
+          ans: item.user_response
+        });
+      });
+    } else {
+      var d0 = clarifyData(tp);
+      rows.push({ q: d0.q, opts: d0.opts, multi: d0.multi, ans: d0.answers });
+    }
+
+    var multiQ = rows.length > 1;
+    var h = '<div class="tcq-list"' + (multiQ ? ' data-tcq-paged="1"' : '') + '>';
+
+    if (multiQ) {
+      /* 2026-12-04：历史记录里的多题卡明确标出「已答完」，
+         免得跟还挂在那儿的待答卡混在一起看，像是又问了一遍。 */
+      var answeredCount = 0;
+      rows.forEach(function (row) {
+        var a = row.ans;
+        if (Array.isArray(a) ? a.length : (a != null && String(a).trim())) answeredCount++;
+      });
+      var doneAll = answeredCount >= rows.length;
+      h += '<div class="tcq-nav-bar">' +
+             '<span class="tcq-nav-prog">1/' + rows.length + '</span>' +
+             (doneAll
+               ? '<span class="tcq-done-tag">已回答 ' + answeredCount + '/' + rows.length + '</span>'
+               : '<span class="tcq-done-tag is-partial">已答 ' + answeredCount + '/' + rows.length + '</span>') +
+             '<button type="button" class="tcq-nav-prev" disabled>‹ 上一题</button>' +
+             '<button type="button" class="tcq-nav-next">下一题 ›</button>' +
+           '</div>';
+    }
+
+    rows.forEach(function (row, idx) {
+      var opts = (row.opts || []).map(String);
+      var optSet = {};
+      opts.forEach(function (o) { optSet[o] = 1; });
+
+      var answers = [];
+      if (Array.isArray(row.ans)) row.ans.forEach(function (x) { if (String(x).trim()) answers.push(String(x)); });
+      else if (row.ans != null && String(row.ans).trim()) answers.push(String(row.ans));
+
+      var picked = {};
+      answers.forEach(function (x) {
+        if (optSet[x]) picked[x] = 1;
+        else if (x.indexOf('：') > 0 && optSet[x.split('：')[0]]) picked[x.split('：')[0]] = 1;
+      });
+      var extras = answers.filter(function (x) {
+        return !optSet[x] && !(x.indexOf('：') > 0 && optSet[x.split('：')[0]]);
+      });
+
+      h += '<div class="tcq' + (row.multi ? ' tcq-multi' : ' tcq-single') +
+           '" data-tcq-idx="' + idx + '"' + (multiQ && idx > 0 ? ' hidden' : '') + '>';
+      h += '<div class="tcq-q">' + e(row.q) + '</div>';
+
+      if (opts.length) {
+        /* 单选多选靠标记形状区分（圆/方），不再额外挂「可多选」标签 */
+        h += '<div class="tcq-opts">';
+        opts.forEach(function (o) {
+          var on = !!picked[o];
+          h += '<span class="tcq-opt' + (on ? ' is-picked' : '') + '">' +
+               '<span class="tcq-mark"></span>' + e(o) + '</span>';
+        });
+        h += '</div>';
+      }
+
+      /* 选项已用 ✓ 高亮表达选择，不再复述；只显示选不中的部分（自填/补充） */
+      if (extras.length) {
+        h += '<div class="tcq-ans tcq-ans-extra"><span class="tcq-ans-cap">补充</span>' +
+             '<span class="tcq-ans-val">' + e(extras.join('、')) + '</span></div>';
+      } else if (!opts.length && answers.length) {
+        h += '<div class="tcq-ans"><span class="tcq-ans-cap">回答</span>' +
+             '<span class="tcq-ans-val">' + e(answers.join('、')) + '</span></div>';
+      } else if (!answers.length) {
+        h += '<div class="tcq-wait is-muted">' + (S && S.running ? '等你选择…' : '未回答') + '</div>';
+      }
+
+      h += '</div>';
+    });
+    h += '</div>';
+    return h;
+  }
+
   function bodyHTML(tp, S){
     var label = tp.label || tp.command || tp.summary || '';
     var raw = String(label||'');
     var h = '';
     var isTodo = (tp.tool === 'todo' || tp.tool === 'todo_tool' || tp.tool === 'todos');
+    /* 2026-12-04 主人：「我看得到你这个工具调用的详情，你把这个渲染改一下就行了，不要单独做卡片了」。
+       clarify 不再另做气泡卡，就在这张工具卡的展开区里画问题 / 选项 / 我的选择。
+       样式要照顾三种情况：单选、多选、用户自填（不在选项里的回答）。 */
+    if (isClarifyTool(tp)) return clarifyBodyHTML(tp, S);
     var th = isTodo ? todoHTML(tp) : '';
     var argsObj = isTodo ? null : parseAny(tp.args);
     if(th) h += th;

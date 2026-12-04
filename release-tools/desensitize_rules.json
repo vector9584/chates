@@ -17,9 +17,9 @@
   "why": "全量仓内部构建流（本机 fpk），公开仓走 release.yml"
  },
  ".github/workflows/pages.yml": {
-       "rules": [],
-       "why": "公开仓要它：GitHub Pages 宣传页部署流；index.html 与 6 个 favicon 已进 PUB_ROOT_FILES"
-     },
+  "rules": [],
+  "why": "公开仓要它：GitHub Pages 宣传页部署流；index.html 与 6 个 favicon 已进 PUB_ROOT_FILES"
+ },
  ".github/workflows/pr-checks.yml": {
   "no_pub": true,
   "rules": [],
@@ -590,5 +590,17 @@
  "wizard/uninstall": {
   "rules": [],
   "why": "全量仓为真源，原样复制"
+ },
+ "app/ui/css/panel-clarify-group.css": {
+  "rules": [],
+  "why": "clarify 卡片组样式，纯 CSS 无敏感内容"
+ },
+ "app/ui/css/panel-clarify-records.css": {
+  "rules": [],
+  "why": "clarify 历史记录样式，纯 CSS 无敏感内容"
+ },
+ "manifest": {
+  "opaque": true,
+  "why": "fpk 打包清单，版本号与元信息由脱敏仓独立维护"
  }
 }

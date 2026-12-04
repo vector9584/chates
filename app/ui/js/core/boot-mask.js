@@ -14,6 +14,8 @@
   var DEMO=(/[?&]bootdemo=([12])/.exec(location.search)||[])[1]||null;
   var T_READY='可以开始对话了';
   var t0=Date.now(), timer=null, done=false, showing=false, panels=[];
+  /* 2026-12-04：工具栏展开/收起 + 窗口缩放 只需挂一次监听 */
+  var winResizeHooked=false;
   /* 启动探测遇到断网时，在原输入区的启动面板里换文案。 */
   var notice='';
   var NOTICE_TEXT={offline:'连不上服务，正在重试…'};
@@ -59,17 +61,84 @@
   }
   /* 顶替输入区：插在同一位置、量好高度对齐，再把原输入区整个撤走。
      只有真要显示时才由调用方加 .show + .bp-swapped（探测前插入绝不能留孤儿隐身输入区）。 */
+  /* 顶替输入区（2026-12-04 第三次重做）。
+     主人原话：「现在那个加载那个框框很高，移动端显示效果很差，自始至终我都让这个加载的这个东西
+     是要在那个输入框上的…切换会话的时候，它有一个加载这个会话里面气泡的一个蒙版。那个蒙版一开始
+     是好的，就是盖在了这个输入框上。我让你学那个，把我们一开始那4个步骤加载的那个状态
+     也放到对话的输入框上」。
+
+     那就**照着切换会话那套 showBusy() 的做法来**，一模一样：
+       · 在 .input-outer 前面 insertBefore（同一个位置，不另找地方）
+       · 原输入区加 .bp-swapped 藏掉
+       · minHeight = 输入框实测高度，所以框永远和输入框一样高
+       · 内容用紧凑单行，绝不撑高
+
+     之前的错：把面板塞进 .input-outer 内部 + 绝对定位，又给了四步竖排 → 高度失控。
+     ============================================================ */
+  /* 2026-12-04 主人：「PC 端工具栏默认是打开的，所以是整个 input-outer，
+     你只做了输入框那一点」。
+
+     实测（1440×900）：
+       工具栏收起  .input-outer = 53px   #toolbar = 0px
+       工具栏展开  .input-outer = 105px  #toolbar = 46px
+     蒙版只按「输入框那一条」锁高，工具栏一展开就露馅。
+
+     这里量「输入区整体」：input-outer 的实际高度（它本身已经把工具栏算进去了），
+     并且把「工具栏当前展开/收起」也纳入判断 —— 蒙版在位时工具栏不该被单独露出来。 */
+  function measureInputArea(outer){
+    if(!outer) return 0;
+    var h = Math.round(outer.getBoundingClientRect().height) || 0;
+    /* 兜底：万一 outer 的 rect 还没算好（Safari 首帧），
+       用 textarea + 工具栏 各自高度拼一个近似值 */
+    if(h < 30){
+      try {
+        var ta = outer.querySelector('textarea');
+        var tb = document.getElementById('toolbar');
+        var hTa = ta ? Math.round(ta.getBoundingClientRect().height) : 0;
+        var hTb = tb ? Math.round(tb.getBoundingClientRect().height) : 0;
+        var pad = 0;
+        try { var cs = getComputedStyle(outer); pad = (parseFloat(cs.paddingTop)||0) + (parseFloat(cs.paddingBottom)||0); } catch(e){}
+        h = hTa + hTb + pad;
+      } catch(e){}
+    }
+    return h;
+  }
+  window.__bootMeasureInputArea = measureInputArea;
+
   function swapIn(id){
     var ta=document.getElementById(id); if(!ta) return null;
     var wrap=ta.closest('.input-wrap'); if(!wrap) return null;
     var outer=wrap.closest('.input-outer')||wrap;
     var host=outer.parentNode; if(!host) return null;
     if(host.querySelector('.boot-panel')) return null;
-    var hpx=Math.round(outer.getBoundingClientRect().height)||0;
+    var hpx=measureInputArea(outer);
     var el=makePanel();
-    if(hpx>0) el.style.minHeight=hpx+'px';
+    /* 2026-12-04 主人：「为什么它会被装在一个很高的容器里面，大概是有五六行字的那么一个框框，
+       然后顶到了最上面」。实测时间线里同时存在两个 .boot-panel：
+         一个 h=52（chatInput，正常）、另一个 h=0 且 csH=auto（roomCompose，不在本页 → hpx=0）。
+       那个 h=0 的面板因为跳过了高度锁定，一旦 .show 加回来、内容渲染出来，
+       就会按内容自然撑高（五六行），这就是「很高的容器」的来源。
+
+       修法：无论 hpx 有没有量到，**一律把高度锁死**。
+       量到就用实测值；量不到（房间输入框在 chats 页不可见 / 尚未布局）就先按 52px 占位，
+       后面 fit() 会按真实输入框高度纠正。绝不留一个无约束的面板。 */
+    /* 2026-12-04 合理性校验：输入框实测 35~61px。
+       量出 175 这种两倍多的值 = 量错元素/时机，退回安全值。 */
+    var lockH = hpx > 0 ? hpx : 52;
+    if (lockH > 90 || lockH < 28) lockH = 52;
+    /* 2026-12-04 主人贴出真实属性后定位到真凶：
+         style="min-height: 175px; …; height: 23px !important"
+       min-height 的优先级高于 height —— 我一边把 height 锁成 23px，
+       一边又把 minHeight 写成"输入框实测高度"（Safari 下量成了 175px），
+       于是不管 height 写多小，最终都被 min-height 顶回 175px。
+       所以 min-height 必须是 0（只当"不许塌"的兜底），高度只由 height 决定。 */
+    el.style.height=lockH+'px';
+    el.style.maxHeight=lockH+'px';
+    el.style.minHeight='0px';
+    el.style.overflow='hidden';
+    el.style.setProperty('--bp-h', lockH+'px');
     host.insertBefore(el,outer);
-    return {el:el,outer:outer,hpx:hpx};
+    return {el:el,outer:outer,hpx:lockH};
   }
   function ensure(){
     if(done) return;
@@ -89,9 +158,36 @@
      但「标题 + 秒数 + 进度条」三样永远留着（用户 2026-11-12：进度条是需要的） */
   function fit(el,hpx){
     el.classList.remove('compact');
-    if(!hpx) return;
-    /* 允许比原输入区高 40px 再简化：多出一点点不挤聊天区，砍掉步骤反而信息更少 */
-    if(el.scrollHeight > hpx+40) el.classList.add('compact');
+    /* 2026-12-04 Safari 版：不再依赖 hpx 有没有值。
+       主人实测 Chrome 正常、Safari 高框 —— Safari 对「CSS 变量 + 兜底 + !important」
+       和 flex 子项 min-height:auto 的处理都和 Chrome 不同，纯 CSS 兜不住。
+       这里改成**直接写死内联像素高度**（inline style 是 Safari 一定认的）：
+         · 量到就用实测输入框高度
+         · 量不到就按 52px（手机）/ 120px（桌面）兜底
+       内联 height + maxHeight + overflow:hidden 三件套，任何内核都压得住。 */
+    var isNarrow = true;
+    try { isNarrow = window.matchMedia('(max-width: 760px)').matches; } catch (e) {}
+    /* 2026-12-04 主人：「PC 端工具栏默认是打开的，所以是整个 input-outer，
+       你只做了输入框那一点」。
+       之前 hpx 是拿进来的旧值（创建那一刻量的，那时工具栏可能还是收起的），
+       工具栏一展开 input-outer 从 53px 变 105px，蒙版却还锁在 53px，
+       于是只遮住输入框那一小块、下面工具栏那段露出来。
+       现在每次都现量（measureInputArea 会把工具栏算进去）。 */
+    var lockH = (hpx && hpx > 0) ? hpx : (isNarrow ? 52 : 120);
+    /* 2026-12-04 尺寸合理性校验：主人说「Safari PC 端是输入框的 2 个高」。
+       输入框实测 35~61px，如果量出 175 这种两倍多的值，说明量错了元素或时机不对，
+       那就退回安全值，绝不拿一个明显不合理的高度去锁。 */
+    var saneMax = isNarrow ? 90 : 160;
+    if (lockH > saneMax) lockH = isNarrow ? 52 : 120;
+    if (lockH < 28) lockH = isNarrow ? 52 : 120;
+    /* min-height 必须 0：它对 height 有否决权，写大了怎么改 height 都会被顶回去 */
+    el.style.height = lockH + 'px';
+    el.style.maxHeight = lockH + 'px';
+    el.style.minHeight = '0px';
+    el.style.overflow = 'hidden';
+    el.style.setProperty('--bp-h', lockH + 'px');
+    /* 内容确实塞不下才简化（砍步骤），此时高度上限放宽一点但仍受控 */
+    if(el.scrollHeight > lockH + 40) el.classList.add('compact');
   }
   function applyNotice(){
     if(done) return;
@@ -209,10 +305,37 @@
     panels.forEach(function(o){
       o.el.classList.add('show');
       o.outer.classList.add('bp-swapped');   /* 顶替，不是覆盖 */
+      /* 2026-12-04：现量一次，不要用创建时的旧值（那时工具栏可能还没展开）。
+         PC 端工具栏默认展开 → input-outer 从 53px 变 105px，蒙版必须跟着变。 */
+      try { o.hpx = measureInputArea(o.outer) || o.hpx; } catch(e){}
       fit(o.el,o.hpx);
       /* 2026-12-01：第一格「面板服务」删了 —— 页面能渲染出来它就已经成立，打勾不打勾一个意思。 */
       stage(o.el,0);
     });
+    /* 2026-12-04：工具栏是异步展开/收起的（CSS transition），展开后高度会变。
+       监听它，蒙版在位期间跟着重锁高度，别让工具栏从蒙版下面露出来。 */
+    if(!winResizeHooked){
+      winResizeHooked = true;
+      var _refit = function(){
+        if(done || !showing) return;
+        panels.forEach(function(o){
+          try {
+            if(!o.el.parentNode) return;
+            var h = measureInputArea(o.outer);
+            if(h > 0 && Math.abs(h - o.hpx) > 2){ o.hpx = h; fit(o.el, h); }
+          } catch(e){}
+        });
+      };
+      window.addEventListener('resize', _refit);
+      /* 工具栏的 class 变化（收起↔展开）用 MutationObserver 抓 */
+      try {
+        var _tb = document.getElementById('toolbar');
+        if(_tb && window.MutationObserver){
+          new MutationObserver(function(){ setTimeout(_refit, 260); })   /* 等 CSS transition 走完 */
+            .observe(_tb, { attributes:true, attributeFilter:['class','style'] });
+        }
+      } catch(e){}
+    }
     /* 出现时机与顶栏同一套：蒙版在位 ⇔ 点不是绿的 */
     /* pending 不动徽标：静态 HTML 里本来就是 connecting/橙，这里再写一遍只是同一状态重复上报 */
     if(!pend && window.setBrandConnection) window.setBrandConnection('connecting','连接中');
@@ -282,6 +405,10 @@
       var t=el.querySelector('.bp-title'); if(t) t.textContent=T_READY;
       var secEl=el.querySelector('.bp-sec'); if(secEl) secEl.textContent='';
       var curEl=el.querySelector('.bp-cur'); if(curEl) curEl.textContent='';
+      /* 2026-12-04 Safari：完成态会停留最久（等用户看一眼才撤），
+         内容和 class 都变了，必须重新锁一次高度，否则就被撑开。
+         这一步就是主人截图看到「五六行高绿框」的那个状态。 */
+      try { fit(el, o.hpx); } catch (e) {}
     });
     window.__gwPortOk=true;
     window.__bootMaskHold=false;   /* 从这一行起才允许亮绿：绿 = 真的能发消息 */
@@ -320,7 +447,13 @@
       busyEl.className='boot-panel bp-busy show';
       busyEl.setAttribute('role','status');
       busyEl.innerHTML='<span class="bp-spin"></span><span class="bp-title"></span>';
-      if(hpx>0) busyEl.style.minHeight=hpx+'px';
+      /* 2026-12-04：同上，min-height 不能当高度用；用 height 锁死 */
+      if(hpx>0){
+        busyEl.style.height=hpx+'px';
+        busyEl.style.maxHeight=hpx+'px';
+        busyEl.style.minHeight='0px';
+        busyEl.style.overflow='hidden';
+      }
       h.host.insertBefore(busyEl,h.outer);
       busyOuter=h.outer;
       busyOuter.classList.add('bp-swapped');

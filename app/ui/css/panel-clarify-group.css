@@ -1,0 +1,212 @@
+/* 2026-12-04 第四轮：clarify 卡片组（一次问多题，左右翻页）
+   主人：「卡片里面的所有的元素和字体与气泡内容格格不入…你现在整个字体都很大，
+          而且按钮感觉也很大」
+   定调：**跟工具调用详情（.tool-cmd / .tool-out）同一套字号**
+         —— 正文 12px、辅助 11px、按钮 12px/min-height 28px。
+         之前写成 14~14.5px / 40px 按钮，比工具详情大两号，所以显得格格不入。 */
+
+.pw-clarify-group {
+  margin: 8px 0 4px;
+  border: 1px solid var(--border, rgba(0, 0, 0, .12));
+  border-radius: 10px;
+  background: var(--bg1, #fff);
+  overflow: hidden;
+  flex: 0 0 auto;
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 头部：跟 .tool-cmd-label 一个量级 */
+.pwc-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  background: var(--bg2, #fafafa);
+  border-bottom: 1px solid var(--border, rgba(0, 0, 0, .08));
+}
+
+.pwc-group-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text, #1a1a1a);
+}
+
+.pwc-group-progress {
+  flex: 0 0 auto;
+  padding: 0 7px;
+  border-radius: 4px;
+  background: var(--bg3, rgba(0, 0, 0, .05));
+  color: var(--text2, #5b6169);
+  font-size: 11px;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 题区：跟随工具详情的 8px 12px 节奏 */
+.pwc-group-stage {
+  padding: 10px 12px;
+}
+
+.pwc-group-stage > .pwc-q[hidden] { display: none !important; }
+
+.pwc-q { border: 0; background: transparent; padding: 0; margin: 0; }
+.pwc-q .pw-clarify-head { display: none; }
+
+/* 题号：跟正文同字号，不再做成圆标 */
+.pwc-q-head {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  margin-bottom: 6px;
+}
+.pwc-q-no {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent, #2f7cf6);
+}
+.pwc-q-of {
+  font-size: 11px;
+  color: var(--text3, #9aa0a6);
+}
+
+/* 底部：小按钮，跟 .tool-cmd 的高度接近 */
+.pwc-group-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border, rgba(0, 0, 0, .08));
+  background: var(--bg2, #fafafa);
+}
+
+.pwc-group-prev,
+.pwc-group-next {
+  flex: 0 0 auto;
+  min-height: 26px;
+  padding: 3px 11px;
+  border: 1px solid var(--border, rgba(0, 0, 0, .14));
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text2, #5b6169);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.pwc-group-prev:not(:disabled):hover,
+.pwc-group-next:not(:disabled):hover {
+  border-color: var(--accent, #2f7cf6);
+  color: var(--accent, #2f7cf6);
+}
+.pwc-group-prev:disabled,
+.pwc-group-next:disabled {
+  opacity: .38;
+  cursor: default;
+}
+
+.pwc-group-submit {
+  flex: 0 0 auto;
+  margin-left: auto;
+  min-height: 26px;
+  padding: 3px 13px;
+  border: 1px solid color-mix(in srgb, var(--accent, #2f7cf6) 45%, var(--border, rgba(0,0,0,.14)));
+  border-radius: 6px;
+  /* 2026-12-04 主人：「那个提交按钮的绿色配上白色的字，非常刺眼」。
+     深色主题 --accent 是 #71dbc0（亮青），压纯白字对比度爆表。
+     改成和工具卡一致的柔和实心：低透明度底色 + accent 文字，不用纯白。 */
+  background: color-mix(in srgb, var(--accent, #2f7cf6) 14%, transparent);
+  color: var(--accent, #2f7cf6);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease;
+}
+.pwc-group-submit:hover {
+  background: color-mix(in srgb, var(--accent, #2f7cf6) 22%, transparent);
+  border-color: var(--accent, #2f7cf6);
+}
+.pwc-group-submit:disabled { opacity: .5; cursor: default; }
+.pwc-group-submit[hidden] { display: none !important; }
+
+.pwc-group-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text3, #9aa0a6);
+  text-align: center;
+}
+.pwc-group-hint.is-error { color: #e5484d; }
+
+/* 组内选项：压到 12px 字号，标记 13px */
+.pwc-q .pw-clarify-q {
+  font-size: 12.5px;
+  line-height: 1.55;
+  margin-bottom: 7px;
+}
+.pwc-q .pw-clarify-opt {
+  min-height: 28px;
+  padding: 4px 9px;
+  gap: 6px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.pwc-q .pw-clarify-mark {
+  /* 2026-12-04 主人：「单选方块和多选圆圈都被挤压变形了」。
+     实测 18×13 —— 这里只改了 width/height 为 13，
+     但上面 .pw-clarify-mark 还有 flex:0 0 18px（flex-basis 18px），
+     flex-basis 撑宽度、height 被压到 13 → 扁成长方形，圆不圆、方不方。
+     现在三个值一起给：flex-basis、width、height 同尺寸，并禁止收缩。 */
+  flex: 0 0 13px;
+  width: 13px;
+  height: 13px;
+  min-width: 13px;
+  border-width: 1.5px;
+}
+.pwc-q .pw-clarify-note-row {
+  margin-top: 5px;
+  padding: 4px 9px;
+  border-radius: 6px;
+}
+.pwc-q .pw-clarify-note-cap,
+.pwc-q .pw-clarify-note { font-size: 11.5px; }
+
+/* 手机端只加一点触控余量，不放大字号（主人嫌大） */
+@media (max-width: 760px) {
+  .pw-clarify-group { margin: 8px 0 4px; }
+  .pwc-group-head { padding: 7px 11px; }
+  .pwc-group-stage { padding: 9px 11px; }
+  .pwc-group-foot { padding: 7px 11px; flex-wrap: wrap; gap: 7px; }
+  .pwc-group-prev,
+  .pwc-group-next { flex: 1 1 0; min-height: 32px; }
+  .pwc-group-submit { flex: 1 1 100%; min-height: 32px; margin-left: 0; }
+  .pwc-group-hint { flex: 1 1 100%; text-align: center; }
+  .pwc-q .pw-clarify-opt { min-height: 34px; }
+}
+
+/* 2026-12-04 主人：「把那个倒计时也弄上，让我知道离你自己决定还有多长时间」。
+   只显示剩余时间，数字用等宽（tabular-nums）免得每秒跳动时宽度抖。 */
+.pwc-group-countdown {
+  flex: 0 0 auto;
+  margin-left: 8px;
+  padding: 0 7px;
+  border-radius: 4px;
+  background: var(--bg3, rgba(0, 0, 0, .05));
+  color: var(--text2, #5b6169);
+  font-size: 11px;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .3px;
+}
+.pwc-group-countdown.is-urgent {
+  background: color-mix(in srgb, #e5484d 14%, transparent);
+  color: #e5484d;
+}
+.pwc-group-countdown.is-expired {
+  opacity: .5;
+}
