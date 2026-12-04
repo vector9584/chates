@@ -584,6 +584,14 @@
     try { if (typeof monitorToken !== 'undefined' && monitorToken) headers['X-Monitor-Token'] = monitorToken; } catch (e) {}
 
     var fail = function (msg) {
+      /* 2026-12-04：失败要把记账撤回 —— 否则这张组卡既删不掉（已记账）
+         又不会被队列快照补推（以为答过了），永远停在「重新提交」状态。
+         和单卡 submit() 的 _unrecord 同一条道理。 */
+      try {
+        var s = answeredSet();
+        if (s[clarifyId] !== undefined) { delete s[clarifyId]; localStorage.setItem(answeredKey, JSON.stringify(s)); }
+        delete submittedMem[clarifyId];
+      } catch (e) {}
       var btn = box.querySelector('.pwc-group-submit');
       var hint = box.querySelector('.pwc-group-hint');
       if (btn) { btn.disabled = false; btn.textContent = '全部提交'; }
@@ -722,6 +730,21 @@
        失败路径什么都不记 → 队列快照把同一张卡一遍遍重建。 */
     markSubmitted(body && body.clarify_id);
     rememberAnswered(body && body.clarify_id);
+    /* 2026-12-04 主人第三次反馈「选完之后选项面板还会出来」。
+       真因：发起时就 rememberAnswered 了，但**成功回调才 finishCard 删卡**。
+       一旦提交失败（网络抖动 / 网关超时 / 非 409 错误），
+       卡片就停在「重新提交」状态留在屏幕上 —— 而记账已经写了，
+       队列快照认为这卡答过了不再补推，这张卡就永远删不掉、永远挂在那儿。
+       修：失败路径把记账撤回，让状态回到「未答」，卡片要么能重试成功、要么被快照正常处理。 */
+    var _unrecord = function () {
+      try {
+        var id = body && body.clarify_id;
+        if (!id) return;
+        var s = answeredSet();
+        if (s[id] !== undefined) { delete s[id]; localStorage.setItem(answeredKey, JSON.stringify(s)); }
+        delete submittedMem[id];
+      } catch (e) {}
+    };
     var headers = { 'Content-Type': 'application/json' };
     try { if (typeof monitorToken !== 'undefined' && monitorToken) headers['X-Monitor-Token'] = monitorToken; } catch (e) {}
     fetch(respondUrl(), {
@@ -745,12 +768,16 @@
         /* 2026-12-04：失败必须让用户看见，而且要能重试。
            以前这里只改按钮文字，卡片本身不动，用户以为「点了没反应」。 */
         var msg = (res.body && (res.body.error && (res.body.error.message || res.body.error))) || ('HTTP ' + res.status);
+        /* 失败：撤回记账，否则这张卡既删不掉（记账了）又不会被快照补推（以为答过了） */
+        _unrecord();
         if (btn) { btn.disabled = false; btn.textContent = '重新提交'; }
         var hint = card.querySelector('.pw-clarify-hint');
         if (hint) { hint.textContent = '提交失败：' + msg + '（可以再点一次）'; hint.classList.add('is-error'); }
         card.classList.add('is-error');
       }
     }).catch(function (e) {
+      /* 网络异常：同样撤回记账 */
+      _unrecord();
       if (btn) { btn.disabled = false; btn.textContent = '重新提交'; }
       var hint = card.querySelector('.pw-clarify-hint');
       var m = (e && e.message ? e.message : e);
