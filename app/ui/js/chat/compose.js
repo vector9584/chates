@@ -12,6 +12,10 @@
 var _genTimerInt = null, _genTimerStart = 0, _genLastEventTs = 0; // 长静默「仍在工作」提示：最后一次内容/工具事件时间
 var _tabGenState = {};   // 按会话区分 genBar 状态：sid -> {mode,text,icon,ts,done}，切 tab 恢复 / 多会话并行互不覆盖
 var _tabGenDoneAt = {};  // sid -> 完成时刻：完成后的迟到事件不许把状态复活（「任务结束了还写正在输入」的根因）
+/* 2026-12-06：流式过程中的「已发生事实」标记（降级/压缩…）按会话暂存。
+   以前这类标记只在收尾时由 splitSysMarkers 从正文里抽，流式途中没有落脚点；
+   而 monitor 认到换路是在流中间发的（info + fallback_to / auth_failed），
+   不等正文写标记，先记这儿，收尾时与正文抽出来的合并。 */
 /* 发送/停止按钮模式切换：send=发送（回复中发的会入队），stop=停止生成 */
 function _setSendBtnMode(btn, mode){
   if(!btn) return;
@@ -483,6 +487,9 @@ function sendRaw(text){
   /* 2026-12-02：clarify 卡片插进正文中间后，气泡只画「卡片之后那一段」。
      fullText 仍是整轮全文（复制/Fork/data-content 要用），_tailFrom 是切点。 */
   var _tailFrom = 0;
+  /* 2026-12-06（主人第 7 条）：这一轮从流里收到的错误原文。onError 写进正文后
+     onDone 会用空正文盖掉，所以必须自己留一份，收尾时交给状态条的折叠区。 */
+  var _liveErr = '';
   var _genToolUsed = [];   // 本轮使用的工具/技能（自动沉淀到知识库）
   var _genDeltaSeen = false;   // 首个内容块标记（状态条 thinking→generating 只切一次）
   var _genToolRunningIds = {}; // 运行中的工具集合：状态条与工具执行实时同步（调用中/写代码）
@@ -585,7 +592,9 @@ function sendRaw(text){
     if(_rLevel){
       payload.model_options = { reasoning: (_rLevel==='off' ? { enabled:false } : { enabled:true, effort:_rLevel }) };
     }
+    /* 新一轮开始：上一轮遗留的流式标记清零，别把上一轮的降级贴到这一轮气泡上 */
     streamChat(payload, {
+      onTurn: function(turn){ asst._bubbleTurn=turn; paintBubbleTurn(asst,turn,asst._bubbleActivity); },
       onDelta: function(d){
         fullText += d;
         _genLastEventTs = Date.now();
@@ -596,7 +605,17 @@ function sendRaw(text){
         if(!Object.keys(_genToolRunningIds).length) setBubbleStatus(asst,'generating');
         /* 流式期间就把标记抽掉，别等 onDone —— 流被硬掐断时 onDone 根本不来，
            标记会原样留在正文底部（2026-11-13 用户实测）。chip 同步补上。 */
-        _throttledRender(sid, function(){ var _sg = splitSysMarkers(fullText.slice(_tailFrom)); mdEl.innerHTML = renderMarkdown(_sg.text, true); setBubbleFlags(asst, _sg.flags); if(autoScrollActive()) followChatBottom(); _chatHTML[sid] = (window.pwClarifyCapture ? window.pwClarifyCapture(sid, body) : body.innerHTML); }, 100);
+        _throttledRender(sid, function(){
+          var parsed = splitSysMarkers(fullText.slice(_tailFrom));
+          mdEl.innerHTML = renderMarkdown(parsed.text, true);
+          if(parsed.fallback){
+            var reading = asst._bubbleTurn || {phase:'running', startedAt:asst._turnStartTime, attempts:[]};
+            paintBubbleTurn(asst, window.ChatesTurnCompat.withReportedFallback(reading, parsed.fallback), asst._bubbleActivity);
+          }
+          setBubbleFlags(asst, parsed.flags);
+          if(autoScrollActive()) followChatBottom();
+          _chatHTML[sid] = (window.pwClarifyCapture ? window.pwClarifyCapture(sid, body) : body.innerHTML);
+        }, 100);
         // 流式语音朗读：自动朗读开启时边生成边逐句朗读（首个 delta 打开 WS，增量持续喂给服务端按句合成）
         if(localStorage.getItem('fnos-voice-autoplay') === '1'){
           if(!_voiceStream.active){ _voiceStreamOpen(); }
@@ -684,16 +703,16 @@ function sendRaw(text){
         if(autoScrollActive()) followChatBottom();
         _chatHTML[sid] = (window.pwClarifyCapture ? window.pwClarifyCapture(sid, body) : body.innerHTML);
       },
-      onInfo: function(i){
-        if(!i) return;
-        _genLastEventTs = Date.now();
+      onInfo: function(i, pkt){
+        if(!i || (asst._bubbleTurn && pkt?.turn_progress)) return;
+        _genLastEventTs=Date.now();
         // 重连等信息同步到状态条（图标 🔄）
         if(/重连/i.test(String(i)) && !Object.keys(_genToolRunningIds).length) genBarShow('retry','', sid);
         /* 「连接中断，正在重连(1/5)…」这类真提示归状态栏 alert 档：气泡里只出现一次 */
         if(/重连|连接中断|恢复进度/i.test(String(i))){
           setBubbleStatus(asst,'alert',String(i),BubbleStatus.icon('retry'));
           infoEl.style.display = 'none'; infoEl.innerHTML = '';
-        } else {
+        } else if(String(i)){
           /* 纯进度类 info（正在思考 / 正在执行 / 正在等待…）气泡顶部状态栏已经在写，
              底部 .chat-info 再写一遍就是两个「正在思考」（2026-11-13 用户截图）。
              这里只放状态栏表达不了的提示。 */
@@ -717,7 +736,7 @@ function sendRaw(text){
           meta.textContent = chatSenderName()+' · '+fmtDateTime(Date.now())+' · ' + t + ' tokens';
         }
       },
-      onError: function(err){ var _raw = String(err||''); var _needCfg = /No inference provider configured/i.test(_raw); var _html = _needCfg ? '⚠ 尚未配置模型服务：请先到「模型」页添加模型供应商并填写 API Key。<br><span style="font-size:11px;opacity:.8">（网关返回：'+esc(_raw)+'）</span>' : '⚠ '+esc(_raw); mdEl.innerHTML = '<span class="error-text">'+_html+'</span>' + (_needCfg ? '<div style="margin-top:8px"><button onclick="gotoProviderConfig()" style="padding:5px 12px;border-radius:8px;border:1px solid var(--red);background:transparent;color:var(--red);cursor:pointer;font-size:12px">去配置模型 →</button></div>' : ''); if(_needCfg) renderConfigBanner(); genBarDone('error','回复出错', null, sid); _tabStreaming[sid]=false; renderSessionTabs(); clearBubbleStatus(asst,0); _chatHTML[sid] = (window.pwClarifyCapture ? window.pwClarifyCapture(sid, body) : body.innerHTML); _voiceStreamStop(); },
+      onError: function(err){ var _raw = String(err||''); _liveErr = _raw; var _needCfg = /No inference provider configured/i.test(_raw); var _html = _needCfg ? '⚠ 尚未配置模型服务：请先到「模型」页添加模型供应商并填写 API Key。<br><span style="font-size:11px;opacity:.8">（网关返回：'+esc(_raw)+'）</span>' : '⚠ '+esc(_raw); mdEl.innerHTML = '<span class="error-text">'+_html+'</span>' + (_needCfg ? '<div style="margin-top:8px"><button onclick="gotoProviderConfig()" style="padding:5px 12px;border-radius:8px;border:1px solid var(--red);background:transparent;color:var(--red);cursor:pointer;font-size:12px">去配置模型 →</button></div>' : ''); if(_needCfg) renderConfigBanner(); genBarDone('error','回复出错', null, sid); _tabStreaming[sid]=false; renderSessionTabs(); clearBubbleStatus(asst,0); _chatHTML[sid] = (window.pwClarifyCapture ? window.pwClarifyCapture(sid, body) : body.innerHTML); _voiceStreamStop(); },
       onDone: function(aborted){
         _flushStreamRender(sid); _flushStreamRender(sid + '::reason');
         _tabStreaming[sid]=false; renderSessionTabs();
@@ -734,16 +753,16 @@ function sendRaw(text){
            以前气泡里上头「⏹已停止」、底下「这一轮没有产出正文…」，同一件事说两遍。 */
         var _en = asst.querySelector('.msg-empty-note');
         if(_en) _en.remove();
-        clearBubbleStatus(asst, 120);
-        var _flags = _fin.flags.slice();
-        /* 长句只进状态条（历史渲染那一版），live 阶段这句「已停止」就够——
-           正文空不空用户一眼看得见，别再拿一整句话去解释一次。 */
-        if(aborted) _flags.push({type:'muted',icon:'⏹',label:'已停止',hint:'这一轮由你手动停止',count:0});
-        setBubbleFlags(asst, _flags);
+        var turn=asst._bubbleTurn;
+        if(!turn || turn.phase==='running') turn=Object.assign({},turn,{phase:aborted?'stopped':_liveErr?'failed':'done',detail:_liveErr || (turn && turn.detail) || ''});
+        turn=window.ChatesTurnCompat?.withReportedFallback?.(turn,_fin.fallback) || turn;
+        asst._bubbleTurn=turn;
+        paintBubbleTurn(asst,turn);
+        setBubbleFlags(asst,_fin.flags.filter(function(f){return !_isEndFlag(f) && f.key!=='degraded';}));
         fullText = fullText.slice(0, _tailFrom) + _finalText;
         infoEl.style.display = 'none';
         // 生成状态条：显示“回答完成 / 已停止”，短暂停留后恢复默认
-        genBarDone(aborted?'stopped':'done', aborted?'已停止':'回答完成', null, sid);
+        genBarDone(turn.phase==='stopped'?'stopped':turn.phase==='failed'?'error':'done', BubbleStatus.buildModel(turn).label, null, sid);
         // 完成后折叠工具区（Issue #8）；若仍有运行中的工具则保持展开（除非「始终折叠」开启）
         if(toolBox){
           /* 收尾时把还挂着「执行中…」的卡片结清（2026-11-13）：流被掐断后
@@ -856,7 +875,8 @@ function streamChat(payload, cb){
     else if(p.tool_progress) cb.onTool(p.tool_progress);
     else if(p.clarify){ if(window.pwClarifyAsk) window.pwClarifyAsk(p.clarify,currentSession); }
     else if(p.error) cb.onError(p.error);
-    else if(p.info) cb.onInfo(p.info);
+    else if(p.turn) cb.onTurn?.(p.turn);
+    else if(p.info) cb.onInfo(p.info, p);
     else if(p.usage && cb.onUsage) cb.onUsage(p.usage);
   }
   function doFallback(){
@@ -1066,7 +1086,8 @@ function streamChatSSE(payload, cb){
     else if(p.delta) cb.onDelta(p.delta);
     else if(p.reasoning && cb.onReasoning) cb.onReasoning(p.reasoning);
     else if(p.error) cb.onError(p.error);
-    else if(p.info) cb.onInfo(p.info);
+    else if(p.turn) cb.onTurn?.(p.turn);
+    else if(p.info) cb.onInfo(p.info, p);
     else if(p.usage) cb.onUsage && cb.onUsage(p.usage);
   }
 
@@ -1128,7 +1149,8 @@ function streamChatXhr(payload, cb){
       else if(p.delta) cb.onDelta(p.delta);
       else if(p.reasoning && cb.onReasoning) cb.onReasoning(p.reasoning);
       else if(p.error) cb.onError(p.error);
-      else if(p.info) cb.onInfo(p.info);
+      else if(p.turn) cb.onTurn?.(p.turn);
+    else if(p.info) cb.onInfo(p.info, p);
     }
   }
   xhr.open('POST', apiUrl('/api/chat/stream'), true);
@@ -1155,19 +1177,25 @@ function chatStop(){
 
 /* 附件上传（Profile 隔离：profile=当前 Agent，存 profiles/<agent>/uploads/） */
 function uploadAttachment(f, url){
+  var profile = _activeProfileId();
+  var session = typeof currentSession === 'undefined' ? null : currentSession;
   var imageUpload=url==='/api/chat/upload-image',maxBytes=(imageUpload?16:64)*1024*1024;
   if(f.size>maxBytes){toast(imageUpload?'图片超过16MB，请压缩后上传':'文件超过64MB，请放入工作区后附加到对话','error');return Promise.resolve(false);}
   var fd = new FormData();
   fd.append('file', f);
-  fd.append('profile', _activeProfileId());
+  fd.append('profile', profile);
   /* 会话隔离（2026-11-16）：带上当前会话 ID，后端就落 data/sessions/<归类>/<会话>/uploads，
    * 不再往全局 uploads 里堆。currentSession 为空（新会话还没落地）时后端自动退全局目录。 */
-  if(typeof currentSession !== 'undefined' && currentSession) fd.append('session_id', currentSession);
+  if(session) fd.append('session_id', session);
   var hdrs = {}; if(monitorToken) hdrs['X-Monitor-Token']=monitorToken;
   return fetch(apiUrl(url), { method:'POST', body:fd, headers:hdrs })
     .then(function(r){ return r.json(); })
     .then(function(out){
       if(out && !out.error && out.url){
+        if(profile !== _activeProfileId() || session !== (typeof currentSession === 'undefined' ? null : currentSession)){
+          toast('上传已完成，但已切换会话，未附加到当前对话');
+          return false;
+        }
         _pendingAttachments.push({ url:out.url, type:f.type, name:(f.name || 'file') });
         renderAttachChips();
         autoResize(document.getElementById('chatInput'));
@@ -1178,16 +1206,19 @@ function uploadAttachment(f, url){
     })
     .catch(function(){ toast('上传失败，无法连接后端'); return false; });
 }
+function uploadComposerFile(f, notify){
+  var isImg = /^image\//.test(f.type);
+  return uploadAttachment(f, isImg ? '/api/chat/upload-image' : '/api/chat/upload-file').then(function(ok){
+    if(ok && notify) toast('附件已添加：'+f.name);
+  });
+}
 function attachFile(){
   var inp = document.createElement('input'); inp.type='file'; inp.style.display='none';
   document.body.appendChild(inp);
   inp.onchange = function(){
     var f = inp.files[0];
     if(!f){ document.body.removeChild(inp); return; }
-    var isImg = /^image\//.test(f.type);
-    uploadAttachment(f, isImg ? '/api/chat/upload-image' : '/api/chat/upload-file').then(function(ok){
-      if(ok) toast('附件已添加：'+f.name);
-    });
+    uploadComposerFile(f, true);
     document.body.removeChild(inp);
   };
   inp.click();
@@ -1242,8 +1273,56 @@ function onChatPaste(e){
   }
   if(!files.length) return;              // 纯文本：不拦截，允许默认粘贴
   e.preventDefault();                     // 检测到文件：阻止文本域写入原始数据
-  files.forEach(function(f){
-    var isImg = /^image\//.test(f.type || '');
-    uploadAttachment(f, isImg ? '/api/chat/upload-image' : '/api/chat/upload-file');
-  });
+  files.forEach(function(f){ uploadComposerFile(f, false); });
 }
+
+/* Windows Electron and browsers both supply File objects; no local path or IPC is needed. */
+(function bindComposerFileDrop(){
+  var input = document.getElementById('chatInput');
+  var target = input && input.closest('.input-outer');
+  if(!target) return;
+  function hasFiles(e){
+    var dt = e.dataTransfer;
+    return dt && ((dt.files && dt.files.length) || Array.prototype.includes.call(dt.types || [], 'Files'));
+  }
+  function clear(){ target.classList.remove('composer-file-over'); }
+  function available(){ return !input.disabled && !input.readOnly && !target.classList.contains('bp-swapped'); }
+  function hover(e){
+    if(!hasFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    var enabled = available();
+    e.dataTransfer.dropEffect = enabled ? 'copy' : 'none';
+    target.classList.toggle('composer-file-over', enabled);
+  }
+  target.addEventListener('dragenter', hover);
+  target.addEventListener('dragover', hover);
+  target.addEventListener('dragleave', function(e){
+    if(!e.relatedTarget || !target.contains(e.relatedTarget)) clear();
+  });
+  target.addEventListener('drop', function(e){
+    clear();
+    if(!hasFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if(!available()) return;
+    var files = Array.from(e.dataTransfer.files);
+    // Directory entries are not uploads. File-only sources may have no items list.
+    var dirs = new Set();
+    var fileIndex = 0;
+    Array.from(e.dataTransfer.items || []).forEach(function(item){
+      if(item.kind !== 'file') return;
+      var entry = item.webkitGetAsEntry && item.webkitGetAsEntry();
+      if(entry && entry.isDirectory) dirs.add(fileIndex);
+      fileIndex++;
+    });
+    if(dirs.size || !files.length) toast('请拖入文件，不支持上传文件夹');
+    files.forEach(function(f, i){ if(!dirs.has(i)) uploadComposerFile(f, files.length === 1); });
+  });
+  // Don't let an accidental miss open the local file; other app drop zones still handle their own drops.
+  document.addEventListener('drop', function(e){
+    if(hasFiles(e)) e.preventDefault();
+    clear();
+  });
+  window.addEventListener('blur', clear);
+})();

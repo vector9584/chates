@@ -383,7 +383,7 @@ function configMarketSkill(i){
     if(it.cred_hint) html+='<div class="conn-hint">💡 '+esc(it.cred_hint)+'</div>';
     html+='<div class="conn-section-title">凭证</div><div class="conn-fields">';
     it.mcp.fields.forEach(function(f){
-      html+='<div class="field"><label>'+esc(f.label||f.key)+'</label><input type="password" id="mktCfg_'+esc(f.key)+'" value="" placeholder="留空则保留原值"></div>';
+      html+='<div class="field"><label>'+esc(f.label||f.key)+'</label><input type="password" autocomplete="new-password" spellcheck="false" id="mktCfg_'+esc(f.key)+'" value="" placeholder="留空则保留原值"></div>';
     });
     html+='</div>';
     html+='<div class="conn-hint">保存后将注册为 MCP 服务器，由对话中的智能体调用（重启应用后生效）。</div>';
@@ -1150,7 +1150,7 @@ function envKeyRowHtml(key, placeholder, hl){
   var border = hl ? 'border:1.5px solid var(--accent);background:var(--accent-bg)' : 'border:1px solid var(--border);background:var(--bg1)';
   return '<div style="display:flex;gap:8px;align-items:center'+(hl?';background:var(--accent-bg);border-radius:6px;padding:4px 6px;margin:-4px -6px':'')+'">'+
     '<label style="width:180px;font-size:11px;color:'+(hl?'var(--accent)':'var(--muted)')+';flex-shrink:0;font-weight:'+(hl?'600':'400')+'">'+esc(key)+(hl?' ★':'')+'</label>'+
-    '<input type="password" id="env_inp_'+esc(key)+'" class="env-inp" placeholder="'+(placeholder||'未配置')+'" style="flex:1;padding:7px 10px;border-radius:6px;color:var(--text);'+border+'"></div>';
+    '<input type="password" autocomplete="new-password" spellcheck="false" id="env_inp_'+esc(key)+'" class="env-inp" placeholder="'+(placeholder||'未配置')+'" style="flex:1;padding:7px 10px;border-radius:6px;color:var(--text);'+border+'"></div>';
 }
 function addEnvCustomRow(key, placeholder){
   var wrap = document.getElementById('envCustomWrap'); if(!wrap) return;
@@ -1158,7 +1158,7 @@ function addEnvCustomRow(key, placeholder){
   var row = document.createElement('div');
   row.style.cssText = 'display:flex;gap:8px;align-items:center';
   row.innerHTML = '<input type="text" class="env-custom-key" placeholder="变量名（如 MY_API_KEY）" value="'+DOM.escAttr(k)+'" style="width:180px;padding:7px 10px;border-radius:6px;background:var(--bg1);color:var(--text);border:1px solid var(--border);flex-shrink:0;font-size:12px">'+
-    '<input type="password" class="env-inp" placeholder="'+(ph||'值')+'" style="flex:1;padding:7px 10px;border-radius:6px;background:var(--bg1);color:var(--text);border:1px solid var(--border);font-size:12px">'+
+    '<input type="password" autocomplete="new-password" spellcheck="false" class="env-inp" placeholder="'+(ph||'值')+'" style="flex:1;padding:7px 10px;border-radius:6px;background:var(--bg1);color:var(--text);border:1px solid var(--border);font-size:12px">'+
     '<button class="btn sm danger" aria-label="移除此环境变量" title="移除此环境变量" onclick="this.parentElement.remove()" style="flex-shrink:0">✕</button>';
   wrap.appendChild(row);
 }

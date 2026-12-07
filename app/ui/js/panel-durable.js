@@ -48,8 +48,9 @@
     if (state.finished) return;
     state.finished = true; state.controller?.abort(); clearTimeout(state.retry); clearInterval(state.stall); clearTimeout(state.watchdog);
     subscriptions.delete(state.id);
-    state.cb.onDone?.(status === 'cancelled' || status === 'interrupted');
-    if (error && status !== 'cancelled') state.cb.onError?.(error);
+    jobs = jobs.filter(j => j.id !== state.id || terminal.has(j.status));
+    if (error && status === 'failed') state.cb.onError?.(error);
+    state.cb.onDone?.(status === 'cancelled' || status === 'interrupted',status);
     _tabStreaming[state.sid] = [...subscriptions.values()].some(s => s.sid === state.sid && !s.finished);
     renderSessionTabs(); updateSend(); refreshQueue();
   }
@@ -65,6 +66,7 @@
     if (packet.snapshot) {
       const j=packet.snapshot,r=j.result||{};state.status=j.status;
       state.cb.onSnapshot?.(j);
+      if(r.turn)state.cb.onTurn?.(r.turn);
       const text=r.reply||'';
       if (text.startsWith(state.text)) { const delta=text.slice(state.text.length);if(delta)state.cb.onDelta?.(delta); }
       else if (state.cb.onReplace) state.cb.onReplace(text);
@@ -75,7 +77,13 @@
       if(r.usage)state.cb.onUsage?.(r.usage);
       // 2026-11-12：刷新/重连后把还挂着的确认卡补回来（服务端 job.pending_clarify 落盘）。
       // 只在没结束的状态下补，已完结的执行记录里那张卡已经作废。
-      if(!terminal.has(j.status)&&j.pending_clarify){try{window.pwClarifyAsk?.(j.pending_clarify,(j.pending_clarify&&j.pending_clarify.session_id)||state.sid);}catch(e){}}
+      if(!terminal.has(j.status)&&j.pending_clarify){
+        /* 2026-12-06 一数一源：恢复执行进度时也不能把已答的卡补回来 */
+        const _pc=j.pending_clarify&&j.pending_clarify.clarify_id;
+        if(!(_pc&&window.pwClarifyIsAnswered&&window.pwClarifyIsAnswered(_pc))){
+          try{window.pwClarifyAsk?.({...j.pending_clarify,request_id:j.id},(j.pending_clarify&&j.pending_clarify.session_id)||state.sid);}catch(e){}
+        }
+      }
       if(terminal.has(j.status)){finish(state,j.status,r.error);return;}
       /* 排队那句不写正文（2026-11-13 用户第 44 条）：状态条已经写着「⏳排队中，轮到它会自动开始」，
          底下再挂一行「消息已保存，轮到时会自动执行」就是同一句话说两遍。 */
@@ -88,10 +96,11 @@
       if(p.reasoning){state.reasoning+=p.reasoning;state.cb.onReasoning?.(p.reasoning);}
       if(p.tool_progress)state.cb.onTool?.(p.tool_progress);
       if(p.usage)state.cb.onUsage?.(p.usage);
+      if(p.turn)state.cb.onTurn?.(p.turn);
       if(p.info)state.cb.onInfo?.(p.info, p);
       // clarify：agent 停下来等选择 → 排队链路里也要出卡片（持久化队列是面板的真实通道，
       // 不走 streamChat/streamChatSSE，所以这里必须单独接一次）
-      if(p.clarify){try{window.pwClarifyAsk?.(p.clarify,(p.clarify&&p.clarify.session_id)||state.sid);}catch(e){}}
+      if(p.clarify){try{window.pwClarifyAsk?.({...p.clarify,request_id:state.id},(p.clarify&&p.clarify.session_id)||state.sid);}catch(e){}}
     }
     if(packet.done)finish(state,packet.status,packet.error);
     updateSend();
@@ -450,20 +459,15 @@
     views.forEach(v=>{if(v.sid===currentSession&&!terminal.has(v.status))out.add(v.id);});
     return [...out];
   };
-  /* 2026-11-20（主人：队列条做到消息蒙版里去，原来那个不要了，处理干净）：
-     底部独立的 #durableQueue 已经删掉。只留三种「真出事」的状态，画在那条消息自己的
-     蒙版上：failed 执行失败 / interrupted 被中断 / outbox 未被服务端确认。
-     正常排队中、执行中一律不画——那是气泡内 .msg-q-note 和标题行短句的事。 */
+  // Failed and unconfirmed sends retain their per-message retry controls.
   function _alarmDesired(){
     const mine=jobs.filter(j=>j.session_id===currentSession);
     const ids=new Set(mine.map(j=>j.id));
     const want=[];
     for(const j of mine){
-      if(j.status!=='failed'&&j.status!=='interrupted')continue;
+      if(j.status!=='failed')continue;
       want.push({id:j.id,sig:j.status,label:labels[j.status]||j.status,tone:j.status,
-        btn:j.status==='interrupted'
-          ?'<button class="ma-btn" data-queue-resolve="'+j.id+'">已查看，继续后续消息</button>'
-          :'<button class="ma-btn" data-queue-cancel="'+j.id+'">取消</button>'});
+        btn:'<button class="ma-btn" data-queue-cancel="'+j.id+'">取消</button>'});
     }
     Object.values(read(outboxKey,{})).forEach(p=>{
       if(p.session_id!==currentSession||acceptedOutbox.has(p.request_id)||ids.has(p.request_id))return;
@@ -473,6 +477,8 @@
     return want;
   }
   function renderAlarms(){
+    const blocked=jobs.find(j=>j.session_id===currentSession&&j.status==='interrupted'&&!j.resolved_at);
+    window.bootMaskRecovery?.(blocked?.id || '');
     const body=document.getElementById('chatBody');if(!body)return;
     const want=_alarmDesired(),keep=new Set();
     want.forEach(w=>keep.add(w.id+'|'+w.sig));
@@ -510,7 +516,12 @@
   }
   async function refreshQueue(){
     if(refreshing||!monitorToken)return;refreshing=true;
-    try{const data=await request('/api/chat/queue');jobs=data.jobs||[];
+    try{const data=await request('/api/chat/queue');
+      // A list request started before the terminal frame can return afterwards.
+      jobs=(data.jobs||[]).filter(j=>terminal.has(j.status)||!views.get(j.id)?.finishedAt);
+      /* 2026-12-06 一数一源：服务端 answered_clarify_ids 是「答没答完」的唯一真源，
+         每次拿到队列都灌进前端镜像，后面所有已答判断只认它。 */
+      try{window.pwClarifySyncAnswered?.(jobs);}catch(e){}
       /* clarify 卡片兜底（2026-11-12 用户手机实测：刷新后只有「叫了 clarify」的工具卡，
          选择面板根本不出现）。三种失效路径都靠这一步救：
            ① panel-clarify.js 还没加载完，快照先到，window.pwClarifyAsk 是 undefined；
@@ -523,7 +534,11 @@
       for(const j of jobs){
         if(!j.pending_clarify)continue;
         if(j.status==='done'||j.status==='failed'||j.status==='cancelled')continue;
-        try{window.pwClarifyAsk?.(j.pending_clarify,j.session_id);}catch(e){}
+        /* 2026-12-06 一数一源：服务端说这题答过了就绝不补卡。
+           answered_clarify_ids 是落盘的唯一真源，不信前端任何本地副本。 */
+        const _cid = j.pending_clarify && j.pending_clarify.clarify_id;
+        if(_cid && window.pwClarifyIsAnswered && window.pwClarifyIsAnswered(_cid))continue;
+        try{window.pwClarifyAsk?.({...j.pending_clarify,request_id:j.id},j.session_id);}catch(e){}
       }
       /* 顶栏状态先从队列补，再画消息蒙版 —— 顺序反过来的话 renderAlarms 一抛异常，
          补状态这段就被 catch 吞掉，刷新后顶栏永远是空的。 */
@@ -641,7 +656,12 @@
   document.addEventListener('click',async e=>{
     const b=e.target.closest('[data-queue-cancel],[data-queue-resolve],[data-outbox-retry]');if(!b)return;b.disabled=true;
     try{if(b.dataset.queueCancel)await request('/api/chat/queue/'+b.dataset.queueCancel+'/cancel','POST',{});
-      if(b.dataset.queueResolve)await request('/api/chat/queue/'+b.dataset.queueResolve+'/resolve','POST',{});
+      if(b.dataset.queueResolve){
+        const result=await request('/api/chat/queue/'+encodeURIComponent(b.dataset.queueResolve)+'/resolve','POST',{});
+        if(!result.ok) throw new Error(result.error||'恢复确认失败');
+        jobs=jobs.filter(j=>j.id!==b.dataset.queueResolve);
+        renderAlarms();
+      }
       if(b.dataset.outboxRetry)await resumeOutbox();await refreshQueue();
     }catch(err){toast(err.message);}finally{b.disabled=false;}
   });
@@ -817,6 +837,7 @@
       body.insertAdjacentHTML('beforeend',msgHTML({role:'assistant',content:'',ts:view.created_at,request_id:view.id,...view.identity}));
       node=body.querySelector('.msg.assistant[data-request-id="'+view.id+'"]');
     }
+    window.pwClarifyMountPending?.(body, view.sid);
     const bubble=node.querySelector('.msg-bubble');let text=bubble.querySelector('.durable-reply');
     // History reloads replace the DOM without changing the tool data.
     // A new tool container must always be painted at least once.
@@ -867,16 +888,20 @@
     const _liveAlert=!!(view.live&&view.live.mode==='alert');
     /* 2026-11-13：进度类文案一律不进底部 —— 气泡顶部状态栏（🤔 正在思考 · 6s）已经在写同一件事，
        以前只在「有正文/工具后才藏」，所以在流头那几秒会出现上下两个「正在思考」。 */
-    info.textContent=(_transient||_liveAlert)?'':_info;info.style.display=info.textContent?'flex':'none';
+    info.textContent=(_transient||_liveAlert||terminal.has(view.status))?'':_info;info.style.display=info.textContent?'flex':'none';
     /* 状态栏只活在本轮里，本轮一结束（done/interrupted/failed）就淡出；chip 相反，跟消息留着 */
-    const flagsBox=bubble.querySelector('.msg-flags');
-    if(flagsBox){
+    const flagsBox=bubble.querySelector(':scope > .msg-flags');
+    {
       /* 结束类标记不进 chip 层：历史渲染由 turnEndState 收进状态条，流式这条路径也不能
          先闪一个「⚠ 执行已中断」再被重载换掉（同一句话上下两处，用户第 43 条）。 */
-      const _fl=(typeof TURN_END_LABELS!=='undefined')?_mk.flags.filter(f=>!TURN_END_LABELS[f.label]):_mk.flags;
+      const _fl=(typeof TURN_END_LABELS!=='undefined')?_mk.flags.filter(f=>!TURN_END_LABELS[f.label]):(_mk.flags||[]);
       const fh=(typeof flagsHTML==='function')?flagsHTML(_fl):'';
-      if(flagsBox.innerHTML!==fh)flagsBox.innerHTML=fh;
-      flagsBox.hidden=!fh;
+      /* 2026-12-07（主人第 6/9 条）：flagsHTML() 自带 <div class="msg-flags"> 外壳，
+         往已经是 .msg-flags 的容器里 innerHTML 就是套两层（div.msg-flags > div.msg-flags）。
+         改成整块替换：有就换掉外层，没有就补一个，空了就摘掉。 */
+      if(!fh){ if(flagsBox) flagsBox.remove(); }
+      else if(flagsBox){ if(flagsBox.outerHTML!==fh) flagsBox.outerHTML=fh; }
+      else bubble.insertAdjacentHTML('beforeend',fh);
     }
     /* 刷新回来时 view.live 是空的：onAccepted/onSnapshot 只在状态翻转时写它。
        于是排队中的那条连「排队中」都画不出来，助手气泡就是纯空壳（用户第 41 条）。 */
@@ -886,12 +911,23 @@
     }
     /* 真实起点随节点走：setBubbleStatus 的 _sbStamp 优先读它，刷新后不再从 0s 起算。 */
     if(view.started_at)node.setAttribute('data-run-start',String(view.started_at));
-    if(!terminal.has(view.status)&&view.live&&typeof setBubbleStatus==='function'){
-      setBubbleStatus(node,view.live.mode||'',view.live.text||'',view.live.icon||'');
-    } else if(typeof clearBubbleStatus==='function'){
-      clearBubbleStatus(node,0);
+    /* 2026-12-07（主人第 9 条）：本轮换过路就必须留下一张可展开的结束卡 ——
+       chip 层已经不画「降级」了（flagsHTML 拒绘），状态条再被 clear 掉，
+       这件事在实时气泡里就彻底没有出口。结构、文案与历史渲染
+       （tabs.js → turnEndState → barHTML）完全同一句话，刷新前后不换脸。 */
+    var phase=({pending:'queued',running:'running',cancelled:'stopped',interrupted:'stopped'})[view.status] || view.status;
+    /* 2026-12-07：没有 turn（旧轮次 / 收尾被中断）时，也要让状态条能展开说清原因 ——
+       以前 detail 只取 view.error，失败但没 error 字段时就退化成点不开的一行。 */
+    var _turnFallback=view.error || (view.status==='failed' ? ('这一轮失败了'+(view.info?('：'+view.info):'，没有拿到可读的错误原文')) : '');
+    var turn=view.turn || {startedAt:view.started_at,detail:_turnFallback,attempts:[]};
+    if(!turn.phase || (terminal.has(view.status) && /^(running|queued|unknown)$/.test(turn.phase))){
+      const ms=view.started_at&&view.finishedAt ? Math.max(0,view.finishedAt-view.started_at) : 0;
+      turn={...turn,phase,ms:turn.ms||ms,detail:view.error || turn.detail};
     }
-    node.dataset.content=view.text||'';const _actBar=node.querySelector('.msg-actions');if(_actBar)_actBar.hidden=!terminal.has(view.status);
+    turn=window.ChatesTurnCompat?.withReportedFallback?.(turn,_mk.fallback) || turn;
+    paintBubbleTurn(node,turn,view.live);
+    if(view.finishedAt) node.dataset.queueFinished=turn.phase;
+    node.dataset.content=_mkBody;const _actBar=node.querySelector('.msg-actions');if(_actBar)_actBar.hidden=!terminal.has(view.status);
     if(view.usage){const meta=node.querySelector('.msg-meta');if(meta)meta.textContent=(view.identity?.sender||'Hermes')+' · '+fmtDateTime(view.created_at)+' · '+(view.usage.total_tokens??(view.usage.prompt_tokens||0)+(view.usage.completion_tokens||0))+' tokens';}
     /* 2026-12-01（主人第 6 条·卡顿）：这里是流式每一拍都会走的路径，以前每拍都
        body.innerHTML 序列化整段聊天记录再按会话存一份字符串 —— 消息越长越贵，
@@ -899,7 +935,7 @@
        1s 最多快照一次；收尾/切会话那几处仍然强制写，切走再回来不会丢内容。 */
     if(autoScrollActive())followChatBottom();
     var _now=Date.now();
-    if(!_chatSnapAt[view.sid]||_now-_chatSnapAt[view.sid]>1000){_chatHTML[view.sid]=(window.pwClarifyCapture?window.pwClarifyCapture(view.sid,body):body.innerHTML);_chatSnapAt[view.sid]=_now;}
+    if(view.finishedAt||!_chatSnapAt[view.sid]||_now-_chatSnapAt[view.sid]>1000){_chatHTML[view.sid]=(window.pwClarifyCapture?window.pwClarifyCapture(view.sid,body):body.innerHTML);_chatSnapAt[view.sid]=_now;}
   }
   document.addEventListener('hermes:display',function(){views.forEach(view=>{view.toolSignature=null;var node=document.querySelector('.msg.assistant[data-request-id="'+view.id+'"] .durable-tools');if(node)node.replaceChildren();renderTurn(view);});});
   // Discord 式状态文案：动词 + 目标（"读取 index.html" / "运行代码 import subprocess…"）
@@ -923,6 +959,7 @@
     onAccepted:j=>{Object.assign(view,{identity:j.identity,user_identity:j.user_identity,status:j.status});say(j.status==='pending'?'queued':'thinking');paint();try{resyncQueueFx();}catch(e){}},
     onSnapshot:j=>{const was=view.status;Object.assign(view,{identity:j.identity,user_identity:j.user_identity,status:j.status});
       if(j.started_at)view.started_at=j.started_at;
+      if(terminal.has(j.status) && j.finished_at)view.finishedAt=j.finished_at;
       /* 快照就是「服务端现在到底在干嘛」：状态从 pending 翻到 running 时顶栏必须跟着翻。
          以前只 Object.assign 不 say()，于是 POST 那一刻写的「排队中，轮到会自动执行」再没人改，
          任务早跑起来了顶栏还在排队（2026-11-12 用户手机实测：排队中一直挂到 clarify 卡刷出来）。 */
@@ -951,42 +988,29 @@
       const txt=(lbl?zh+' '+lbl.slice(0,44):zh)+(nth>1?' (×'+nth+')':'');
       say('tool',txt,t.emoji||BubbleStatus.icon('tool'));paint();},
     onUsage:u=>{view.usage=u;paint();},
+    onTurn:turn=>{view.turn=turn;paint();},
     onInfo:(i,pkt)=>{const s=String(i||'');
-      /* 2026-12-01：monitor 超时切下一路时发的 info（「主模型超时，切换备选: X...」）
-         以前只写 view.info —— 备选模型一开始吐字，onDelta 就把它清成空，
-         主人永远看不到「到底换成了哪个模型」。现在折成 chip 贴在这条回复上。
-         名字优先取 pkt.fallback_to：provider 名里带 "·"、"/"，靠正则从这句话里
-         抠名字永远抠不出来，胶囊就永不出现（这就是「回退了却看不到切换」的根）。 */
-      const direct=pkt&&pkt.fallback_to?String(pkt.fallback_to):'';
-      let name=direct;let hit=!!direct;
-      if(!hit){
-        const m=s.match(/(?:切换备选|已切到|切换)[:：]?\s*(\S.{0,40}?)(?:\.\.\.|…|$)/);
-        if(m&&!/失败/.test(s)&&/切换备选|已切到|切到/.test(s)){name=m[1].trim().replace(/[.。]+$/,'');hit=!!name;}
-      }
-      if(hit){
-        view.sysFlags=view.sysFlags||[];
-        /* 2026-12-01（主人第 9 条）：文案统一成历史气泡用的那一版「本轮降级 · X」。
-           两条渲染路径（流式 onInfo / 历史 splitSysMarkers）同一个 label，看起来才是同一个东西。 */
-        const lbl='本轮降级 · '+name;
-        let f=null;for(let k=0;k<view.sysFlags.length;k++)if(view.sysFlags[k].label===lbl)f=view.sysFlags[k];
-        if(f)f.count=(f.count||0)+1;
-        else view.sysFlags.push({key:'degraded',tone:'info',icon:'🔀',label:lbl,count:0,hint:s});
-        view.info='';paint();return;}
+      if(pkt?.turn_progress && view.turn) return;
       view.info=s;
       /* 真提示（连接中断/正在恢复）转成状态栏 alert 档，不再既占状态栏又占底部一行 */
       if(/重连|连接中断|恢复进度/.test(s))view.live={mode:'alert',text:s,icon:'🔄'};
       paint();},
     onError:e=>{view.error=e;view.status='failed';view.info='';view.live=null;finishBar('error','出错');paint();},
-    onDone:stopped=>{view.status=stopped?'interrupted':'done';view.info='';view.live=null;_tabStreaming[view.sid]=false;finishBar(stopped?'stopped':'done',stopped?'已停止':'完成');_flushStreamRender('queue:'+view.id);renderTurn(view);loadSessions();
-      // Reload committed message identities/result after the runner finished, without touching other tabs.
-      /* 2026-11-29 修：这是回复结束后的后台补拉，不是用户切换动作。
-         传 false 会在用户马上接着打字时弹「正在读取会话」蒙版，把输入区顶掉。 */
-      if(view.sid===currentSession)setTimeout(()=>loadSessionMessages(view.sid,true,true),100);
+    onDone:(stopped,status)=>{
+      view.status=status || (stopped?'interrupted':view.error?'failed':'done');
+      view.info='';
+      view.live=null;
+      if(status) view.finishedAt ||= Date.now();
+      _tabStreaming[view.sid]=false;
+      _flushStreamRender('queue:'+view.id);
+      renderTurn(view);
+      finishBar(stopped?'stopped':view.status==='failed'?'error':'done',stopped?'已停止':view.status==='failed'?'失败':'完成');
+      loadSessions();
       if(!stopped&&view.text&&localStorage.getItem('fnos-voice-autoplay')==='1'&&view.sid===currentSession)setTimeout(()=>{const button=document.querySelector('.msg.assistant[data-request-id="'+view.id+'"] [onclick="speakMsg(this)"]');if(button)speakMsg(button);},250);
     },
   };}
   function watchJob(job){
-    let view=views.get(job.id);if(!view){view={id:job.id,sid:job.session_id,message:job.message,created_at:job.created_at,started_at:job.started_at,identity:job.identity,user_identity:job.user_identity,text:String(job.result?.reply||''),reasoning:String(job.result?.reasoning||''),tools:Array.isArray(job.result?.tools)?job.result.tools.slice():[],status:job.status};views.set(job.id,view);}
+    let view=views.get(job.id);if(!view){view={id:job.id,sid:job.session_id,message:job.message,created_at:job.created_at,started_at:job.started_at,identity:job.identity,user_identity:job.user_identity,turn:job.result?.turn,text:String(job.result?.reply||''),reasoning:String(job.result?.reasoning||''),tools:Array.isArray(job.result?.tools)?job.result.tools.slice():[],status:job.status};views.set(job.id,view);}
     const state={id:job.id,sid:job.session_id,cb:callbacks(view),text:view.text,reasoning:view.reasoning,seq:0,status:job.status,finished:false,failures:0,startedAt:Date.now()};subscriptions.set(job.id,state);subscribe(state);
   }
   window.sendRaw=async function(text,opts){
@@ -1059,10 +1083,14 @@
   document.addEventListener('visibilitychange',()=>{if(document.hidden)captureDraft(currentSession,true);else{refreshQueue();resumeOutbox();}});
   async function init(){
     await fetchToken();
-    /* 2026-12-01：勾只在真拿到数据时打。拿不到就留给 boot-mask 的 6s 兜底画灰杠，
-       不许「试过了就绿」—— 主人原话：状态必须是真的。 */
-    try{await refreshQueue(); window.bootMaskMark&&window.bootMaskMark('queue');}catch(e){}
-    try{restoreDraft(currentSession||'new'); window.bootMaskMark&&window.bootMaskMark('draft');}catch(e){}
+    /* 2026-12-01：勾只在真拿到数据时打。不许「试过了就绿」—— 主人原话：状态必须是真的。
+       2026-12-06：队列和草稿合并成启动面板的第一格「本地数据」（主人第 43 条）。
+       这两件事同一次 init 里串行做完就几毫秒，拆两行等于瞬间连跳两个绿勾，
+       不反映任何用户能感知的等待；合成一格只报一次。任一抛错就画灰杠。 */
+    var _localOk=true;
+    try{await refreshQueue();}catch(e){_localOk=false;}
+    try{restoreDraft(currentSession||'new');}catch(e){_localOk=false;}
+    try{window.bootMaskMark&&window.bootMaskMark('local', !_localOk);}catch(e){}
     resumeOutbox();
     /* 2026-12-01（主人第 6 条·手机烫）：页面在后台时这条 4s 轮询也在跑，网络+解析
        一直烧电。隐藏就跳过（切回来时 visibilitychange 已经会立刻刷一次）。 */

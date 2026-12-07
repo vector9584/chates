@@ -134,7 +134,15 @@ def public_provider(identifier,entry,legacy=None,env=None):
  legacy_by_id={m.get('id') or m.get('name'):m for m in legacy_rows if isinstance(m,dict)} if isinstance(legacy_rows,list) else {}
  for mid in model_ids(item,origin):
   stored=next((m for m in model_rows(item,origin) if isinstance(m,dict) and (m.get('id') or m.get('model'))==mid),{})
-  models.append({'id':mid,'name':str(stored.get('name') or legacy_by_id.get(mid,{}).get('name') or mid),'enabled':enabled(stored)})
+  # 2026-12-04：模型级上下文窗口必须一并下发。原来这里只发 id/name/enabled，
+  # config.yaml 里明明存着 context_length: 1048576，前端却读不到 ——
+  # 「从端点获取」填完保存成功、重新打开又变空，看着像没存。存的，是没发。
+  _row={'id':mid,'name':str(stored.get('name') or legacy_by_id.get(mid,{}).get('name') or mid),'enabled':enabled(stored)}
+  for _k in ('context_length','max_output_tokens'):
+   if isinstance(stored,dict) and stored.get(_k) not in (None,''):
+    try:_row[_k]=int(stored[_k])
+    except (TypeError,ValueError):pass
+  models.append(_row)
  for mid,value in legacy_by_id.items():
   if mid and mid not in model_ids(item,origin):models.append({'id':mid,'name':str(value.get('name') or mid),'enabled':False})
  return {'id':identifier,'origin':origin,'name':str(item.get('name') or identifier),'revision':revision(item),'enabled':enabled(item),
@@ -154,7 +162,11 @@ def public_provider(identifier,entry,legacy=None,env=None):
   'needs_models':not any(m['enabled'] for m in models),
   # 2026-12-01：主模型与回退页那排「超时(秒)」直接落这一栏，monitor 的空闲计时器读它。
   'request_timeout_seconds':int(item['request_timeout_seconds']) if str(item.get('request_timeout_seconds') or '').strip().isdigit() else None,
-  'note':str(item.get('note') or '')}
+  'note':str(item.get('note') or ''),
+  # 2026-12-03：倍率是用户手填的备注型数字（0.23x / 0.4x），内核不参与路由，
+  # 只给卡片显示用。原来前端从 name 尾巴正则抠 —— 用户换个命名规则就没了，
+  # 属于猜。改成这里如实下发，前端填过才显示，留空就留空。
+  'multiplier':str(item.get('multiplier') or '')}
 
 def group_view(providers):
  # 同一 group 的多条 provider 收成一张卡；没写 group 的自成一张卡。
@@ -176,12 +188,21 @@ def group_view(providers):
     # 卡片标题用剥掉标签的基础名（配置里存的是「ZeroAPI · Gemini-稳定通道 0.23x」，
     # 卡片上只该出现「ZeroAPI」—— 通道信息在密钥行里，不占标题）
     'display_name':name_with_key_label(str(provider.get('name') or provider['id']),'',str(provider.get('key_label') or '')),
-    'official':norm_endpoint(base_url) in OFFICIAL_URLS,'keys':[]}
+    'official':norm_endpoint(base_url) in OFFICIAL_URLS,
+    # 2026-12-04：卡片级倍率不再有值。倍率是每把密钥的事（见下方 keys[].multiplier），
+    # 这里留空串只为兼容读 card.multiplier 的老代码，别再拿第一把 key 的值冒充整卡。
+    'multiplier':'','keys':[]}
    index[slot]=card;groups.append(card)
+  # 2026-12-04：倍率改成「每把密钥各一份」。
+  # 原来这里把组内任意一把的值合并到卡片级（index[slot]['multiplier'] = ... or ...），
+  # 于是多 key 的服务商只能填一个倍率、所有 key 共用 —— 而 0.13x 和 0.4x 明明
+  # 是两把不同的 key、两种计费。现在卡片级保留字段但不再合并（留空），
+  # 真正生效的是 keys[].multiplier，前端按密钥各填各的。
   index[slot]['keys'].append({'id':provider['id'],'key_label':str(provider.get('key_label') or ''),'name':provider['name'],
    'enabled':provider.get('enabled'),'models':provider.get('models',[]),'api_mode':str(provider.get('api_mode') or ''),
    'base_url':str(provider.get('base_url') or ''),'api_key_configured':provider.get('api_key_configured'),
    'credential_source':provider.get('credential_source'),'note':str(provider.get('note') or ''),
+   'multiplier':str(provider.get('multiplier') or ''),
    # 2026-11-16：「服务默认模型」已报废 —— 它从没参与过对话路由（真正决定
    # 跑哪个模型的是 config.model.provider+default），只在模型清单为空时当
    # 占位符，名字叫默认却从不起默认作用。这里改成如实上报「清单是空的」。
@@ -434,7 +455,7 @@ def name_with_key_label(name, key_label, old_key_label=''):
  return base+NAME_JOIN_SEP+label
 
 def patch(old,changes,origin='providers',legacy=None,identifier=None,secrets=None):
- if not isinstance(changes,dict) or set(changes)-{'name','base_url','api_mode','default_model','models','credential','headers','note','context_length','max_output_tokens','request_timeout_seconds','rate_limit_delay','ssl_verify','headers_json','request_extra','group','key_label'}:raise ConfigError('模型服务修改字段不正确')
+ if not isinstance(changes,dict) or set(changes)-{'name','base_url','api_mode','default_model','models','credential','headers','note','multiplier','context_length','max_output_tokens','request_timeout_seconds','rate_limit_delay','ssl_verify','headers_json','request_extra','group','key_label'}:raise ConfigError('模型服务修改字段不正确')
  new=copy.deepcopy(old)
  if 'base_url' in changes:
   url=text(changes['base_url'],'模型服务地址',2000);u=urlsplit(url)
@@ -450,6 +471,12 @@ def patch(old,changes,origin='providers',legacy=None,identifier=None,secrets=Non
   note=changes['note']
   if not isinstance(note,str) or len(note)>2000 or '\x00' in note:raise ConfigError('备注需为2000字以内的文本')
   new['note']=note.strip()
+ if 'multiplier' in changes:
+  # 倍率只给人看：允许 "0.23x" / "0.4" / "×0.4" / "五折" 这类自由写法，
+  # 只挡长度和控制字符 —— 拿正则卡死格式等于替用户规定命名，超出需求。
+  mul=changes['multiplier']
+  if not isinstance(mul,str) or len(mul)>32 or '\x00' in mul:raise ConfigError('倍率需为32字以内的文本')
+  new['multiplier']=mul.strip()
  # group / key_label 是面板聚合用的元数据，内核解析 provider 时会忽略这两个键 ——
  # 它们不改变任何请求，只让「一个中转站挂多把 key」在面板上收成一张卡。
  for field,label in (('group','分组'),('key_label','密钥名称')):
@@ -552,14 +579,24 @@ def patch(old,changes,origin='providers',legacy=None,identifier=None,secrets=Non
   stored={m if isinstance(m,str) else m.get('id') or m.get('model'):m for m in model_rows(old,origin) if isinstance(m,(str,dict))};seen=set();updated=[]
   prior={m.get('id') or m.get('name'):m for m in legacy or [] if isinstance(m,dict)}
   for m in models:
-   if not isinstance(m,dict) or set(m)-{'id','name','enabled'}:raise ConfigError('模型条目格式不正确')
+   if not isinstance(m,dict) or set(m)-{'id','name','enabled','context_length','max_output_tokens'}:raise ConfigError('模型条目格式不正确')
    mid=text(m.get('id'),'模型ID',500)
    if mid in seen:raise ConfigError('模型ID重复：'+mid)
    seen.add(mid);original=stored.get(mid,{})
    value=copy.deepcopy(prior.get(mid,{}));value.update({'id':original} if isinstance(original,str) else copy.deepcopy(original))
    value['id']=mid;value['name']=text(m.get('name',mid),'模型名称',500)
    if type(m.get('enabled',True)) is not bool:raise ConfigError('模型启用状态不正确')
-   value['enabled']=m.get('enabled',True);updated.append(value)
+   value['enabled']=m.get('enabled',True)
+   # 2026-12-04：模型级的上下文窗口 / 最大输出。上游 /models 给了就存下来，
+   # 进度环的分母用它，不再一律回落 128K。留空表示未知，不写这两个键。
+   for _k,_lo,_hi in (('context_length',1000,4000000),('max_output_tokens',1,500000)):
+    if _k in m and m[_k] not in (None,''):
+     try:_v=int(m[_k])
+     except (TypeError,ValueError):raise ConfigError('模型'+_k+'必须是整数')
+     if not (_lo<=_v<=_hi):raise ConfigError('模型'+_k+'超出范围')
+     value[_k]=_v
+    else:value.pop(_k,None)
+   updated.append(value)
   # Removing a row archives it in place; preserves metadata and historical selections.
   for mid,value in stored.items():
    if mid not in seen:
@@ -975,7 +1012,7 @@ def execute(body,path,state,var_root=None):
    # 就挂在 providers.extra_body 上，编辑卡保存走的是 group_update。原来这里
    # 只放行四项，前端发的 request_extra 被悄悄丢掉 —— 表现是「开关点了、
    # 保存了、没报错，配置里 extra_body 还是空的」（2026-11-21 实测复现）。
-   shared={k:shared[k] for k in ('name','base_url','api_mode','note','request_extra') if k in shared}
+   shared={k:shared[k] for k in ('name','base_url','api_mode','note','multiplier','request_extra') if k in shared}
    anchor_group=(anchor[2].get('group') or '').strip()
    members={}
    for pid,candidate in all_entries.items():
@@ -1010,6 +1047,9 @@ def execute(body,path,state,var_root=None):
     # 允许每把 key 带自己的 models。patch() 会照常校验格式，并且拒绝空清单。
     if item.get('models') is not None:row['models']=item['models']
     if item.get('credential') is not None:row['credential']=item['credential']
+    # 2026-12-04：倍率按密钥各存一份。shared 里那个是整卡兜底值，
+    # 每把 key 带了自己的就以自己的为准；没带才沿用 shared。
+    if 'multiplier' in item:row['multiplier']=str(item.get('multiplier') or '')
     if pid and pid in members:
      container[pid]=patch(container.get(pid,{}),row,'providers',legacy.get(pid,[]),pid,pending_secrets);kept.append(pid)
      if was_on and not enabled(container[pid]):container[pid]['enabled']=True

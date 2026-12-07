@@ -82,6 +82,10 @@ function persistTabs() { try { localStorage.setItem('hermes_open_tabs', JSON.str
 function renderSessionTabs() {
   var scroll = document.getElementById('tabsScroll');
   if (!scroll) return;
+  /* 拖动排序期间不许重绘：renderSessionTabs 会整块重建 innerHTML，
+     把正在拖的节点换掉，拖到一半突然断手。改为记一个待办，松手后再补。 */
+  if (_tabDrag && _tabDrag.active) { _tabsRenderPending = true; return; }
+  _tabsRenderPending = false;
   var html = '';
   _openTabs.forEach(function (sid) {
     var s = _sessions.find(function (x) { return x.id === sid; });
@@ -94,7 +98,7 @@ function renderSessionTabs() {
       : ((s.title && s.title !== 'New Chat' && s.title !== '未命名会话') ? s.title : '新会话');
     var streaming = !_isChan && !!_tabStreaming[sid];
     var _ren = _isChan ? '' : (' ondblclick="renameSession(\'' + esc(sid) + '\',event)"');
-    html += '<div class="session-tab' + (active ? ' active' : '') + (streaming ? ' streaming' : '') + (_isChan ? ' channel-tab' : '') + '" title="' + DOM.escAttr(rawTitle) + '">' +
+    html += '<div class="session-tab' + (active ? ' active' : '') + (streaming ? ' streaming' : '') + (_isChan ? ' channel-tab' : '') + '" data-tab-sid="' + DOM.escAttr(sid) + '" title="' + DOM.escAttr(rawTitle) + '">' +
       '<button type="button" class="tab-select" data-session-id="' + DOM.escAttr(sid) + '" aria-current="' + (active?'page':'false') + '" aria-label="切换到会话：' + esc(rawTitle) + '" title="' + (_isChan ? '渠道会话只读预览' : '双击可编辑名称与归类') + '" onclick="switchTab(\'' + esc(sid) + '\')"' + _ren + '><span class="tab-dot"></span><span class="tab-title">' + esc(rawTitle) + '</span></button>' +
       '<button type="button" class="tab-action tab-close" title="关闭标签" aria-label="关闭会话标签：' + esc(rawTitle) + '" onclick="closeTab(\'' + esc(sid) + '\')">×</button>' +
       '</div>';
@@ -130,6 +134,247 @@ document.addEventListener('focusin', function (e) {
   var tab = e.target && e.target.closest ? e.target.closest('.session-tab') : null;
   if (tab) ensureTabRingVisible(tab);
 }, true);
+
+/* ── 标签拖动排序 ────────────────────────────────────────────────────────────
+   顺序真源仍是 _openTabs（持久化在 localStorage.hermes_open_tabs）。
+   默认顺序 = 打开先后：openTabCore / 新建会话一律 push 到末尾，closeTab 抽走后
+   后面的自动前移，syncTabs 只过滤已删除的会话、不重排。
+   这一层只做一件事：拖动时实时换 DOM 兄弟顺序，松手时把 DOM 顺序回写数组。
+   · 鼠标：按住移动 ≥4px 起拖；竖向位移明显更大时放手（让位给页面别的手势）
+   · 触屏：直接横向拖动就起拖（水平位移 >6px 且大于竖向位移），不需要长按。
+     长按不再是起拖条件，改由 CSS .tabs-scroll 的 touch-action 接管左右手势：
+     浏览器不再抢横滑滚动，所以我们能第一时间收到 pointermove；
+     竖向仍归页面滚动（pan-y），手指上下滑标签栏照样滚页面。
+   · 键盘：焦点在标签上时 Alt+← / Alt+→ 换位
+   · 取消：Esc 或 pointercancel → 按 _openTabs 原顺序重新渲染还原
+   一次拖动只在松手时写一次盘，中间态不落 localStorage。 */
+
+/* 触屏判定：pointerdown 的 pointerType 是准的，但个别老 WebView 会丢，
+   补一层能力位兜底 —— 标成触屏不会误伤鼠标，反过来会。 */
+function _tabIsTouchPointer(e) {
+  if (e && e.pointerType) return e.pointerType === 'touch' || e.pointerType === 'pen';
+  return (navigator.maxTouchPoints || 0) > 0 && !window.matchMedia('(hover: hover)').matches;
+}
+var _tabDrag = null;
+var _tabsRenderPending = false;
+var _tabDragClickGuard = 0;   // 拖完到这个时间戳之前的 click 一律当误触
+
+function _tabDragEls(sc) {
+  return Array.prototype.slice.call(sc.querySelectorAll('.session-tab[data-tab-sid]'));
+}
+
+/* 按 sid 找回当前 DOM 里的那只标签。
+   为什么要找而不是直接用手上这个节点：起拖前 loadSessions/syncTabs/流式状态
+   都会 renderSessionTabs 整块重建，手按下的那个节点可能已经被换掉了；
+   继续操作孤立节点的话，拖到松手都没动过（2026-12-05 实测栽过）。 */
+function _tabDragFind(sc, sid) {
+  if (!sc || !sid) return null;
+  var els = _tabDragEls(sc);
+  for (var i = 0; i < els.length; i++) {
+    if (els[i].getAttribute('data-tab-sid') === sid) return els[i];
+  }
+  return null;
+}
+
+/* DOM 顺序 → _openTabs。没渲染出来的 sid（理论上没有）留在末尾，不丢标签 */
+function _tabDragCommit() {
+  var sc = document.getElementById('tabsScroll');
+  if (!sc) return;
+  var order = _tabDragEls(sc).map(function (el) { return el.getAttribute('data-tab-sid'); });
+  if (!order.length) return;
+  var rest = _openTabs.filter(function (sid) { return order.indexOf(sid) === -1; });
+  _openTabs = order.concat(rest);
+  persistTabs();
+}
+
+/* 按指针 x 与每个标签中线比较，决定插在谁前面；落点没变就不动 DOM，避免抖动 */
+function _tabDragPlace(st, x) {
+  var sc = st.sc;
+  if (!sc || !st.tab.parentNode) return;
+  var els = _tabDragEls(sc);
+  var target = null;
+  for (var i = 0; i < els.length; i++) {
+    if (els[i] === st.tab) continue;
+    var r = els[i].getBoundingClientRect();
+    if (x < r.left + r.width / 2) { target = els[i]; break; }
+  }
+  if (target) {
+    if (st.tab.nextElementSibling !== target) sc.insertBefore(st.tab, target);
+  } else if (sc.lastElementChild !== st.tab) {
+    sc.appendChild(st.tab);
+  }
+}
+
+/* 拖到两端时自动横滚（标签多了才用得上），滚动后要重算一次落点 */
+function _tabDragAutoScroll(st) {
+  if (!_tabDrag || _tabDrag !== st || !st.active) { st.raf = 0; return; }
+  var sc = st.sc;
+  if (sc) {
+    var sr = sc.getBoundingClientRect(), edge = 30, max = 12, v = 0;
+    if (st.x < sr.left + edge) v = -Math.ceil(Math.min(1, (sr.left + edge - st.x) / edge) * max);
+    else if (st.x > sr.right - edge) v = Math.ceil(Math.min(1, (st.x - (sr.right - edge)) / edge) * max);
+    if (v) {
+      var before = sc.scrollLeft;
+      sc.scrollLeft = before + v;
+      if (sc.scrollLeft !== before) _tabDragPlace(st, st.x);
+    }
+  }
+  st.raf = requestAnimationFrame(function () { _tabDragAutoScroll(st); });
+}
+
+function _tabDragActivate(st) {
+  if (!st || st.active) return;
+  st.sc = st.sc || document.getElementById('tabsScroll');
+  if (!st.sc) return;
+  var live = _tabDragFind(st.sc, st.sid);
+  if (!live) return;                 // 标签在起拖前就被关掉了，什么都不做
+  st.tab = live;                     // 可能和 pointerdown 时那只不是同一个节点
+  st.active = true;
+  if (st.timer) { clearTimeout(st.timer); st.timer = null; }
+  st.tab.classList.add('tab-dragging');
+  st.sc.classList.add('tabs-dragging');
+  document.body.classList.add('tab-drag-active');
+  /* 触屏起拖之后必须自己吃掉原生滚动/选择，否则一移就变成横滑或选中文字 */
+  if (st.touch) {
+    st.tm = function (ev) { if (ev.cancelable) ev.preventDefault(); };
+    window.addEventListener('touchmove', st.tm, { passive: false });
+  }
+  /* 选择可能已经先一步开始了（触屏不需要长按，按下就把字选上了）：清掉，
+     并在拖完之前不让新的选择留下痕迹。非拖拽的普通点按不受影响。 */
+  try {
+    document.documentElement.classList.add('tab-drag-active');
+    if (window.getSelection) {
+      var sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.removeAllRanges) sel.removeAllRanges();
+    }
+  } catch (e) {}
+  /* 起拖之后才抢指针：在 pointerdown 就 setPointerCapture 会让 click 目标
+     变成整个 .session-tab，按钮上的 onclick 就不再触发（点标签切不过去）。 */
+  try { st.tab.setPointerCapture(st.id); } catch (e) {}
+  st.x = st.x0;
+  st.raf = requestAnimationFrame(function () { _tabDragAutoScroll(st); });
+}
+
+function _tabDragDown(e) {
+  if (e.button !== undefined && e.button !== 0) return;
+  if (e.isPrimary === false) return;
+  var t = e.target;
+  if (!t || !t.closest) return;
+  var tab = t.closest('.session-tab[data-tab-sid]');
+  if (!tab) return;
+  if (t.closest('.tab-action')) return;          // 关闭按钮不是拖拽起点
+  _tabDrag = {
+    tab: tab, sid: tab.getAttribute('data-tab-sid'), id: e.pointerId,
+    x0: e.clientX, y0: e.clientY, x: e.clientX,
+    touch: _tabIsTouchPointer(e),
+    active: false, timer: null, tm: null, raf: 0, sc: null
+  };
+  var st = _tabDrag;
+  /* 触屏不再长按起拖，不需要定时器；保留字段是为了 _tabDragUp 里的清理语义一致 */
+  st.x = st.x0;
+  window.addEventListener('pointermove', _tabDragMove, true);
+  window.addEventListener('pointerup', _tabDragUp, true);
+  window.addEventListener('pointercancel', _tabDragUp, true);
+  window.addEventListener('keydown', _tabDragKey, true);
+}
+
+function _tabDragMove(e) {
+  var st = _tabDrag;
+  if (!st) return;
+  if (e.pointerId !== undefined && e.pointerId !== st.id) return;
+  st.x = e.clientX;
+  if (!st.active) {
+    var dx = e.clientX - st.x0, dy = e.clientY - st.y0;
+    if (st.touch) {
+      /* 触屏：横向一拖就起拖。竖向不是拖标签，直接退出让页面滚（不 preventDefault，
+         否则页面就被锁住了）；轻微抖动不算。 */
+      if (Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        _tabDragActivate(st);
+        if (!st.active) return;
+      } else if (Math.abs(dy) > 8 && Math.abs(dy) >= Math.abs(dx)) {
+        _tabDragUp(e, true);
+        return;
+      } else {
+        return;
+      }
+    } else {
+      if (Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
+      if (Math.abs(dy) > Math.abs(dx) * 1.4) { _tabDragUp(e, true); return; }
+      _tabDragActivate(st);
+      if (!st.active) return;
+    }
+  }
+  if (e.cancelable) e.preventDefault();
+  /* 拖到一半被一次重绘换掉了节点：按 sid 重新认领，别对着孤立节点拖 */
+  if (!st.tab || !st.tab.parentNode) {
+    var live = _tabDragFind(st.sc || document.getElementById('tabsScroll'), st.sid);
+    if (!live) { _tabDragUp(e, true); return; }
+    st.tab = live;
+    st.tab.classList.add('tab-dragging');
+    try { st.tab.setPointerCapture(st.id); } catch (err) {}
+  }
+  _tabDragPlace(st, e.clientX);
+}
+
+function _tabDragKey(e) {
+  if (e.key === 'Escape' && _tabDrag) {
+    e.preventDefault(); e.stopPropagation();
+    _tabDragUp(null, true);            // 取消：按数组原顺序还原
+  }
+}
+
+function _tabDragUp(e, silent) {
+  var st = _tabDrag;
+  if (!st) return;
+  if (e && e.pointerId !== undefined && e.pointerId !== st.id) return;
+  window.removeEventListener('pointermove', _tabDragMove, true);
+  window.removeEventListener('pointerup', _tabDragUp, true);
+  window.removeEventListener('pointercancel', _tabDragUp, true);
+  window.removeEventListener('keydown', _tabDragKey, true);
+  if (st.timer) { clearTimeout(st.timer); st.timer = null; }
+  if (st.tm) window.removeEventListener('touchmove', st.tm);
+  if (st.raf) cancelAnimationFrame(st.raf);
+  try { st.tab.releasePointerCapture(st.id); } catch (err) {}
+  var wasActive = st.active;
+  _tabDrag = null;
+  if (!wasActive) return;              // 没真拖起来：让 click 照常发生（切会话/点关闭）
+  st.tab.classList.remove('tab-dragging');
+  if (st.sc) st.sc.classList.remove('tabs-dragging');
+  document.body.classList.remove('tab-drag-active');
+  document.documentElement.classList.remove('tab-drag-active');
+  if (silent) renderSessionTabs();
+  else _tabDragCommit();
+  if (_tabsRenderPending) { _tabsRenderPending = false; renderSessionTabs(); }
+  /* 拖完松手这一次不许当点击（否则顺手切换/收起会话）。
+     不用一次性的临时监听：click 什么时候派发取决于浏览器，用时间窗更稳。 */
+  _tabDragClickGuard = Date.now() + 400;
+}
+
+/* 拖动结束后的 400ms 内，任何 click 都按「拖拽残留」吞掉 */
+document.addEventListener('click', function (ev) {
+  if (Date.now() < _tabDragClickGuard) {
+    _tabDragClickGuard = 0;
+    ev.stopPropagation(); ev.preventDefault();
+  }
+}, true);
+
+document.addEventListener('pointerdown', _tabDragDown, true);
+
+/* 键盘换位：焦点在标签按钮上时 Alt+← / Alt+→，顺带保证焦点框在安全区里 */
+document.addEventListener('keydown', function (e) {
+  if (!e.altKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+  var tab = e.target && e.target.closest ? e.target.closest('.session-tab[data-tab-sid]') : null;
+  if (!tab || !tab.parentNode) return;
+  var sib = e.key === 'ArrowLeft' ? tab.previousElementSibling : tab.nextElementSibling;
+  if (!sib || !sib.classList || !sib.classList.contains('session-tab')) return;
+  e.preventDefault();
+  if (e.key === 'ArrowLeft') tab.parentNode.insertBefore(tab, sib);
+  else tab.parentNode.insertBefore(sib, tab);
+  _tabDragCommit();
+  var sel = tab.querySelector('.tab-select');
+  if (sel) { try { sel.focus(); } catch (err) {} }
+  ensureTabRingVisible(tab);
+});
 
 /* 保存/恢复指定标签的输入框草稿 */
 function saveDraft(sid) {
@@ -275,14 +520,17 @@ function switchTabCore(sid) {
       /* 节点级还原：不重排、不解码，位置也在原样 */
       while (body.firstChild) body.removeChild(body.firstChild);
       body.appendChild(_fragBack);
-      /* 节点级还原只搬来了消息节点：卡片在缓冲区里，得按同一份消息重建一次 */
+      // 节点缓存已包含原卡片：保留节点及其事件，只挂切走期间新增的卡。
       _fragBack = null;
-      try {
-        var _buf = window.pwChatDomCache && window.pwChatDomCache(sid);
-        if (_buf) Array.prototype.slice.call(_buf.children).forEach(function (c) {
-          body.appendChild(c);
-        });
-      } catch (e) {}
+      var _buf = _clarifyBuffer(sid);
+      var _mounted = new Set(Array.from(body.querySelectorAll('.pw-clarify-group[data-clarify-id], .pw-clarify[data-clarify-id]'), function (card) {
+        return card.getAttribute('data-clarify-id');
+      }));
+      Array.from(_buf.children).forEach(function (card) {
+        var id = card.getAttribute('data-clarify-id');
+        if (!id || _mounted.has(id) || window.pwClarifyIsAnswered?.(id)) return;
+        if (_placeClarifyCard(body, (_clarifyOriginal.get(card) || card))) _mounted.add(id);
+      });
       body.setAttribute('data-sid', sid);
       _markReshaped();
       if(window.ToolUI) ToolUI.paintAll(body);
@@ -290,7 +538,7 @@ function switchTabCore(sid) {
       loadSessionMessages(sid, true);
     } else if (cached) {
       // 命中内存快照：立即恢复渲染（0 延迟），后台静默拉取最新消息覆盖，避免显示过期内容
-      body.innerHTML = _clarifyJoin(sid, cached);
+      _restoreClarifyBody(body, sid, cached);
       body.setAttribute('data-sid', sid);
       _markReshaped();
       _settleUntil = Date.now() + 1600;   /* 快照图重新解码也要沉降，别一张一贴 */
@@ -517,9 +765,10 @@ function syncSessionTabsVisibility() {
   updateSessionTabsToggle();
 }
 
-function loadSessions(){
+function loadSessions(initial){
+  var previous=currentSession;
   return fetch(apiUrl('/api/sessions'), { cache:'no-store', headers: monitorToken?{'X-Monitor-Token':monitorToken}:{} })
-    .then(function(r){ return r.json(); })
+    .then(function(r){ if(!r.ok) throw new Error('sessions'); return r.json(); })
     .then(function(d){
       _sessions = (d && d.sessions) || [];
       if(!currentSession && _sessions.length){ currentSession = _sessions[0].id; }
@@ -532,9 +781,13 @@ function loadSessions(){
       } catch(e){ currentAgent = 'default'; }
       renderRail(); updateHeader();
       _syncModelBtn();
-      if(currentSession) loadSessionMessages(currentSession);
+      if(currentSession) return loadSessionMessages(currentSession,!initial&&currentSession===previous);
+      if(initial) window.bootMaskMark?.('read',true);
     })
-    .catch(function(){ toast('加载会话失败，无法连接后端'); renderRail(); });
+    .catch(function(){
+      if(initial) window.bootMaskMark?.('read',true);
+      toast('加载会话失败，无法连接后端'); renderRail();
+    });
 }
 function fmtDateTime(ts){
   if(!ts) return '';
@@ -1065,44 +1318,57 @@ function _domCacheTake(sid){
 function _msgKey(m){
   var c = String(m && m.content != null ? m.content : '');
   return (m && m.role || '') + '|' + ((m && (m.ts || m.timestamp || m.created_at)) || '') + '|' +
-         c.length + '|' + c.slice(0, 80) + '|' + c.slice(-40);
+         c.length + '|' + JSON.stringify(c.slice(0,80)).replace(/\|/g,'%7C') + '|' + JSON.stringify([c.slice(-40),m?.request_id,m?.turn,m?.queue_status,m?._streaming]).replace(/\|/g,'%7C');
+}
+/* A saved checkpoint cannot replace an already received queue completion. */
+function _historyHasEnd(m){
+  var phase = (window.ChatesTurnCompat?.withTurn(m) || m).turn?.phase;
+  return !m._streaming && !!phase && !/^(queued|running|unknown)$/.test(phase);
 }
 /* 会话读取期间挡输入（2026-11-20 用户）：正文还在路上就能打字，发出去接的是旧状态。
    轮询（silent）不挡——那不是用户动作；切换/首屏才挡，且 180ms 内的快加载不弹。 */
 function loadSessionMessages(sid, silent, keepScroll, appendOnly){
-  var _gate = !silent && window.bootMaskBusy;
-  if(_gate) window.bootMaskBusy('正在读取会话…');
-  var _p = _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly);
-  var _end = function(){ if(window.bootMaskBusyEnd) window.bootMaskBusyEnd(); };
-  if(_p && typeof _p.then === 'function') _p.then(_end, _end); else setTimeout(_end, 200);
-  return _p;
+  var finishRead = !silent && window.bootMaskBusy?.();
+  var endRead = function(ok){ if(finishRead) finishRead(ok); };
+  var result;
+  try { result = _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly); }
+  catch(e){ endRead(false); throw e; }
+  if(result && typeof result.then === 'function') result.then(function(value){ endRead(value !== false); }, function(){ endRead(false); });
+  else endRead(result !== false);
+  return result;
 }
 function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
   var body = document.getElementById('chatBody');
-  if(!body) return;
+  if(!body) return false;
   /* 渠道会话的正文只走 /api/workspace-ui/channel-context，通用会话接口里没有这条记录
      （它在 data/sessions/<归类>/<id>，不在 chat/sessions）——2026-12-01 起直接让出。 */
   if(_isChannelSid(sid)) return Promise.resolve(false);
   return fetch(apiUrl(_winUrl(sid)), { cache:'no-store', headers: monitorToken?{'X-Monitor-Token':monitorToken}:{} })
     .then(function(r){ if(!r.ok) throw new Error('load'); return r.json(); })
-    .then(function(s){
-      if(sid!==currentSession) return;
+    .then(async function(s){
+      if(sid!==currentSession) return false;
+      var msgs = dedupeGhostMsgs(s.messages || []);
+      if(!_renderedKeys[sid] && !_dimTried[sid]){
+        _dimTried[sid] = 1;
+        var urls = msgs.flatMap(_msgImgUrls).filter(function(u){ return !_dimFor(u); }).slice(0,40);
+        if(urls.length) await _prefetchDims(urls,800);
+      }
+      if(sid!==currentSession) return false;
+      var finished = body.dataset.sid===sid ? body.querySelectorAll('.msg.assistant[data-queue-finished]') : [];
+      var openEnds = [];
+      if(finished.length){
+        var savedById = new Map(msgs.filter(m=>m.role==='assistant' && m.request_id).map(m=>[m.request_id,m]));
+        for(var node of finished){
+          var id=node.dataset.requestId, saved=savedById.get(id);
+          if(!saved || !_historyHasEnd(saved)) return false;
+          if(node.querySelector('details.msg-statusbar[open]')) openEnds.push(id);
+        }
+      }
       _winTake(sid, s._win, (s.messages||[]).length);
       var prevTop=body.scrollTop;
       var anchor=captureScrollAnchor(body);
       var following=autoScrollActive();
-      var msgs = dedupeGhostMsgs(s.messages || []);
-      if(!msgs.length){ body.innerHTML = _clarifyJoin(sid, welcomeHTML()); body.setAttribute('data-sid', sid); _markReshaped(); _renderOlderBar(sid); return; }
-      if(!_renderedKeys[sid] && !_dimTried[sid]){
-        var _pu = [];
-        msgs.forEach(function(m){ _pu = _pu.concat(_msgImgUrls(m)); });
-        _pu = _pu.filter(function(u){ return u && !_dimFor(u); }).slice(0, 40);
-        if(_pu.length){
-          _dimTried[sid] = 1;
-          return _prefetchDims(_pu, 800).then(function(){ return loadSessionMessages(sid, silent, keepScroll, appendOnly); });
-        }
-      }
-      _dimTried[sid] = 1;
+      if(!msgs.length){ _restoreClarifyBody(body, sid, welcomeHTML()); body.setAttribute('data-sid', sid); _markReshaped(); _renderOlderBar(sid); return; }
       /* 只追加，不重绘（2026-11-20 第四次校准）。
          原来只要多一条消息就整片 innerHTML 重写：iPhone 上 16 张图的会话，每来一条回复
          所有 img 节点重建、高度归零再一档档撑回来，七秒钟内容上下抽动一遍。位置算得再准
@@ -1135,14 +1401,14 @@ function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
           if(!following) restoreScrollAnchor(body, anchor, prevTop); else scheduleChatFollow();
           return;
         }
-        patchLastMessage(sid).then(function(){ _renderedKeys[sid] = keys; _renderedCount[sid] = msgs.length; });
+        var patched=patchLastMessage(sid).then(function(ok){ if(ok!==false){ _renderedKeys[sid] = keys; _renderedCount[sid] = msgs.length; } return ok; });
         if(!following) restoreScrollAnchor(body, anchor, prevTop); else followChatBottom();
-        return;
+        return patched;
       }
       var _prevN = oldKeys.length || _renderedCount[sid] || 0;
       var _prefixSame = oldKeys.length && keys.length > oldKeys.length &&
         oldKeys.every(function(k,i){ return k === keys[i]; });
-      if(appendOnly && _prevN && _prefixSame && msgs.length - _prevN <= 8 && _cacheSane(sid, body)){
+      if(appendOnly && !finished.length && _prevN && _prefixSame && msgs.length - _prevN <= 8 && _cacheSane(sid, body)){
         try{
           var tmp=document.createElement('div');
           tmp.innerHTML = msgs.slice(_prevN).map(function(m){ return msgHTML(m); }).join('');
@@ -1185,8 +1451,12 @@ function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
           scheduleChatFollow();
           return;
         }
-        body.innerHTML = _clarifyJoin(sid, newHtml);
+        _restoreClarifyBody(body, sid, newHtml);
         body.setAttribute('data-sid', sid);
+        for(var id of openEnds){
+          var end=body.querySelector('.msg.assistant[data-request-id="'+CSS.escape(id)+'"] details.msg-statusbar');
+          if(end) end.open=true;
+        }
         /* 2026-12-03 白屏/空卡：整片重绘会把卡片表单换成缓存版（可能是「已答完」），
            刚提交的信息就丢了。这里是权威渲染，重画完立刻以这一屏为准拍快照。 */
         try { window.pwClarifySnapshot && window.pwClarifySnapshot(sid); } catch (e) {}
@@ -1255,7 +1525,12 @@ function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
          就是「先一个气泡在处理，过几秒又闪出两条排队」。同一帧补回来（2026-11-13 第 44 条）。 */
       try{ window.pwResyncQueueFx && window.pwResyncQueueFx(); }catch(e){}
     })
-    .catch(function(){ if(sid===currentSession) body.innerHTML = '<div class="chat-load-error"><span role="alert">加载消息失败，请确认后端已连接后重试。</span><button type="button" onclick="loadSessionMessages(currentSession)">重新加载消息</button></div>'; });
+    .catch(function(){
+      if(sid===currentSession && !(silent && body.dataset.sid===sid && body.querySelector('.msg'))){
+        body.innerHTML = '<div class="chat-load-error"><span role="alert">加载消息失败，请确认后端已连接后重试。</span><button type="button" onclick="loadSessionMessages(currentSession)">重新加载消息</button></div>';
+      }
+      return false;
+    });
 }
 
 /* ── 幽灵修复：仅更新会话最后一条消息的 DOM（增量），不整页重渲染 ──
@@ -1269,7 +1544,7 @@ function patchLastMessage(sid){
   return fetch(apiUrl('/api/sessions/'+encodeURIComponent(sid)+'?tail=1'), { cache:'no-store', headers: monitorToken?{'X-Monitor-Token':monitorToken}:{} })
     .then(function(r){ return r.ok ? r.json() : null; })
     .then(function(s){
-      if(sid!==currentSession || !s || !s.messages || !s.messages.length) return;
+      if(sid!==currentSession || !s || !s.messages || !s.messages.length) return false;
       var msgs = dedupeGhostMsgs(s.messages || []);
       var last = msgs[msgs.length - 1];
       if(!last) return;
@@ -1282,9 +1557,15 @@ function patchLastMessage(sid){
          历史版没有 data-request-id、没有环、没有状态栏，一换就成了「气泡凭空消失 2 秒」。 */
       var _lastId = lastEl.getAttribute('data-request-id') || '';
       var _live = (window.pwLiveQueueIds && window.pwLiveQueueIds()) || [];
-      if(_lastId && _live.indexOf(_lastId) >= 0) return;
+      if(_lastId && _live.indexOf(_lastId) >= 0) return false;
+      if(lastEl.dataset.queueFinished && (last.request_id!==_lastId || !_historyHasEnd(last))) return false;
+      var expanded=lastEl.querySelector('details.msg-statusbar[open]');
       var keepScroll = autoScrollActive();
       lastEl.outerHTML = html;
+      if(expanded && last.request_id===_lastId){
+        var end=body.querySelector('.msg.assistant[data-request-id="'+CSS.escape(_lastId)+'"] details.msg-statusbar');
+        if(end) end.open=true;
+      }
       body.setAttribute('data-sid', sid);
       if(window.ToolUI) ToolUI.paintAll(body);
       _chatHTML[sid] = _clarifyCapture(sid, body);   /* 走到 capture，卡片才不会从缓存里丢 */
@@ -1292,7 +1573,7 @@ function patchLastMessage(sid){
       scheduleChatFollow();
       condenseChatBody();
     })
-    .catch(function(){});
+    .catch(function(){return false;});
 }
 
 /* ── 幽灵消息去重：同一用户消息后的多条完整 assistant 只保留最后一条 ──
@@ -1305,7 +1586,9 @@ function dedupeGhostMsgs(msgs){
     var m = msgs[i];
     if(m && m.role === 'assistant'){
       var prev = out[out.length - 1];
-      if(prev && prev.role === 'assistant'){
+      if(prev && prev.role === 'assistant' && !(prev.request_id && m.request_id && prev.request_id !== m.request_id) &&
+         !(prev.turn?.id && m.turn?.id && prev.turn.id !== m.turn.id)){
+        // 仅合并同一回合的副本；独立请求可以没有相邻的用户消息。
         // 两条连续 assistant（中间无 user）：保留内容更长/更新的那一条
         var prevLen = (typeof prev.content === 'string' ? prev.content : JSON.stringify(prev.content||'')).length;
         var curLen = (typeof m.content === 'string' ? m.content : JSON.stringify(m.content||'')).length;
@@ -1454,7 +1737,8 @@ window.focusFileInChat = focusFileInChat;
    注意：只用 removeChild 摘下来、引用存在 d.__lazy 里，不是销毁，展开时原样挂回。 */
 function lazyMountDetails(root){
   if(!root || !root.querySelectorAll) return;
-  var ds = root.querySelectorAll('details:not([data-lazy-ready])');
+  // HTML snapshots cannot preserve detached __lazy nodes. Keep status details in the DOM.
+  var ds = root.querySelectorAll('details:not(.msg-statusbar):not([data-lazy-ready])');
   for(var i=0;i<ds.length;i++){
     var d = ds[i];
     d.setAttribute('data-lazy-ready','1');
@@ -1464,6 +1748,12 @@ function lazyMountDetails(root){
       if(d.children[j].tagName !== 'SUMMARY') body.push(d.children[j]);
     }
     if(!body.length) continue;
+    /* 2026-12-07：只有「标题以外真有大块内容」的折叠卡才值得摘。状态条的明细是一段
+       几十字的说明，摘走再挂回来毫无收益，却让三个点开路径各有一套还原时机 ——
+       点开看不到原因就是从这里来的。这里给个下限，别再把状态条明细当重内容摘。 */
+    var bulk = 0;
+    for(var b=0;b<body.length;b++){ bulk += (body[b].textContent || '').length; }
+    if(bulk < 600) continue;
     d.__lazy = body;
     for(var k=0;k<body.length;k++){ d.removeChild(body[k]); }
   }
@@ -1473,7 +1763,11 @@ function lazyRestoreDetails(d){
   var nodes = d.__lazy; d.__lazy = null;
   for(var i=0;i<nodes.length;i++) d.appendChild(nodes[i]);
   try{ if(window.ToolUI && ToolUI.paintAll) ToolUI.paintAll(d); }catch(e){}
-  lazyMountDetails(d);
+  /* 2026-12-07（主人：「完成状态下有的能展开，有的不能展开」）：这里原先还调了一次
+     lazyMountDetails(d)，而它只跳过 d.open===true 的节点 —— 展开事件派发时 d.open 已经
+     是 true，所以那一版靠这个侥幸没被摘回去。但退出重进/整片重绘时 d.open 还是 false，
+     刚挂回去的明细又被摘进 __lazy，用户点开看到的就是空壳。
+     明细已经挂回来了就是这次展开的目的，不许再摘。 */
 }
 document.addEventListener('toggle', function(ev){
   var d = ev.target;
@@ -1741,37 +2035,72 @@ var SYS_MARKER_PATTERNS = [
   /* panel-chat-recovery.js:59 落在正文里的那句「> *（这条回复在生成过程中被打断，内容不完整）*」
      —— 以前不带任何模式，正文留一行斜体、状态条再写一遍，同一条气泡两个「中断」。 */
   { key:'recovered',   re:/^[ \t]*>?[ \t]*\*?[（(]这条回复在生成过程中被打断，内容不完整[）)][ \t]*\*?[ \t]*$/gm },
-  { key:'compressed',  re:/^[ \t]*>?[ \t]*(?:📦[ \t]*)?\*\*本会话已自动压缩\*\*（更早对话已归档[^）\n]*）[ \t]*$/gm, count:true },
-  { key:'compressed',  re:/^[ \t]*>?[ \t]*(?:📦[ \t]*)?本会话已自动压缩（更早对话已归档[^）\n]*）[ \t]*$/gm, count:true }
+  /* 2026-12-07（主人：这个胶囊也不要了，放到记录里）：压缩标记不再折成 chip。
+     内核改成发隐藏标记 `<!--hermes-compaction {...}-->`，monitor 收尾时摘进
+     turn.compactions 并从正文剥掉 —— 到这里的正文里不该再有那行字。
+     保留这两条正则只为洗历史遗留的旧文本（升级前落盘的会话），命中即整段删除，
+     不再产生 flag，所以气泡上不会再有「已压缩」胶囊。 */
+  { key:'_drop',  re:/^[ \t]*>?[ \t]*(?:📦[ \t]*)?\*\*本会话已自动压缩\*\*（更早对话已归档[^）\n]*）[ \t]*$/gm, drop:true },
+  { key:'_drop',  re:/^[ \t]*>?[ \t]*(?:📦[ \t]*)?本会话已自动压缩（更早对话已归档[^）\n]*）[ \t]*$/gm, drop:true }
 ];
 function splitSysMarkers(text){
   var out = { text: String(text==null ? '' : text), flags: [] };
-  /* 2026-12-01（主人要求）：内核切了备选模型，会在交付正文末尾留一行
-     「本轮已降级到 <模型>（<provider>）」（conversation_loop.py:7115）。
-     以前这行字一直挂在正文最底下，主人一次都没注意到 —— 现在抽成 chip，
-     就排在 .msg-flags 里「上下文已压缩」旁边。历史消息同样生效（正则扫正文）。
-     正文里聊到这句话不会误伤：必须整行、必须以「本轮已降级到」开头。 */
-  out.text = out.text.replace(/^[ \t]*(?:🔄[ \t]*)?本轮已降级到[ \t]*(.+?)[ \t]*（([^）\n]*)）[ \t]*$/gm,
-    function(_, model, prov){
-      var m = String(model||'').trim();
-      var p = String(prov||'').trim().replace(/^custom[:_]/,'');
-      var same = null;
-      for(var k=0;k<out.flags.length;k++) if(out.flags[k].key==='degraded') same = out.flags[k];
-      if(same){ same.count += 1; }
-      else out.flags.push({ key:'degraded', tone:'info', icon:'🔀',
-        label:'本轮降级 · ' + m,
-        hint:'主模型连续失败，这一轮由备选「' + m + '」接的（' + p + '）' });
-      return '';
-    });
+  /* 2026-12-05：上游 502 会把错误页拼进正文流（实测一条 800 字回答从第 457 字节起
+     接了一整页「AI provider temporarily unavailable / UpstreamResponseCode: 502」）。
+     流式过程中它已经逐字进了气泡，所以这里也要洗 —— 这是三条渲染路径（实时/历史/
+     搜索）唯一都会经过的地方。截掉错误页，留一行说明，不静默吞掉。
+     判据用机器字段：模型自己不会写 UpstreamResponseCode 这个键名。 */
+  /* 2026-12-05（主人要求）：失败原因只放状态条，不许留在正文里。
+     主人原话「你的状态不应该留在正文中，我不是有一个地方放状态吗」。
+     原来 monitor 会把「(请求失败: 模型1 分钟没有返回任何数据（没有更多备选，本轮中断）)」
+     直接写进 content，于是气泡里一句、状态条里又一句，同一件事说两遍。
+     状态条已经有图标+标签+时长+title 里的完整原因，正文这行纯属重复。
+     只删「整行就是一句失败说明」的行，不动正文里正常的括号内容。 */
+  out.text = out.text.split('\n').filter(function(ln){
+    var t = String(ln || '').trim();
+    return !/^[（(]\s*(请求失败|本轮中断)\s*[:：]/.test(t);
+  }).join('\n');
+
+  /* 2026-12-06（主人：「太暴力了吧」「这种东西就不该入库」）：
+     ① 只砍真正的错误页尾巴 —— 必须带 UpstreamResponseCode / Request ID 机器字段，
+        不能再拿一句话把后半篇全切掉；
+     ② 不再往正文塞「已剔除…」说明 —— 状态只进状态条，正文不许出现。
+     新消息在 monitor 流式阶段就被吞掉了，这里只管历史遗留消息。 */
+  var _inj = out.text.match(/\n*\s*(?:-{2,}\s*\n)?\s*(?:AI provider temporarily unavailable|UpstreamResponseCode\s*[:=]\s*\d+)/i);
+  if(_inj && _inj.index > 0){
+    var _injTail = out.text.slice(_inj.index);
+    if(_injTail.length <= 4000 && /(?:UpstreamResponseCode\s*[:=]\s*\d+|Request ID\s*:\s*req_)/i.test(_injTail)){
+      var _kept = out.text.slice(0, _inj.index).replace(/\s+$/, '');
+      if(_kept) out.text = _kept;
+    }
+  }
+  // Old assistant footers feed the expanded status record, never the chip layer.
+  var legacy = window.ChatesTurnCompat?.splitLegacyFallback?.(out.text);
+  if(legacy){ out.text = legacy.text; out.fallback = legacy.fallback; }
   for(var i=0;i<SYS_MARKER_PATTERNS.length;i++){
     var p = SYS_MARKER_PATTERNS[i], n = 0;
     out.text = out.text.replace(p.re, function(){ n++; return ''; });
     if(!n) continue;
+    /* 2026-12-07：drop 型只删不记 —— 压缩标记已经从「chip」降级成
+       「turn.compactions 里的一条账」，气泡上不再出现任何胶囊。 */
+    if(p.drop) continue;
     var d = BubbleStatus.FLAG[p.key] || {};
     var same = null;
     for(var j=0;j<out.flags.length;j++) if(out.flags[j].key===p.key) same = out.flags[j];
     if(same) same.count += n;
     else out.flags.push({ key:p.key, tone:d.tone, icon:d.icon, label:d.label, hint:d.hint, count: p.count?n:0 });
+  }
+  /* 2026-12-05（主人要求）：这一轮试过哪几条路、每条为什么没成，原来只有日志里有，
+     界面上完全看不到。monitor 现在把它们写成一行 ⟦链路:名=原因;名=原因⟧ 藏在正文末尾，
+     这里抽出来放进 out.chain，由状态条渲染 —— 正文里不留。 */
+  out.chain = null;
+  var _cm = out.text.match(/\n*\s*⟦链路:([\s\S]*?)⟧\s*$/);
+  if(_cm){
+    out.chain = _cm[1].split(';').map(function(seg){
+      var i = seg.indexOf('=');
+      return i < 0 ? { n: seg.trim(), r: '' } : { n: seg.slice(0, i).trim(), r: seg.slice(i + 1).trim() };
+    }).filter(function(x){ return x.n; });
+    out.text = out.text.slice(0, _cm.index);
   }
   /* 抽掉标记后可能留下空行；正文内部的单个换行不动 */
   out.text = out.text.replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n').replace(/^\s+|\s+$/g,'');
@@ -1783,61 +2112,22 @@ function splitSysMarkers(text){
    现在：结束状态一律由 .msg-statusbar 表达，chip 层只留「上下文已压缩」这种
    跟「这轮怎么结束」无关的事实。定性顺序：结构化字段优先，没有结构化信息才退回正文标记。 */
 function _isEndFlag(f){ var d = BubbleStatus.FLAG[(f && f.key) || '']; return !!(d && d.end); }
-function turnEndState(m, flags, rawText){
-  if(!m || m.role !== 'assistant') return null;
-  var qs = String(m.queue_status || ''), ec = String(m.error_code || '');
-  var raw = String(rawText || '');
-  var ms = Number(m.duration_ms || 0) || 0;
-  /* 正文里服务端写的原因（「请求失败: xxx」/「本轮中断：xxx」）只用来定性，不回显整段 */
-  var mm = raw.match(/(?:请求失败|本轮中断)[:：]\s*([^\n）)]{1,160})/);
-  var reason = mm ? mm[1].trim() : '';
-  var blob = (reason + ' ' + ec).toLowerCase();
-  var recovered = /这条回复在生成过程中被打断|服务关闭|进程退出/.test(raw);
-  if(qs === 'failed' || /^(provider_|network_|http_5|http_4)/.test(ec)){
-    if(ec === 'provider_timeout' || /超时|timeout|timed out/.test(blob))
-      return {icon:'⏱', label:'模型超时中断', alert:1, ms:ms, hint:reason || '上游模型长时间没有返回数据，这一轮被中断'};
-    if(/余额|额度|欠费|不足|quota|insufficient|credit|402|payment|billing/.test(blob))
-      return {icon:'💳', label:'模型额度不足', alert:1, ms:ms, hint:reason || '当前模型额度或余额不足，换模型或充值后重试'};
-    if(/econn|enotfound|eai_again|refused|connect|fetch failed|network|socket|reset|网络|断网|连不上|不可达/.test(blob))
-      return {icon:'🌐', label:'连接失败', alert:1, ms:ms, hint:reason || '请求没发出去或被断开，检查网络与代理后重试'};
-    return {icon:'⚠', label:'本轮失败', alert:1, ms:ms, hint:reason || '这一轮没有正常跑完'};
-  }
-  if(qs === 'cancelled') return {icon:'⏹', label:'已取消', alert:0, ms:ms, hint:'这一轮在开始前被取消'};
-  if(qs === 'interrupted'){
-    if(recovered) return {icon:'⏹', label:'执行已中断', alert:1, ms:ms, hint:'服务重启或进程退出，这一轮没跑完'};
-    return {icon:'⏹', label:'已停止', alert:1, ms:ms, hint:'这一轮被中途停止（你点了停止，或连接断开），正文可能不完整'};
-  }
-  if(qs === 'done') return ms ? {icon:'✅', label:'完成', alert:0, ms:ms} : null;
-  /* 没有结构化状态：退回正文标记——只有它知道这轮断过 */
-  for(var i=0;i<(flags||[]).length;i++){
-    var f = flags[i];
-    if(!_isEndFlag(f)) continue;
-    if(f.key === 'stopped') return {icon:BubbleStatus.icon('stopped'), label:BubbleStatus.FLAG.stopped.label, alert:1, ms:ms, hint:f.hint || BubbleStatus.FLAG.stopped.hint};
-    return {icon:BubbleStatus.icon('stopped'), label:BubbleStatus.FLAG.interrupted.label, alert:1, ms:ms, hint:f.hint || BubbleStatus.FLAG.interrupted.hint};
-  }
-  return ms ? {icon:'✅', label:'完成', alert:0, ms:ms} : null;
-}
-function flagsInnerHTML(flags){
-  if(!flags || !flags.length) return '';
-  return flags.map(function(f){ return BubbleStatus.chipHTML(f); }).join('');
-}
 function flagsHTML(flags){
   return BubbleStatus.flagsHTML(flags);
 }
 function setBubbleFlags(root, flags){
   if(!root) return;
   var bub = root.querySelector('.msg-bubble') || root;
-  var box = bub.querySelector('.msg-flags');
-  var inner = flagsInnerHTML(flags);
-  if(!box){
-    if(!inner) return;
-    /* 容器只建一次，内容单独填 —— flagsHTML 自带 .msg-flags 外壳，
-       往容器里塞整块 HTML 会变成「容器套容器」，chip 重复计数（2026-11-13 实测）。 */
-    bub.insertAdjacentHTML('beforeend', '<div class="msg-flags" hidden></div>');
-    box = bub.querySelector('.msg-flags');
-  }
-  if(box.innerHTML !== inner) box.innerHTML = inner;
-  box.hidden = !inner;
+  /* 2026-12-06（主人第三次贴出 div.msg-flags > div.msg-flags）：双层嵌套的真实成因是
+     「先建空容器、再往里填 chip」这套写法 —— bub.querySelector('.msg-flags') 会命中
+     历史渲染 flagsHTML() 已经画好的那一层，于是新容器被塞进旧容器里，套成两层。
+     chip 属于「已发生的事实」，只能有一层。改成整块替换：有旧块直接换掉，
+     没有就追加一整块 flagsHTML 的结果，永远不出现容器套容器。 */
+  var box = bub.querySelector(':scope > .msg-flags') || bub.querySelector('.msg-flags');
+  var block = flagsHTML(flags);
+  if(!block){ if(box) box.remove(); return; }
+  if(box) box.outerHTML = block;
+  else bub.insertAdjacentHTML('beforeend', block);
 }
 function _sbElapsed(start){
   var s = Math.max(0, Math.round((Date.now()-start)/1000));
@@ -1907,38 +2197,45 @@ function _sbStamp(root, bar, mode){
   if(k){ if(Object.keys(m).length > 400) window._sbStarts = m = {}; m[k] = Number(s0); }
   return true;
 }
-function setBubbleStatus(root, mode, text, icon){
+function paintBubbleTurn(root, turn, activity){
+  if(!root || !turn) return;
+  var box = root.querySelector('.msg-bubble') || root;
+  var old = box.querySelector(':scope > .msg-statusbar');
+  var html = BubbleStatus.barHTML(turn, activity);
+  if(!html || (old && old._turnHTML === html)) return;
+  var t = document.createElement('template'); t.innerHTML = html;
+  var bar = t.content.firstElementChild;
+  if(old && old.tagName === bar.tagName){
+    // Keep the native summary node/focus and the user's open state across updates.
+    old.className = bar.className; old.hidden = false; old._sbGen=(old._sbGen||0)+1;
+    old.setAttribute('data-sb',bar.getAttribute('data-sb'));
+    if(bar.hasAttribute('data-start')) old.setAttribute('data-start',bar.getAttribute('data-start')); else old.removeAttribute('data-start');
+    if(bar.tagName === 'DETAILS'){
+      /* 2026-12-07（根因）：折叠卡惰性挂载（lazyMountDetails）为了省节点，把折叠着的
+         details 里除 summary 以外的子节点摘进 __lazy —— .sb-detail 因此不在树里。
+         以前这里直接读 detail.innerHTML 会抛 TypeError（detail 是 null），异常上抛后
+         这条气泡再也不会更新：运行中看不到换线记录，点开只有摘走的旧内容。
+         先挂回来再原地补写，顺带保住用户已经展开的那一格。 */
+      if(old.__lazy) lazyRestoreDetails(old);
+      var summary=old.querySelector('summary'), detail=old.querySelector('.sb-detail');
+      if(!summary || !detail || !bar.querySelector('summary') || !bar.querySelector('.sb-detail')){
+        old.replaceWith(bar); bar._turnHTML=html; _sbPlace(root,bar); return;
+      }
+      var next=bar.querySelector('summary').innerHTML;
+      if(summary.innerHTML!==next) summary.innerHTML=next;
+      next=bar.querySelector('.sb-detail').innerHTML;
+      if(detail.innerHTML!==next) detail.innerHTML=next;
+    }else old.innerHTML=bar.innerHTML;
+    bar=old;
+  }else if(old) old.replaceWith(bar); else box.appendChild(bar);
+  bar._turnHTML=html; _sbPlace(root,bar);
+}
+function setBubbleStatus(root, mode, text, ico){
   if(!root) return;
-  var bar = root.querySelector('.msg-statusbar');
-  if(!bar) return;
-  _sbPlace(root, bar);
-  var cls = 'msg-statusbar' + (mode==='alert' ? ' sb-alert' : (mode==='tool' ? ' sb-tool' : ''));
-  if(bar.className !== cls) bar.className = cls;
-  /* data-sb 只给排查用：live:thinking / live:tool …… 一眼看出这条是哪个状态画的 */
-  bar.setAttribute('data-sb', 'live:' + (mode || 'idle'));
-  /* 新动作到了 → 撤销排队中的淡出。以前 clearBubbleStatus 的定时器没有撤销机制，
-     190ms 后照样把刚写进去的新文案 hidden 掉，下一次事件再点亮 = 又闪一次。 */
-  bar._sbGen = (bar._sbGen||0) + 1;
-  if(bar.classList.contains('sb-out')) bar.classList.remove('sb-out');
-  var wasHidden = bar.hidden;
-  bar.hidden = false;
-  /* 排队态不盖时间戳：轮到它开始跑（thinking/generating/tool）时才起表 */
-  var _timed = _sbStamp(root, bar, mode);
-  /* 图标与文案都从 bubble-status.js 取，这里不再出现任何状态字面量 */
-  var _ico = icon || BubbleStatus.icon(mode);
-  /* 原地改文本，不重建 innerHTML：动作一模一样也要重建的话，子节点全是新的，
-     状态栏每次更新都在"换人"，字宽/省略号重算，重插还会连带重放 sbIn。 */
-  var ic = bar.querySelector('.sb-icon'), tx = bar.querySelector('.sb-text'), tm = bar.querySelector('.sb-time');
-  if(!ic || !tx || !tm){
-    bar.innerHTML = '<span class="sb-icon"></span><span class="sb-text"></span><span class="sb-time"></span>';
-    ic = bar.querySelector('.sb-icon'); tx = bar.querySelector('.sb-text'); tm = bar.querySelector('.sb-time');
-  }
-  if(ic.textContent !== _ico) ic.textContent = _ico;
-  var _txt = String(text || BubbleStatus.text(mode));
-  if(tx.textContent !== _txt) tx.textContent = _txt;
-  /* 进场动画只在"从隐到显"时放一次；文案更新不播，否则每次换动作都淡入一次 */
-  if(wasHidden){ bar.classList.remove('sb-enter'); void bar.offsetWidth; bar.classList.add('sb-enter'); }
-  if(_timed) _sbTickNow(bar);
+  var turn=root._bubbleTurn || {phase:_SB_NOTIMED[mode]?'queued':'running',startedAt:Number(root.getAttribute('data-run-start')) || (root._turnStartTime ||= Date.now()),attempts:[]};
+  var activity={mode:mode,text:text || BubbleStatus.text(mode),icon:ico || BubbleStatus.icon(mode)};
+  root._bubbleActivity=activity;
+  paintBubbleTurn(root, turn, activity);
 }
 function clearBubbleStatus(root, delay){
   if(!root) return;
@@ -1987,6 +2284,7 @@ if(!window._sbTickTimer){
   }, 1000);
 }
 function msgHTMLBase(m){
+  if (window.ChatesTurnCompat) m = window.ChatesTurnCompat.withTurn(m);
   var parts = splitContent(m.content);
   var text = parts.text, imgs = parts.images;
   /* system / notice 类 role（2026-12-01 主人第 4 条）：以前只有「user」和「其余都算 assistant」
@@ -2043,21 +2341,11 @@ function msgHTMLBase(m){
   /* 历史渲染走三层：标记抽成 chip，正文只剩真正的内容。
     结束状态（完成/中断/失败/超时/额度/连接）一律进状态条，中断类标记不再进 chip——见 turnEndState。 */
   var _mk = splitSysMarkers(text), _mkText = dedupeMarkdownImages(_mk.text);
-  var _flags = _mk.flags.filter(function(f){ return !_isEndFlag(f); });
-  /* 2026-11-13：刷新后气泡顶部原本什么都没有——流式那条状态条只在内存里，重载即失。
-     现在把「怎么结束的 + 真实耗时」随消息一起渲染回来，时间来自落盘的 duration_ms。 */
-  var _endState = turnEndState(m, _mk.flags, text);
-  /* 早先这里是 toolsHtml 先算、_endState 后算，于是工具卡拿不到「这一轮被停了」这个事实，
-     刷新后一律按 done 染绿。现在把结束态传下去，中断轮的卡才变橙。 */
+  var _flags = _mk.flags.filter(function(f){ return !_isEndFlag(f) && f.key !== 'degraded'; });
+  var _endState = BubbleStatus.buildModel(m.turn);
   var toolsHtml = toolCallsHTML(m.tools, true, _endState ? _endState.label : '');
-  /* 正文被中断吃掉、只剩执行记录时，这句不再单独占一行（2026-11-13 用户第 45 条）：
-     气泡里上头写「已停止 🕒13s」、底下再写「这一轮没有产出正文（生成被中断），下面只剩执行记录」，
-     两处说的是一件事。合并进状态条一句话说完。 */
   var _noBody = !_mkText && !!(toolsHtml || _flags.length);
-  if(_noBody && _endState){
-    _endState = Object.assign({}, _endState, {label: _endState.label + BubbleStatus.NOTE.noBodySuffix});
-  }
-  var _sbHtml = BubbleStatus.barHTML(_endState);
+  var _sbHtml = BubbleStatus.barHTML(m.turn);
   var msgText = esc(text).replace(/'/g,"\\'").replace(/\n/g,' ');
   var actionsHtml = '<div class="msg-actions">' +
     '<button class="msg-act-btn" onclick="copyMsg(this)" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>复制</button>' +
@@ -2113,6 +2401,11 @@ function chatImgSrc(u){
   if(BASE&&u.startsWith(BASE+'/'))return u;
   return BASE + u; // 相对路径（/tmp /uploads /workspace /data）补 BASE 前缀
 }
+function chatImgPreviewSrc(u){
+  if(!/^\/(?:app\/[^/]+\/)?api\/workspace-ui\/session-sticker\/[\w-]+\/(?:stickers\/)?[a-f0-9]{64}\.(?:gif|webp|jpe?g|png)$/i.test(u)) return u;
+  return chatImgSrc(u)+'?preview=1';
+}
+
 /* 卡片位只有 220px，原图却是 4416×2420 的 1.7 MB PNG —— 切一次会话就要为
    一张缩略图解码几百万像素。磁盘上有同名 `.thumb.webp`（480px，十几 KB）就用它，
    点击看大图仍走原图。远程图和 data/blob 本来就没有本地缩略图，原样返回。 */
@@ -2186,7 +2479,7 @@ function _msgImgUrls(m){
   /* 图片不是独立字段：贴纸/图片是正文里的 markdown，老附件走 splitContent。
      两条都要扒，否则量尺寸的量一批、渲染的渲染另一批，等于白量。 */
   var out = [], c = (m && m.content) || '', re = /!\[[^\]]*\]\(([^)\s]+)\)/g, mm;
-  while((mm = re.exec(c))) { if(mm[1] && _imgSrcOk(mm[1])) out.push(mm[1]); }
+  while((mm = re.exec(c))) { if(mm[1] && _imgSrcOk(mm[1])) out.push(chatImgPreviewSrc(mm[1])); }
   try{
     var p = splitContent(c);
     (p.images || []).forEach(function(u){ if(u && _imgSrcOk(u)) out.push(chatThumbSrc(u)); });
@@ -2300,7 +2593,7 @@ document.addEventListener('click', function(e){
   if(!bubble) return;
   var imgs = Array.prototype.slice.call(bubble.querySelectorAll('img'));
   if(!imgs.length) return;
-  var srcs = imgs.map(function(im){ return im.getAttribute('src'); });
+  var srcs = imgs.map(function(im){ return im.getAttribute('data-full') || im.getAttribute('src'); });
   var idx = imgs.indexOf(t);
   openImgLightbox(JSON.stringify(srcs), idx < 0 ? 0 : idx);
 });
@@ -2594,6 +2887,7 @@ window.pwChatDomCache = function (sid) { return _clarifyBuffers[sid] || null; };
 window.pwChatDomCacheEnsure = function (sid) { return sid ? _clarifyBuffer(sid) : null; };
 
 var _clarifyBuffers = {};
+var _clarifyOriginal = new WeakMap();
 function _clarifyBuffer(sid) {
   if (!_clarifyBuffers[sid]) {
     var d = document.createElement('div');
@@ -2631,6 +2925,7 @@ function _clarifyCapture(sid, body) {
       : '.pw-clarify[data-clarify-id="' + id + '"]:not(.pwc-q)';
     var ex = id ? buf.querySelector(sel) : null;
     var copy = c.cloneNode(true);
+    _clarifyOriginal.set(copy, c);
     copy.hidden = false;
     if (ex) buf.replaceChild(copy, ex); else buf.appendChild(copy);
   });
@@ -2644,9 +2939,13 @@ function _clarifyCapture(sid, body) {
   Array.prototype.slice.call(holder.querySelectorAll('.pw-clarify.pwc-q')).forEach(function (c) {
     c.parentNode && c.parentNode.removeChild(c);
   });
-  return _clarifyJoin(sid, holder.innerHTML);
+  return holder.innerHTML;
 }
 window.pwClarifyCapture = _clarifyCapture;
+/* 2026-12-06：验收脚本要能独立驱动「缓存复原」这条路径（刷新/切会话时卡片复活就是它）。
+   不暴露的话只能靠 pwClarifyAsk 造卡，测不到 _placeClarifyCard 的兜底，
+   变异测试实测会漏（改坏代码仍然全绿）。只读入口，不改变任何行为。 */
+window._clarifyJoinForTest = _clarifyJoin;
 
 /* 把一个会话的 HTML 拆成「消息段 + 卡片段」，卡片段按 data-pos 插回去 */
 function _clarifySplit(html) {
@@ -2660,6 +2959,62 @@ function _clarifySplit(html) {
   });
   return { msgs: holder.innerHTML, cards: cards };
 }
+function _placeClarifyCard(holder, card) {
+  var requestId = card.dataset.clarifyRequestId;
+  if (requestId) {
+    var owner = holder.querySelector('.msg.assistant[data-request-id="' + CSS.escape(requestId) + '"]');
+    if (!owner) return false;
+    if (card.parentNode !== owner) owner.insertBefore(card, owner.querySelector(':scope > .msg-meta'));
+    return true;
+  }
+  var idx = card.getAttribute('data-msg');
+  if (idx !== null && idx !== '') {
+    var msgs = holder.querySelectorAll('.msg');
+    var host = msgs[parseInt(idx, 10)];
+    if (host) {
+      var meta = host.querySelector(':scope > .msg-meta');
+      if (meta) { host.insertBefore(card, meta); return true; }
+      host.appendChild(card);
+      return true;
+    }
+  }
+  /* 2026-12-06 主人：「点了提交没有用」。
+     根因：历史卡片没有 data-msg（旧版本存进缓存时还没这个字段），
+     这里返回 false 后调用方把卡片 append 到容器末尾 —— 长会话里被推到
+     三万像素以外（实测 y=40531、docH=1150），看不见也点不到，
+     但倒计时还在走，用户以为「卡在那儿了」。
+     现在兜底锚定到容器里最后一条 .msg，至少和对话在同一屏、能点到。 */
+  var lastMsgs = holder.querySelectorAll('.msg.assistant, .msg.ai');
+  var last = lastMsgs[lastMsgs.length - 1];
+  if (last) {
+    var lastMeta = last.querySelector(':scope > .msg-meta');
+    if (lastMeta) { last.insertBefore(card, lastMeta); return true; }
+    last.appendChild(card);
+    return true;
+  }
+  return false;
+}
+
+function _restoreClarifyBody(body, sid, html) {
+  body.innerHTML = html;
+  window.pwClarifyMountPending(body, sid);
+}
+
+window.pwClarifyMountPending = function (body, sid) {
+  if (!_clarifyBuffers[sid]) return;
+  Array.from(_clarifyBuffer(sid).children).forEach(function (cached) {
+    var card = _clarifyOriginal.get(cached) || cached;
+    var id = card.getAttribute('data-clarify-id');
+    if (!id || window.pwClarifyIsAnswered?.(id)) return;
+    if (body.contains(card) && !card.dataset.clarifyRequestId) return;
+    if (_placeClarifyCard(body, card) && card === cached) {
+      var marker = card.cloneNode(true);
+      _clarifyOriginal.set(marker, card);
+      _clarifyBuffer(sid).appendChild(marker);
+    }
+  });
+};
+
 function _clarifyJoin(sid, html) {
   var buf = _clarifyBuffer(sid);
   if (!buf.children.length) return html;
@@ -2674,7 +3029,9 @@ function _clarifyJoin(sid, html) {
     c.parentNode && c.parentNode.removeChild(c);
   });
   Array.prototype.slice.call(buf.children).forEach(function (c) {
-    holder.appendChild(c.cloneNode(true));
+    var clone = c.cloneNode(true);
+    try { if (_placeClarifyCard(holder, clone)) return; } catch (e) { }
+    holder.appendChild(clone);
   });
   return holder.innerHTML;
 }

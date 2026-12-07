@@ -1,28 +1,14 @@
 // 发布版更新检查（Windows / fpk 通用）。
 // 只读 GitHub Release 的公开元数据，不做下载动作——下载交给 win/update.ps1 或用户手动。
 // 设计取舍：
-//   - 不缓存到磁盘，每次现查；Release API 匿名 60 次/小时足够面板按钮用
+//   - 每次读取中转的发布缓存，客户端不直接请求 GitHub API
 //   - 网络不通就返回 ok:false + 原因，不抛异常、不阻塞面板其他功能
 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
+import { githubApiBase } from './github-oauth.js';
 
-const REPO = 'vector9584/chates';
-// GitHub 走自家中转（2026-12-02）：匿名 REST 是每出口 IP 60 次/小时，
-// 面板按钮、顶栏版本标、门站首页三处一起刷，几分钟就能吃光配额，
-// 之后所有人看到的都是 ok:false。中转端每小时才打一轮
-// GitHub，缓存落盘，限流/断网时发上一轮数据并标 X-Relay-Cache: stale。
-// 兜底只留「中转站整个挂了」这一条：直连 api.github.com 会重新吃掉配额，
-// 等于把这个修复自己绕过去，所以不再保留直连。
-// 中转地址由 env 覆盖：仓库里只放占位符，打包时由 release-tools 从 env CHATES_OAUTH_RELAY 注入。
-// 不要退回直连 api.github.com（匿名 60 次/小时，一退就等于把配额问题重新引回来）。
-const GH_RELAY_HOST = process.env.GH_RELAY_BASE || '__CHATES_OAUTH_RELAY__';
-// 占位符没被替换 = 这个包没配中转，宁可显式报错也不要静默退回直连
-const GH_RELAY = GH_RELAY_HOST.indexOf('__') === 0 ? '' : GH_RELAY_HOST.replace(/\/+$/, '') + '/api/gh';
-const API = [
-  `${GH_RELAY}/releases/latest`,
-];
 const TIMEOUT_MS = 12000;
 
 function json(obj, status = 200) {
@@ -109,63 +95,54 @@ export function compareVersion(a, b) {
   return 0;
 }
 
-async function fetchLatest() {
-  let lastErr = '';
-  for (const url of API) {
+async function fetchReleaseMetadata(envFile, path) {
+  const relay = githubApiBase(envFile);
+  if (!relay) return { error: 'GitHub 中转地址缺失或无效' };
+  try {
+    const response = await fetch(relay + path, {
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      headers: { 'User-Agent': 'chates-panel', Accept: 'application/vnd.github+json' },
+    });
+    if (!response.ok) return { error: `HTTP ${response.status}` };
     try {
-      const ctl = new AbortController();
-      const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
-      const r = await fetch(url, {
-        signal: ctl.signal,
-        headers: { 'User-Agent': 'chates-panel', Accept: 'application/vnd.github+json' },
-      }).finally(() => clearTimeout(timer));
-      if (!r.ok) { lastErr = `HTTP ${r.status}`; continue; }
-      const j = await r.json();
-      if (!j || !j.tag_name) { lastErr = 'no tag_name'; continue; }
-      return {
-        tag: j.tag_name,
-        name: j.name || j.tag_name,
-        published: j.published_at || '',
-        notes: String(j.body || '').slice(0, 4000),
-        assets: (j.assets || []).map((a) => ({
-          name: a.name,
-          size: a.size,
-          url: a.browser_download_url,
-          downloads: a.download_count || 0,
-        })),
-      };
-    } catch (e) {
-      lastErr = e?.name === 'AbortError' ? 'timeout' : (e?.message || String(e));
+      return { data: await response.json() };
+    } catch (error) {
+      if (error.name !== 'SyntaxError') throw error;
+      return { error: 'GitHub 返回内容无法解析' };
     }
+  } catch (error) {
+    return { error: ['TimeoutError', 'AbortError'].includes(error.name) ? '读取超时' : '无法连接 GitHub 中转' };
   }
-  return { error: lastErr || 'unreachable' };
 }
 
-export function createUpdateHandler({ currentVersion, platform }) {
+export function createUpdateHandler({ currentVersion, platform, envFile }) {
   return async function handleUpdate(req, path) {
     // GET /api/update/check —— 版本对比 + 该平台对应资产
     if (req.method === 'GET' && path === '/api/update/check') {
       const cur = typeof currentVersion === 'function' ? currentVersion() : currentVersion;
-      const rel = await fetchLatest();
-      if (rel.error) {
-        return json({ ok: false, current: cur, error: rel.error });
+      const { data: release, error } = await fetchReleaseMetadata(envFile, '/releases/latest');
+      if (error || !release?.tag_name) {
+        return json({ ok: false, current: cur, error: error || 'GitHub 未返回发布信息' });
       }
-      const latest = rel.tag.replace(/^v/i, '');
+      const latest = release.tag_name.replace(/^v/i, '');
+      const assets = (release.assets || []).map(a => ({
+        name: a.name, size: a.size, url: a.browser_download_url, downloads: a.download_count || 0,
+      }));
       const outdated = compareVersion(cur, latest) < 0;
       // 按平台挑资产：Windows 看 Setup-*.zip，fnOS 看 *.fpk
       const want = platform === 'win32'
         ? (n) => /^HermesWin-Setup-.*\.zip$/i.test(n)
         : (n) => /\.fpk$/i.test(n);
-      const picked = rel.assets.filter((a) => want(a.name));
+      const picked = assets.filter((a) => want(a.name));
       return json({
         ok: true,
         current: cur,
-        latest: rel.tag,
+        latest: release.tag_name,
         latestVersion: latest,
         outdated,
-        published: rel.published,
-        notes: rel.notes,
-        assets: picked.length ? picked : rel.assets,
+        published: release.published_at || '',
+        notes: String(release.body || '').slice(0, 4000),
+        assets: picked.length ? picked : assets,
         pickup: picked.length ? 'matched' : 'none_for_platform',
       });
     }
@@ -184,28 +161,20 @@ export function createUpdateHandler({ currentVersion, platform }) {
 
     // GET /api/update/releases —— 最近几版，便于手动翻
     if (req.method === 'GET' && path === '/api/update/releases') {
-      try {
-        const ctl = new AbortController();
-        const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
-        const r = await fetch(`${GH_RELAY}/releases?per_page=5`, {
-          signal: ctl.signal,
-          headers: { 'User-Agent': 'chates-panel', Accept: 'application/vnd.github+json' },
-        }).finally(() => clearTimeout(timer));
-        if (!r.ok) return json({ ok: false, error: `HTTP ${r.status}` });
-        const list = await r.json();
-        return json({
-          ok: true,
-          releases: (list || []).map((x) => ({
-            tag: x.tag_name,
-            name: x.name,
-            published: x.published_at,
-            prerelease: x.prerelease,
-            assets: (x.assets || []).map((a) => ({ name: a.name, size: a.size, url: a.browser_download_url })),
-          })),
-        });
-      } catch (e) {
-        return json({ ok: false, error: e?.message || 'unreachable' });
+      const { data, error } = await fetchReleaseMetadata(envFile, '/releases?per_page=5');
+      if (error || !Array.isArray(data)) {
+        return json({ ok: false, error: error || 'GitHub 未返回发布列表' });
       }
+      return json({
+        ok: true,
+        releases: data.map(x => ({
+          tag: x.tag_name,
+          name: x.name,
+          published: x.published_at,
+          prerelease: x.prerelease,
+          assets: (x.assets || []).map(a => ({ name: a.name, size: a.size, url: a.browser_download_url })),
+        })),
+      });
     }
 
     return null;

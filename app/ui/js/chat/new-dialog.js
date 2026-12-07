@@ -229,7 +229,10 @@ function _updateHeaderMetric(s){
   if(!sub) return;
   if(!s){ sub.textContent = '新对话 · 还没有消息'; return; }
   var count = (typeof s.message_count === 'number') ? s.message_count : null;
-  var c = _hdrMetricCache[s.id];
+  var selected = typeof _getSessionModel === 'function' ? _getSessionModel(s.id) : null;
+  var selection = JSON.stringify(selected);
+  var cached = _hdrMetricCache[s.id];
+  var c = cached?.selection === selection ? cached : null;
   var parts = [];
   var narrow = window.innerWidth <= 768;
   if(count != null) parts.push(count + (narrow ? ' 条' : ' 条消息'));
@@ -250,10 +253,9 @@ function _updateHeaderMetric(s){
     /* 2026-11-20 曾砍成纯 token 数（用户嫌尾句啰嗦）；2026-11-23 加回百分比：
        17.7% · 23/128K tokens —— 分子不带 K，单位只由分母的 K 承担。
        超窗追加（超窗）；window 缺失时才给分子补 K，否则那个数字没有单位。 */
-    var _tokN = Math.round((c.total||0)/1000);
     var _winK = c.window ? (Math.round(c.window/1000) + 'K') : '';
     var _pct = Math.round((_p || 0) * 10) / 10;
-    var _tip = _pct + '% · ' + (_winK ? (_tokN + '/' + _winK) : (_tokN + 'K')) + ' tokens' + (_over ? '（超窗）' : '');
+    var _tip = '会话历史估算 · ' + Number(c.total || 0).toLocaleString() + ' tokens' + (_winK ? ' / ' + _winK + ' · ' + _pct + '%' : ' · 模型窗口未知');
     parts.push('<span class="sub-ctx' + _lvl + '" role="button" tabindex="0" data-sid="' + DOM.escAttr(s.id) + '"' +
       ' title="' + DOM.escAttr(_tip) + '" aria-label="' + DOM.escAttr(_tip) + '">' +
       '<svg class="ctx-ring" viewBox="0 0 20 20" aria-hidden="true">' +
@@ -265,17 +267,21 @@ function _updateHeaderMetric(s){
   }
   var arch = _hdrArchiveCache[s.id];
   if(arch && arch.n > 0){
-    parts.push('<button type="button" class="sub-arch" data-sid="' + DOM.escAttr(s.id) + '" title="压缩时被换成摘要的原文都留着，点开翻">📦 归档 ' + arch.n + ' 批</button>');
+    parts.push('<button type="button" class="sub-arch" data-sid="' + DOM.escAttr(s.id) + '" title="压缩时被换成摘要的原文都留着，点开翻">压缩记录 ' + arch.n + ' 批</button>');
   }
   sub.innerHTML = parts.length ? parts.join(' · ') : '—';
-  if(c && (Date.now() - c.ts) < 30000) return;
+  if(c && c.selection === selection && (Date.now() - c.ts) < 30000) return;
   var base = (typeof apiUrl === 'function') ? apiUrl('/api/sessions/' + encodeURIComponent(s.id) + '/usage')
                                             : ('/api/sessions/' + encodeURIComponent(s.id) + '/usage');
+  var routeQuery = new URLSearchParams();
+  if (selected) routeQuery.set('model', selected.model || selected);
+  if (selected?.provider) routeQuery.set('provider', selected.provider);
+  if (routeQuery.size) base += '?' + routeQuery;
   fetch(base, { cache:'no-store', headers: (typeof monitorToken !== 'undefined' && monitorToken) ? {'X-Monitor-Token':monitorToken} : {} })
     .then(function(r){ return r.ok ? r.json() : null; })
     .then(function(d){
       if(!d || !d.usage) return;
-      _hdrMetricCache[s.id] = { ts:Date.now(), pct:d.usage.pct||0, pctRaw:d.usage.pctRaw||d.usage.pct||0, over:!!d.usage.over, window:d.usage.window||0, total:d.usage.total||0 };
+      _hdrMetricCache[s.id] = { ts:Date.now(), selection:selection, pct:d.usage.pct||0, pctRaw:d.usage.pctRaw||d.usage.pct||0, over:!!d.usage.over, window:d.usage.window||0, total:d.usage.total||0 };
       if(currentSession === s.id) _updateHeaderMetric(_sessions.find(function(x){ return x.id === currentSession; }));
     })
     .catch(function(){});

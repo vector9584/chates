@@ -102,8 +102,8 @@ document.addEventListener('DOMContentLoaded', function(){
       }
       // 必须在配置（含 agents 分组与 session→分组映射）恢复之后再加载会话并渲染侧栏，
       // 否则 loadSessions 的 renderRail 会先用空映射把所有会话归入「默认主力助手」分组
-      loadSessions();
-    }).catch(function(){ loadSessions(); });
+      return loadSessions(true);
+    },function(){ return loadSessions(true); });
     renderOverview();
     tickStatus();
     setInterval(tickStatus, 3000);   // 轻量周期轮询：状态变化（重启/启动/停止后）自动反映，无需阻塞等待
@@ -116,6 +116,7 @@ document.addEventListener('DOMContentLoaded', function(){
       });
     }
   }).catch(function(){
+    window.bootMaskMark?.('read',true);
     toast('无法连接后端，已进入本地预览（数据不可用）。');
     renderRail();
   });

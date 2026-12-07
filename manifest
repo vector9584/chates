@@ -1,5 +1,5 @@
 appname               = chates
-version               = 1.20.12
+version               = 1.20.13
 # install_dep_apps      = nodejs_v24
 # ↑ 声明依赖会让应用中心判定「dependency app changes」，只肯走 UI 装、且 UI 升级路径报 20002。
 #   改为在 desc 里写明前置条件，CLI 才能全自动安装。
@@ -9,7 +9,7 @@ desc                  = "CHATÈS 是一个装在自己机器上的 AI 助手，�
 platform              = all
 source                = thirdparty
 maintainer            = "vector9584"
-maintainer_url        = https://agent.ruibing.wang
+maintainer_url        = https://github.com/vector9584/chates
 distributor           = vector9584
 distributor_url       = https://github.com/vector9584/chates
 desktop_uidir         = ui

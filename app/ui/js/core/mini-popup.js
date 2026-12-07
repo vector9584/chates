@@ -34,7 +34,13 @@ var REASONING_LEVELS = [
   { id:'off',    t:'关',   d:'不思考' },
   { id:'low',    t:'低',   d:'浅想' },
   { id:'medium', t:'中',   d:'均衡' },
-  { id:'high',   t:'高',   d:'深想' }
+  /* 2026-12-07（主人第 10 条）：顶档从 high 抬到 xhigh。
+     实测（aiapi.muyuan.do / gpt-6.2-sol，两轮复现）：medium 与 high 的
+     completion_tokens_details 里连 reasoning_tokens 字段都没有 —— 在这个中转上
+     它们等于「不思考」；只有 xhigh 真的出 24~80 个思考 token。
+     也就是说面板原来的顶档「高」，在 GPT 上是个空档。现在顶档直接发 xhigh，
+     由各家适配层钳到自己的最高档（GPT→xhigh，DeepSeek 官方→max，其余→high）。 */
+  { id:'xhigh',  t:'极致', d:'最深' }
 ];
 var REASONING_DEFAULT = 'off';
 /* 会话档位存两处，职责不同（2026-11-21 定）：
@@ -44,9 +50,16 @@ var REASONING_DEFAULT = 'off';
              后端一回来立刻覆盖。两层同值就什么都不做，不同值以后端为准。
    所以这里不再把本地当唯一真源，也不在没会话 id 时假装写成功。 */
 var _reasoningMap = (function(){ try{ var s=localStorage.getItem('hermes_session_reasoning_map'); return s?(JSON.parse(s)||{}):{}; }catch(e){ return {}; } })();
+/* 2026-12-07：老会话存的是 'high'（当时是第四档）。现在第四档换成 xhigh，
+   读的时候把它归一过去，否则 reasoningIndexOf 认不出、滑块掉回「关」。 */
+function _lvAlias(id){
+  var v=String(id||'').trim().toLowerCase();
+  if(v==='high'||v==='max'||v==='ultra') return 'xhigh';
+  return v;
+}
 function _getSessionReasoning(sid){
   if(!sid) sid=currentSession;
-  return (sid && _reasoningMap[sid]) || REASONING_DEFAULT;
+  return _lvAlias((sid && _reasoningMap[sid]) || REASONING_DEFAULT) || REASONING_DEFAULT;
 }
 function _setSessionReasoning(sid, level){
   if(!sid) sid=currentSession;
@@ -78,7 +91,7 @@ function pullReasoningFromServer(sid){
       .then(function(r){ return r.ok ? r.json() : null; })
       .then(function(d){
         if(!d || !d.ok) return;
-        var lv = d.effort ? d.effort : 'off';
+        var lv = _lvAlias(d.effort ? d.effort : 'off');
         if(lv===_getSessionReasoning(sid)) return;       // 同值不重绘，免得弹层里滑块跳一下
         if(lv && lv!=='off') _reasoningMap[sid]=lv; else delete _reasoningMap[sid];
         try{ localStorage.setItem('hermes_session_reasoning_map', JSON.stringify(_reasoningMap)); }catch(e){}
@@ -90,6 +103,7 @@ function pullReasoningFromServer(sid){
   }catch(e){}
 }
 function _reasoningLabel(id){
+  id=_lvAlias(id);
   for(var i=0;i<REASONING_LEVELS.length;i++){ if(REASONING_LEVELS[i].id===id) return REASONING_LEVELS[i].t; }
   return '关';
 }
@@ -101,6 +115,7 @@ function _reasoningDesc(id){
    组件只认 1..4（关/轻/均衡/极致），内核只认 off/low/medium/high。
    两边靠下面这两个纯函数互换，别在别处再写第三套映射。 */
 function reasoningIndexOf(id){
+  id=_lvAlias(id);
   for(var i=0;i<REASONING_LEVELS.length;i++){ if(REASONING_LEVELS[i].id===id) return i; }
   return 0;                                  // 不认识的档位一律落回「关」
 }
@@ -343,21 +358,33 @@ function buildMiniData(){
       var _bar = _rawName.indexOf(' · ');
       _lbl = _bar > 0 ? _rawName.slice(_bar + 3) : _rawName;
     }
-    var _brand = _rawName.indexOf(' · ') > 0 ? _rawName.slice(0, _rawName.indexOf(' · ')) : '';
-    /* 只有多把 key 共用同一个品牌时才显示品牌名 —— 单卡时标题本身就是全名，
-       再补一行「ZeroAPI」纯属重复 */
-    var _sameBrand = (_brand && (_cfg.providers||[]).filter(function(q){
-      return q.enabled !== false && String(q.name||'').indexOf(_brand + ' · ') === 0;
-    }).length > 1) ? _brand : '';
+    var _brand = _rawName.indexOf(' · ') > 0
+      ? _rawName.slice(0, _rawName.indexOf(' · '))
+      : (_rawName !== _lbl ? _rawName : '');
+    /* 标题是密钥备注，不等于供应商名。即便只有一把「主用」，也必须保留
+       DeepSeek 官方这段来源；只有标题本身就是来源名时才省掉重复标记。 */
+    var _sameBrand = _brand && _brand !== _lbl ? _brand : '';
     var provName = _lbl || _rawName;
     /* 2026-12-03 晚：卡片只有 98px 宽，标题里塞「Gemini-稳定通道 0.23x」会被
        ellipsis 砍成「Gemini-稳…」，一个来源都认不出。倍率是这堆 key 之间最硬
        的区分项，剥出来单做成小标，标题只留名字本体。
-       ⚠️ 只听配置里的 multiplier 字段（用户在编辑卡手填），不再从 name 尾巴
-       用正则抠 —— 那样用户换个命名规则（去掉 0.23x）就整批消失，属于猜。 */
+
+       2026-12-06 修：原来只认 p.multiplier，而聊天用的 _cfg.providers 是
+       syncChatModelCatalog() 拼的，它以前根本没透传这个字段 —— 于是有倍率的
+       卡也全空，看着像「时有时无」。现在两条来源都认：
+         ① 字段（后端 catalog 下发 / 用户在手填格里填的），优先；
+         ② 名字尾巴（「Gemini-稳定通道 0.23x」里的 0.23x），只在字段为空时
+            兜底 —— 老配置里倍率是直接写进密钥名的，剥出来免得历史数据全丢。 */
     var _price = String(p.multiplier || '').trim();
     if (_price) {
+      /* 字段有值就以它为准，同时把名字尾巴上重复的那截剔掉，标题不留两份 */
       provName = provName.replace(/\s*[×xX]?\s*(\d+(?:\.\d+)?)\s*[xX倍]\s*$/, '').trim() || provName;
+    } else {
+      var _tail = /(?:^|[\s·\-_])([×xX]?\s*\d+(?:\.\d+)?\s*[xX倍])\s*$/.exec(provName);
+      if (_tail) {
+        _price = String(_tail[1]).replace(/\s+/g, '');
+        provName = provName.slice(0, _tail.index).replace(/[\s·\-_]+$/, '').trim() || provName;
+      }
     }
     var provId = p.id || p.name;
     var models = (p.models && p.models.length) ? p.models : [{ id:p.model||'auto', name:p.model||'auto', enabled:true }];
@@ -665,14 +692,9 @@ function buildMiniPopupBody(key,d){
         /* 一级卡片高亮：这个来源下有选中的模型就加 .on */
         body += '<button type="button" class="prov-card'+(act?' on':'')+'" data-prov="'+DOM.escAttr(g.name)+'" data-search="'+DOM.escAttr(_srch)+'" aria-pressed="'+!!act+'" onclick="modelPickProvider(this)">'
               + '<div class="pc-top"><span class="pc-name" title="'+DOM.escAttr(g.name)+'">'+esc(g.name)+'</span>'
+              + (g.price ? '<span class="pc-price">'+esc(g.price)+'</span>' : '')
               + '<span class="pc-n">'+items.length+'</span></div>'
-              + (g.price || g.brand
-                  ? '<div class="pc-meta">'
-                    + (g.price ? '<span class="pc-price">'+esc(g.price)+'</span>' : '')
-                    + (g.brand ? '<span class="pc-brand">'+esc(g.brand)+'</span>' : '')
-                    + '</div>'
-                  : '')
-              + '<div class="pc-sub">'+(act ? '\u5f53\u524d\uff1a'+esc(act) : (items.length ? '\u9009\u4e00\u4e2a\u6a21\u578b' : '\u6682\u65e0\u53ef\u7528\u6a21\u578b'))+'</div>'
+              + '<div class="pc-sub" title="'+DOM.escAttr(g.brand || g.name)+'">'+esc(g.brand || g.name)+'</div>'
               + '</button>';
       });
       body += '</div>';

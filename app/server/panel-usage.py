@@ -34,7 +34,20 @@ def load_providers(config_path):
 
 
 def read_usage(database, config_path=None):
-    connection = sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
+    # 2026-12-05【重要】：不许再开长事务。
+    #
+    # 原来是 connect(...) 之后显式 BEGIN，整个函数（读表 + 几十万次 Python 循环
+    # + 计价）都在一个事务里，等于全程握着一把读锁。这个库是 journal_mode=DELETE
+    # （SQLite 3.40.1 低于 WAL-reset bug 的修复版本，内核故意不给开 WAL），
+    # DELETE 模式下读锁会挡住写 —— gateway 写不进 state.db，就会打断整轮对话，
+    # 报「session storage could not be written」。实测取证：gateway.log 里
+    # 「another Hermes process held the state.db write lock for over 60s」。
+    #
+    # 现在：isolation_level=None（autocommit，不隐式开事务）、去掉显式 BEGIN，
+    # 每条 SELECT 自己拿锁自己放，锁的时间从「整个计算过程」缩到「单条查询」。
+    # 本函数是只读的（mode=ro + query_only），不需要事务一致性快照。
+    connection = sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro',
+                                 uri=True, timeout=5, isolation_level=None)
     if not config_path:
         # monitor.js 只传库路径，倍率得自己找：库就在 data/ 下，config.yaml 同级。
         guess = Path(database).resolve().parent / 'config.yaml'
@@ -42,7 +55,8 @@ def read_usage(database, config_path=None):
             config_path = str(guess)
     connection.row_factory = sqlite3.Row
     connection.execute('PRAGMA query_only=ON')
-    connection.execute('BEGIN')
+    # 遇到别人在写就等一会儿，别立刻抛 database is locked
+    connection.execute('PRAGMA busy_timeout=8000')
     tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if 'sessions' not in tables:
         raise ValueError('用量数据库缺少会话表')
@@ -173,10 +187,40 @@ def read_usage(database, config_path=None):
 
     activity = []
     message_count = 0
+    # 2026-12-05：总消息数不再扫 messages 表。
+    #
+    # 原来是 SELECT count(*) FROM messages WHERE active=1 —— 80 万行、4.4 GB 的库，
+    # 覆盖索引也得走完整棵（active 不是前导列），实测 23.9 秒。这一条就把整个
+    # /api/usage 拖到十几秒，前端一直卡在「加载中」。
+    #
+    # sessions.message_count 是同一个数的会话级累计，745 行求和 0.001 秒。
+    # 口径差异 0.8%（消息表按 active=1 过滤，会话累计不区分），可接受；
+    # 卡片说明里如实写「按会话累计」，不假装是逐条点数。
+    # 老库没有 message_count 这一列时退回慢路径，功能不丢。
+    _session_cols = {row[1] for row in connection.execute('PRAGMA table_info(sessions)')}
+    if 'message_count' in _session_cols:
+        message_count = connection.execute('SELECT coalesce(sum(message_count),0) FROM sessions').fetchone()[0]
+    _msg_columns = set()
+    where = ''
     if 'messages' in tables:
-        columns = {row[1] for row in connection.execute('PRAGMA table_info(messages)')}
-        where = 'WHERE active=1' if 'active' in columns else ''
+        _msg_columns = {row[1] for row in connection.execute('PRAGMA table_info(messages)')}
+        where = 'WHERE active=1' if 'active' in _msg_columns else ''
+    if not message_count and 'messages' in tables:
         message_count = connection.execute('SELECT count(*) FROM messages ' + where).fetchone()[0]
+    # 2026-12-05：每日用量也不再扫 messages。
+    # 原来 GROUP BY date 要过 80 万行，冷缓存实测 15 秒以上 —— 和上面那条 count
+    # 是两个一起把整页拖死的地方。改成按会话的 started_at 归日、messages 取该日
+    # 各会话 message_count 之和：745 行，毫秒级。
+    # 口径变化：从「消息写入的那天」变成「会话开始的那天」。跨天的长会话会整体
+    # 算在起始日 —— 这张表看的是「每天用得多不多」，这个近似够用，且更快更稳。
+    if 'started_at' in _session_cols:
+        _act_sql = ("SELECT date(started_at,'unixepoch','+8 hours') AS date,"
+                    "count(*) AS sessions,"
+                    + ("coalesce(sum(message_count),0)" if 'message_count' in _session_cols else "0")
+                    + " AS messages FROM sessions "
+                    "WHERE started_at IS NOT NULL GROUP BY date ORDER BY date DESC LIMIT 30")
+        activity = [dict(row) for row in connection.execute(_act_sql)]
+    elif 'messages' in tables:
         activity = [dict(row) for row in connection.execute(
             "SELECT date(timestamp,'unixepoch','+8 hours') AS date,count(*) AS messages,count(distinct session_id) AS sessions "
             'FROM messages ' + where + ' GROUP BY date ORDER BY date DESC LIMIT 30')]

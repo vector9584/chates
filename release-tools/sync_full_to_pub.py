@@ -25,10 +25,11 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 FULL = "/vol3/@apphome/chates/data/workspace/chates-gitea"
-PUB = "/vol3/@apphome/chates/data/workspace/chates"
+PUB = os.path.abspath(os.environ.get("CHATES_PUB_CHECKOUT", "/vol3/@apphome/chates/data/workspace/chates"))
 RUNTIME = "/vol3/@appcenter/chates"
 BACKUP_ROOT = "/vol3/@apphome/chates/data/backup"
 # 脱敏规则的唯一真源放在全量仓里（跟代码一起版本控制），不再在 data/scripts 留副本：
@@ -93,8 +94,9 @@ def sha(path: str) -> str:
         rel = os.path.relpath(path, PUB).replace(os.sep, "/")
         r = subprocess.run(["git", "-C", PUB, "show", f":{rel}"],
                            capture_output=True)
-        if r.returncode == 0:
-            return hashlib.sha256(r.stdout).hexdigest()
+        if r.returncode != 0:
+            raise RuntimeError(f"公开仓索引缺件: {rel}")
+        return hashlib.sha256(r.stdout).hexdigest()
     h = hashlib.sha256()
     with open(path, "rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
@@ -102,22 +104,25 @@ def sha(path: str) -> str:
     return h.hexdigest()
 
 
-def scan(base: str) -> dict:
+def scan(base: str, written=()) -> dict:
+    # Only tracked inputs are eligible. Newly generated paths can be examined
+    # by --apply, but --check requires them to be present in the Git index.
+    tracked = subprocess.check_output(["git", "-C", base, "ls-files", "-z"])
+    paths = set(os.fsdecode(tracked).split("\0")) - {""}
+    paths.update(written)
     out = {}
-    for sub in PUB_DIRS:
-        root = os.path.join(base, sub)
-        if not os.path.isdir(root):
-            continue
-        for p in iter_files(root):
-            rel = os.path.relpath(p, base).replace(os.sep, "/")
-            if rel in SKIP_REL:
+    for rel in sorted(paths):
+        parts = rel.split("/")
+        if rel not in PUB_ROOT_FILES:
+            if len(parts) < 2 or parts[0] not in PUB_DIRS or set(parts[:-1]) & SKIP_DIRS:
                 continue
-            out[rel] = p
-    for f in PUB_ROOT_FILES:
-        p = os.path.join(base, f)
-        # 根文件允许软链（全量仓 AGENTS.md 就链到 CLAUDE.md），os.path.isfile 会跟进去
-        if os.path.isfile(p):
-            out[f] = p
+            if rel in SKIP_REL or rel.endswith(SKIP_SUFFIX):
+                continue
+        path = os.path.join(base, rel)
+        if base == PUB and USE_INDEX:
+            out[rel] = path
+        elif os.path.isfile(path) and (rel in PUB_ROOT_FILES or not os.path.islink(path)):
+            out[rel] = path
     return out
 
 
@@ -128,6 +133,7 @@ def rewrite(src_path: str, dst_path: str, rules: list, report: str | None = None
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
+        os.makedirs(os.path.dirname(dst_path) or ".", exist_ok=True)
         shutil.copy2(src_path, dst_path)   # 二进制原样
         return
     for r in rules:
@@ -158,8 +164,8 @@ def apply_one(k: str, rules: dict) -> None:
     print(f"   [脱敏] {k}")
 
 
-def diff_report(rules: dict):
-    a, b = scan(FULL), scan(PUB)
+def diff_report(rules: dict, written=()):
+    a, b = scan(FULL), scan(PUB, written)
     no_pub = {k for k in set(a) | set(b) if is_no_pub(k, rules)}
     only_full = sorted(k for k in a if k not in b and k not in no_pub)
     only_pub = sorted(k for k in b if k not in a and k not in no_pub)
@@ -178,6 +184,14 @@ def covered(rel: str, rules: dict) -> bool:
         if key.endswith("/") and rel.startswith(key):
             return True
     return False
+
+
+def is_independent(rel: str, rules: dict) -> bool:
+    """An explicit opaque file or directory may be maintained separately."""
+    if rel in rules:
+        return rules[rel].get("opaque") is True
+    return any(key.endswith("/") and rel.startswith(key) and meta.get("opaque") is True
+               for key, meta in rules.items())
 
 
 def is_no_pub(rel: str, rules: dict) -> bool:
@@ -203,21 +217,10 @@ def verify_transform(k: str, full_path: str, pub_path: str, rules: dict) -> bool
     if meta.get("opaque"):
         return None
     rs = meta.get("rules", [])
-    tmp = "/tmp/.sync_verify_tmp"
-    rewrite(full_path, tmp, rs, report=f"verify:{k}")
-    ok = sha(tmp) == sha(pub_path)
-    if not ok:
-        # 逐字节找第一处不同，规则漏写时能立刻看见
-        a = open(tmp, "rb").read()
-        b = open(pub_path, "rb").read()
-        for i in range(min(len(a), len(b))):
-            if a[i] != b[i]:
-                print(f"   [首个不同] {k}@{i} 改写={a[max(0,i-25):i+25]!r} 脱敏={b[max(0,i-25):i+25]!r}")
-                break
-        else:
-            print(f"   [长度差] {k} 改写={len(a)}B 脱敏={len(b)}B 尾部={a[-20:]!r} vs {b[-20:]!r}")
-    os.unlink(tmp)
-    return ok
+    with tempfile.TemporaryDirectory(prefix="chates-sync-") as tempdir:
+        tmp = os.path.join(tempdir, "expected")
+        rewrite(full_path, tmp, rs, report=f"verify:{k}")
+        return sha(tmp) == sha(pub_path)
 
 
 def write_app_source_record() -> None:
@@ -291,10 +294,11 @@ def main() -> int:
 
     bad = []
     for k in only_full:
-        if covered(k, rules):
-            print(f"   [不进公开包] {k}")
-        else:
-            bad.append(k)
+        if is_independent(k, rules):
+            continue
+        print(f"   [公开仓缺件] {k}")
+        bad.append(k)
+    bad.extend(k for k in scan(PUB) if is_no_pub(k, rules))
     for k in only_pub:
         if k in PUB_ONLY_GENERATED:
             print(f"   [生成物] {k}：脱敏仓专有，每次发布重新生成")
@@ -323,7 +327,7 @@ def main() -> int:
     if a.check:
         return 0 if not bad else 1
 
-    copied = 0
+    written = set()
     # no_pub：全量仓有、公开仓不该有 —— 已经躺在那儿的就移出
     for k in sorted(scan(PUB)):
         if is_no_pub(k, rules):
@@ -345,8 +349,8 @@ def main() -> int:
             continue
         rewrite(src, dst, meta.get("rules", []), report=k)
         print(f"   [脱敏] {k}")
-        copied += 1
-    print(f"[写入] 处理 {copied} 个文件")
+        written.add(k)
+    print(f"[写入] 处理 {len(written)} 个文件")
     if unregistered:
         print(f"[要你登记] {len(unregistered)} 个文件没有脱敏规则，本次没同步：")
         for k in unregistered:
@@ -368,8 +372,8 @@ def main() -> int:
             print(f"[runtime] {sub} rc={rs.returncode} backup={bk}")
 
     # ---- 自证 + 写构建源基线 ----
-    only_full2, only_pub2, differ2 = diff_report(rules)
-    bad2 = [k for k in only_full2 if not covered(k, rules)]
+    only_full2, only_pub2, differ2 = diff_report(rules, written)
+    bad2 = [k for k in only_full2 if not is_independent(k, rules)]
     bad2 += [k for k in only_pub2 if k not in PUB_ONLY_GENERATED]
     for k in differ2:
         if k in rules:

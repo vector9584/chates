@@ -34,6 +34,7 @@ done
 
 c() { printf '\033[%sm%s\033[0m\n' "$1" "$2"; }
 ok() { c '32' "  OK   $*"; }
+warn() { c '33' "  WARN $*" >&2; }
 die() { c '31' "  FAIL $*"; exit 1; }
 
 # 版本号：<代号>.<内核次版本>.<自建序号>，唯一真源 release-tools/version.py
@@ -150,7 +151,7 @@ mkdir -p "$STAGE/app"
 # 发布标记：面板顶栏 brandWordmark 与维护页靠 <APPDEST>/app/version.json 显示 GitHub 版本号
 # （server/panel-update.js 的 readInstalledVersion 读它；以前这里 cp 一个不存在的源文件，
 #  || true 把错误吞了，结果装上永远 not_a_release、顶栏空着 —— 2026-11-26 修）
-VER_PLAIN=$(python3 -c "import json;print(json.load(open('win/version.json'))['version'].split('-')[0])")
+VER_PLAIN="$FPK_VER"
 cat > "$STAGE/app/version.json" <<JSON
 {
   "name": "CHATES",
@@ -193,11 +194,10 @@ RELAY_HOST_INJ="${CHATES_OAUTH_RELAY:-}"
 if [ -z "$RELAY_HOST_INJ" ] && [ -f release-tools/.oauth-relay ]; then
   RELAY_HOST_INJ=$(tr -d '\r\n ' < release-tools/.oauth-relay)
 fi
-# 三个文件都用同一占位符：oauth 拼 /oauth，维护页与更新检查拼 /api/gh。
+# 登录、维护页与更新检查共用 github-oauth.js 的中转地址。
 OJS="$STAGE/app/server/github-oauth.js"
-RELAY_TARGETS="$OJS $STAGE/app/server/panel-maintenance.js $STAGE/app/server/panel-update.js"
 if [ -n "$RELAY_HOST_INJ" ]; then
-  python3 - $RELAY_HOST_INJ $RELAY_TARGETS <<'PY'
+  python3 - "$RELAY_HOST_INJ" "$OJS" <<'PY'
 import sys, os
 host, paths = sys.argv[1].rstrip('/'), sys.argv[2:]
 total = 0

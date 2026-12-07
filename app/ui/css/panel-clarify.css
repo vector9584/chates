@@ -21,6 +21,20 @@
   to { opacity: 1; transform: none; }
 }
 
+/* 2026-12-06 主人：「点了提交没有用」。
+   单卡没勾选项就点提交时，以前只改 hint 小字，主观上完全等于没反应。
+   这里给一个 0.42s 的横向轻抖，配合 JS 挂的 is-nudge 类，让「必须选一项」这件事被看见。 */
+@keyframes pw-clarify-nudge {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-5px); }
+  45% { transform: translateX(4px); }
+  70% { transform: translateX(-2px); }
+}
+.pw-clarify.is-nudge { animation: pw-clarify-nudge .42s ease-in-out; }
+@media (prefers-reduced-motion: reduce) {
+  .pw-clarify.is-nudge { animation: none; }
+}
+
 .pw-clarify-head {
   display: flex;
   align-items: center;
@@ -358,3 +372,52 @@ body.kb-open #chatBody {
   color: #e5484d;
 }
 .pw-clarify-countdown.is-expired { opacity: .5; }
+
+/* ── 卡片挂在气泡下面那排按钮的下一行（2026-12-06）─────────────────────
+   主人：「就是你回答的对应的气泡下面不是有复制 fork 之类的按钮吗，
+          就放在它的下一行 PC 端居中，移动端做好适配」
+
+   卡片插在 .msg 里、.msg-actions 之后（见 panel-clarify.js pickMsgHost）。
+
+   ⚠ 2026-12-06 实测两个坑（都是取真实计算值才发现的，别凭印象推）：
+   1) .msg.assistant 实际是 display:grid（不是 flex），所以 width 光写不够，
+      卡片作为 grid item 要用 grid-column 跨满整行，否则被压成内容最小宽 160px；
+   2) .msg 的 max-width 实测是 100%（不是 base.css 里 .msg 的 85%，
+      说明有更具体的规则覆盖了它），别再按 85% 反算负边距。 */
+.msg > .pw-clarify,
+.msg > .pw-clarify-group {
+  grid-column: 1 / -1;      /* grid 容器：跨满整行，不然只有内容宽 */
+  justify-self: center;     /* 行内居中 */
+  align-self: start;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  flex: 0 0 auto;
+  margin: 8px auto 6px;
+}
+
+/* PC/平板：按 640 上限居中。
+   ⚠ 别用 92vw —— 平板 820 实测溢出（卡片右边界 -260，页面横向滚动）。
+   .msg 在窄屏下会被视口压窄，vw 算出来比容器还宽。改成 100% 限宽用 max-width，
+   grid-column 已经保证跨满整行，容器多宽它就最多多宽。 */
+@media (min-width: 761px) {
+  .msg > .pw-clarify,
+  .msg > .pw-clarify-group {
+    width: 100%;
+    max-width: 640px;
+  }
+}
+
+/* 移动端：贴边距，别顶到屏幕边缘。
+   同样不用 100vw —— chatBody 有 16px 左右 padding，100vw 会多出 32px 导致横向滚动。 */
+@media (max-width: 760px) {
+  .msg > .pw-clarify,
+  .msg > .pw-clarify-group {
+    width: 100%;
+    max-width: none;
+    margin: 6px auto 4px;
+    padding: 12px 12px 10px;
+  }
+  .msg > .msg-actions + .pw-clarify { margin-top: 4px; }
+}

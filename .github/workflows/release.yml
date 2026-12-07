@@ -3,7 +3,7 @@ name: release
 # 一条流水线同时出 fpk（fnOS）和 exe（Windows），都传同一个 Release。
 #
 # 内核 hermes-src 不在 git 里（85MB / 3231 文件，被 .gitignore 排除）。
-# 它作为资产挂在 tag=kernel 的 prerelease 上，这里下载解压。
+# 它以 SHA-256 命名挂在 tag=kernel 的 prerelease 上。两个构建任务读取并校验同一个摘要。
 # 为什么这么做：内核是上游代码快照，塞进 git 会让每次 clone 多搬 29MB，
 # 而且它跟本仓的改动节奏不同步。用 Release 资产 = 有版本、有 hash、可按需换。
 
@@ -53,6 +53,7 @@ jobs:
     outputs:
       tag: ${{ steps.ver.outputs.tag }}
       publish: ${{ steps.ver.outputs.publish }}
+      kernel_sha: ${{ steps.ver.outputs.kernel_sha }}
     steps:
       - uses: actions/checkout@v4
 
@@ -67,6 +68,9 @@ jobs:
           echo "win/version.json      = $V"
           echo "electron/package.json = $E"
           [ "$V" = "$E" ] || { echo "::error::两个版本号不一致：$V vs $E"; exit 1; }
+          KERNEL_SHA=$(python3 -c "import json;print(json.load(open('win/version.json'))['kernel_sha256'])")
+          [[ "$KERNEL_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::缺少有效的内核 SHA-256"; exit 1; }
+          echo "kernel_sha=$KERNEL_SHA" >> "$GITHUB_OUTPUT"
           # 版本号就是 tag，不加 v 前缀、不加 -win.N 后缀（2026-11-26 定）。
           # 手工补 tag 时也兼容老写法 v1.20.8，剥掉前缀再比对。
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
@@ -146,11 +150,14 @@ jobs:
       - name: 取内核
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KERNEL_SHA: ${{ needs.gate.outputs.kernel_sha }}
         run: |
           set -euo pipefail
-          gh release download kernel -p 'hermes-src.tgz' -D /tmp/k
+          KERNEL_ASSET="hermes-src-$KERNEL_SHA.tgz"
+          gh release download kernel -p "$KERNEL_ASSET" -D /tmp/k
+          printf '%s  %s\n' "$KERNEL_SHA" "/tmp/k/$KERNEL_ASSET" | sha256sum -c -
           mkdir -p app
-          tar xzf /tmp/k/hermes-src.tgz -C app
+          tar xzf "/tmp/k/$KERNEL_ASSET" -C app
           # tgz 内层可能是 hermes-src/ 也可能是散开的，两种都认
           if [ ! -d app/hermes-src ]; then
             cand=$(find app -maxdepth 2 -name pyproject.toml -printf '%h\n' | head -1)
@@ -238,14 +245,17 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KERNEL_SHA: ${{ needs.gate.outputs.kernel_sha }}
         run: |
           set -euo pipefail
-          gh release download kernel -p 'hermes-src.tgz' -D /tmp/k
+          KERNEL_ASSET="hermes-src-$KERNEL_SHA.tgz"
+          gh release download kernel -p "$KERNEL_ASSET" -D /tmp/k
+          printf '%s  %s\n' "$KERNEL_SHA" "/tmp/k/$KERNEL_ASSET" | sha256sum -c -
           mkdir -p app
           # tgz 内层固定是 hermes-src/，解到 app 下即 app/hermes-src。
           # 不用 find -printf：Windows runner 的 find 是 Git-for-Windows 版没有 -printf，
           # 静默失败会让后面整形成空操作，job 停在找不到 app/hermes-src（1.20.8 首跑就是这么红的）。
-          tar xzf /tmp/k/hermes-src.tgz -C app
+          tar xzf "/tmp/k/$KERNEL_ASSET" -C app
           if [ ! -f app/hermes-src/pyproject.toml ]; then
             for d in app/*/; do
               if [ -f "${d}pyproject.toml" ]; then mv "$d" app/hermes-src.tmp && mv app/hermes-src.tmp app/hermes-src && break; fi
@@ -344,9 +354,10 @@ jobs:
           set -euo pipefail
           NOTES="$GITHUB_WORKSPACE/release-notes.md"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG 已存在，补传资产"
+            STATUS=$(gh release view "$TAG" --json isDraft,targetCommitish --jq '[.isDraft, .targetCommitish] | @tsv')
+            [[ "$STATUS" == $'true\t'"$GITHUB_SHA" ]] || { echo '::error::Release 已发布或属于不同提交'; exit 1; }
+            gh release upload "$TAG" release/* --clobber
           else
-            gh release create "$TAG" --title "CHATES $TAG" --notes-file "$NOTES"
+            gh release create "$TAG" release/* --target "$GITHUB_SHA" --title "CHATES $TAG" --notes-file "$NOTES" --draft
           fi
-          gh release upload "$TAG" release/* --clobber
-          echo "已发布 https://github.com/${{ github.repository }}/releases/tag/$TAG"
+          echo "草稿产物已齐备，等待真机验收后公开。"

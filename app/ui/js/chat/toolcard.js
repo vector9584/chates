@@ -171,7 +171,12 @@ window.ToolCard = (function(){
     var a = tp.args;
     if(!a) a = tp.result;
     if(!a) return '';
-    if(typeof a === 'string'){ try{ a = JSON.parse(a); }catch(err){ return ''; } }
+    if(typeof a === 'string'){
+      var _s = a.trim();
+      /* "{}" / "[]" / 空串 = 没有明细，别再往下 JSON.parse 出个空对象 */
+      if(!_s || _s === '{}' || _s === '[]') return '';
+      try{ a = JSON.parse(_s); }catch(err){ return ''; }
+    }
     var list = a && a.todos;
     if(!Array.isArray(list) || !list.length) return '';
     var done = list.filter(function(it){ return (it.status||'') === 'completed'; }).length;
@@ -188,10 +193,23 @@ window.ToolCard = (function(){
        回显 JSON，从那儿兜底解析，避免「有清单却不显示」。 */
     var a = tp.args;
     if(!a) a = tp.result;
-    if(!a) return '';
-    if(typeof a === 'string'){ try{ a = JSON.parse(a); }catch(err){ return ''; } }
+    /* 2026-12-04 主人：「工具调用详情里面待办清单展开后也看不到内容了」。
+       真查到的现场：一部分历史会话里 todo 的 args 是 "{}"（空对象）或 null、
+       result 是空串 —— 数据在落盘时就没了，渲染层再怎么也画不出清单。
+       以前这里直接 return ''，于是回退成那行没信息量的「planning 4 task(s)」，
+       用户看到的就是「展开是空的」。
+
+       现在：明确告诉用户这张卡没有内容可显示，而不是留一行看不懂的英文摘要。 */
+    if(!a){ return ''; }
+    if(typeof a === 'string'){
+      var _s = a.trim();
+      if(!_s || _s === '{}' || _s === '[]'){ return '<div class="tool-todo todo-empty">这条待办没有记录明细（历史数据未保存）</div>'; }
+      try{ a = JSON.parse(_s); }catch(err){ return ''; }
+    }
+    if(!a || typeof a !== 'object'){ return ''; }
     var list = a && a.todos;
-    if(!Array.isArray(list) || !list.length) return '';
+    if(!Array.isArray(list)){ return '<div class="tool-todo todo-empty">这条待办没有记录明细（历史数据未保存）</div>'; }
+    if(!list.length){ return '<div class="tool-todo todo-empty">待办清单是空的</div>'; }
     var rows = list.map(function(it){
       var st = it.status || 'pending';
       var mark = TODO_MARK[st] || '\u25cb';

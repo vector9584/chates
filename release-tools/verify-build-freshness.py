@@ -47,14 +47,6 @@ INJECTED = {
         "placeholder": "__CHATES_REPORT_URL__",
         "why": "打包时用 CHATES_REPORT_URL 换成真地址（公开仓里是占位符）",
     },
-    "server/panel-maintenance.js": {
-        "placeholder": "__CHATES_OAUTH_RELAY__",
-        "why": "维护页读 GitHub 版本/提交走中转，host 同 oauth 一样打包期注入",
-    },
-    "server/panel-update.js": {
-        "placeholder": "__CHATES_OAUTH_RELAY__",
-        "why": "更新检查走同一中转，host 打包期注入",
-    },
 }
 
 SKIP_DIRS = {"__pycache__", ".git", "node_modules", ".pytest_cache", ".vscode"}

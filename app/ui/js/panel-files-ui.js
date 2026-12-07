@@ -127,20 +127,31 @@ listRegion.append(toolbar,status,head,list,manage);
    实现：fixed 覆盖层，左边界贴 pane 右边界，内部 iframe 指向 /pf/<token>/。
    token 由后端单实例持有，切换目录不换 token，已开的预览不会变成第二个实例。 */
 var pfBrowser=node('section',null,'pf-browser');pfBrowser.hidden=true;
-var pfAddr=node('input',null,'pf-addr'),pfFrame=node('iframe',null,'pf-frame'),pfCode=node('pre',null,'pf-code');
+var pfAddr=node('input',null,'pf-addr'),pfFrame=node('iframe',null,'pf-frame'),pfCode=node('section',null,'pf-code');
 pfAddr.type='text';pfAddr.spellcheck=false;pfAddr.placeholder='http://127.0.0.1:8660/pf/… 地址可编辑';
 pfFrame.title='页面预览';pfCode.hidden=true;
 var pfBar=node('div',null,'pf-bar'),pfActions=node('div',null,'pf-bar-actions');
-var pfCodeBtn=button('源码',function(){togglePreviewCode();});
+var pfCodeBtn=button('源码',function(){setPreviewMode(pfCode.hidden?'source':'preview');});
+var pfSplitBtn=button('分栏',function(){setPreviewMode(pfFrame.hidden?'split':'source');});
+var pfSource=null,pfLoadEditor=null;
+var pfFile=node('span',null,'pf-source-file'),pfHost=node('div',null,'pf-source-host');
+var pfSourceNote=node('span',null,'pf-source-note'),pfPosition=node('span',null,'pf-source-position');
+var pfSave=button('保存',savePreviewSource),pfCompare=button('对照更改',comparePreviewSource);
+pfSave.title='保存（Ctrl / ⌘ + S）';pfSave.disabled=true;pfCompare.hidden=true;
+pfSourceNote.setAttribute('role','status');pfPosition.setAttribute('aria-label','光标位置');
+var pfSourceHead=node('div',null,'pf-source-head'),pfSourceFoot=node('div',null,'pf-source-foot');
+pfSourceHead.append(pfFile,pfCompare,pfSplitBtn,pfSave);pfSourceFoot.append(pfSourceNote,pfPosition);
+pfCode.append(pfSourceHead,pfHost,pfSourceFoot);
 pfActions.append(
  button('前往',function(){openBrowser(pfAddr.value.trim()||state.previewUrl||'');}),
- button('刷新',function(){if(pfFrame.src)pfFrame.src=pfFrame.src;}),
+ button('刷新',function(){if(pfSource)syncPreviewSource(pfSource,true);reloadPreviewFrame();}),
  pfCodeBtn,
  button('新窗口',function(){if(pfAddr.value)window.open(pfAddr.value,'_blank','noopener');}),
  button('关闭',function(){closeBrowser();})
 );
 pfBar.append(pfAddr,pfActions);
-pfBrowser.append(pfBar,pfFrame,pfCode);
+pfBrowser.append(pfBar,pfCode,pfFrame);
+pfAddr.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();openBrowser(pfAddr.value.trim());}});
 /* 2026-12-01（主人第 2 条）：预览不再是 fixed 覆盖层，而是 .page-container 里
    工作区面板右边的第三个 flex 子节点 —— 天生在 global-topbar 下方，压不到 header。
    不能塞进 #ws-files（那样会被工作区的窄栏裁掉）。 */
@@ -344,11 +355,12 @@ function clearListing(){state.listing=null;headCount.textContent='';list.replace
    row.append(ico(kind));
   }
   var main=node('div',null,'pf-main'),open=node('button',displayName(item.name),'pf-name');
+  var ext=item.name.split('.').pop().toLowerCase();
   open.type='button';open.title=item.name;
   open.onclick=function(){
    if(item.type==='dir'){navigate(state.root,item.path);return;}
    /* 会话目录里的图：先定位（画板节点 / 对话气泡），定位不到才开预览 */
-   var ext=item.name.split('.').pop().toLowerCase(),inSession=/\/sessions\//.test(state.listing?.absolute_path||'');
+   var inSession=/\/sessions\//.test(state.listing?.absolute_path||'');
    if(inSession&&['png','jpg','jpeg','gif','webp','bmp'].includes(ext)&&locateImage(item.name,function(){openFile(item.path);}))return;
    /* 2026-12-01 主人要「点一下就右边展开浏览器」：HTML 直接进预览服务，
       不用先找悬停才出现的小图标。其它类型仍进编辑器。 */
@@ -456,8 +468,7 @@ async function startPreviewServer(dir,quiet){
   if(!r.ok)throw Error(r.error||'启动失败');
   state.previewDir=r.dir||'';
   state.previewPath=r.url||'';
-  state.previewUrl=pfHref(state.previewPath);
-  if(!quiet){feedback('预览服务已启动 · '+(String(r.dir||'').split('/').pop()||''));openBrowser(state.previewUrl);}
+  if(!quiet){feedback('预览服务已启动 · '+(String(r.dir||'').split('/').pop()||''));openBrowser(pfHref(state.previewPath),true);}
   return state.previewPath;
  }catch(e){feedback(e.message);throw e;}
 }
@@ -467,18 +478,42 @@ async function previewFile(item){
   var dir=(state.listing&&state.listing.absolute_path)||('' );
   if(!dir)throw Error('拿不到当前目录');
   var path=await startPreviewServer(dir,true);
-  openBrowser(pfHref(path+encodeURI(item.name)));
+  openBrowser(pfHref(path+encodeURIComponent(item.name)),true);
   feedback('右侧预览 · '+item.name);
  }catch(_){}
 }
-function openBrowser(url){
- if(!url)return;
- state.previewUrl=url;pfAddr.value=url;
- var m=String(url).match(/\/pf\/[0-9a-f]+\/(.*)$/);if(m)state.previewTail=m[1]||'';
- try{if(pfFrame.src!==url)pfFrame.src=url;}catch(_){pfFrame.src=url;}
- pfFrame.hidden=false;pfCode.hidden=true;if(pfCodeBtn)pfCodeBtn.textContent='源码';
+function openBrowser(url,reset){
+ var target;
+ try{target=new URL(url,location.href);if(!url||!['http:','https:'].includes(target.protocol))throw Error();}
+ catch(_){feedback('请输入有效的 HTTP 或 HTTPS 地址');return;}
+ state.previewUnmapped=false;
+ rememberPreviewUrl(target);
+ clearPreviewSource();setPreviewMode('preview');
+ if(reset||pfFrame.src!==target.href)reloadPreviewFrame();
  pfBrowser.hidden=false;syncWsToggleState();pfSyncResizer();
 }
+function rememberPreviewUrl(url){
+ state.previewUrl=pfAddr.value=url.href;
+ if(state.previewPath&&isLocalPreview(url))state.previewTail=url.pathname.slice(apiUrl(state.previewPath).length)+url.search+url.hash;
+}
+function isLocalPreview(url){return !!state.previewPath&&url.origin===location.origin&&url.pathname.startsWith(apiUrl(state.previewPath));}
+function reloadPreviewFrame(){if(state.previewUrl)pfFrame.src=state.previewUrl;}
+pfFrame.addEventListener('load',function(){
+ if(pfBrowser.hidden||!state.previewUrl)return;
+ var target;
+ try{target=new URL(pfFrame.contentWindow.location.href);}catch(_){
+  state.previewUnmapped=true;
+  if(pfSource){clearPreviewSource();pfSourceNote.textContent='当前网页无法关联到工作区文件';}
+  return;
+ }
+ state.previewUnmapped=false;
+ if(!['http:','https:'].includes(target.protocol)||target.href===state.previewUrl)return;
+ var previous=new URL(state.previewUrl);
+ rememberPreviewUrl(target);
+ if(previous.pathname===target.pathname&&previous.origin===target.origin)return;
+ clearPreviewSource();
+ if(!pfCode.hidden)openPreviewSource();
+});
 /* 2026-12-01（主人第 6/7 条）：预览关掉就停服务，不再留一个静态服务在后台空转/吃内存。
    服务停了 token 作废，下次点 HTML 会重新起（单实例语义不变）。
    关掉时把「目录里的哪个文件」记下来（state.previewTail），三态第三下恢复时还能指回同一页。 */
@@ -491,6 +526,7 @@ function closeBrowser(){
   pfBrowser.hidden=true;
   try{pfFrame.src='about:blank';}catch(_){}
  }
+ clearPreviewSource();setPreviewMode('preview');
  stopPreviewServer();
  syncWsToggleState();
  pfSyncResizer();
@@ -505,7 +541,7 @@ async function pfReopen(){
   var r=await res.json();
   if(!r||!r.ok)return false;
   state.previewPath=r.url||'';
-  openBrowser(pfHref(state.previewPath+(state.previewTail||'')));
+  openBrowser(pfHref(state.previewPath+(state.previewTail||'')),true);
   return true;
  }catch(_){return false;}
 }
@@ -576,19 +612,176 @@ window.pfApplyWidth=pfApplyWidth;window.pfSyncResizer=pfSyncResizer;window.pfIni
 if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',pfInitResizer);
 else pfInitResizer();
 window.pfSyncResizer=pfSyncResizer;
-async function togglePreviewCode(){
- if(pfCode.hidden){
-  /* 源码视图直接读同一份文件（预览服务本身就是文件直出），不额外开后端接口 */
-  try{
-   pfCode.textContent='读取中…';
-   var res=await fetch(pfAddr.value,{cache:'no-store'});
-   pfCode.textContent=await res.text();
-   pfFrame.hidden=true;pfCode.hidden=false;if(pfCodeBtn)pfCodeBtn.textContent='预览';
-  }catch(e){pfCode.textContent='读取失败: '+e.message;}
- }else{
-  pfCode.hidden=true;pfFrame.hidden=false;if(pfCodeBtn)pfCodeBtn.textContent='源码';
+function setPreviewMode(mode){
+ pfBrowser.dataset.mode=mode;
+ pfCode.hidden=mode==='preview';pfFrame.hidden=mode==='source';
+ pfCodeBtn.textContent=mode==='preview'?'源码':'预览';
+ pfSplitBtn.textContent=mode==='split'?'仅源码':'分栏';
+ if(mode!=='preview'){
+  if(!pfSource)openPreviewSource();
+  else if(mode==='source')pfSource.editor?.focus();
  }
 }
+function clearPreviewSource(){
+ if(pfSource){clearTimeout(pfSource.timer);pfSource.editor?.destroy();pfSource=null;}
+ pfFile.textContent=pfFile.title=pfSourceNote.textContent=pfPosition.textContent='';
+ pfSave.disabled=true;pfCompare.hidden=true;
+}
+function openPreviewSource(){
+ var url=new URL(state.previewUrl,location.href);
+ if(state.previewUnmapped||!isLocalPreview(url)){
+  pfSourceNote.textContent='当前网页无法关联到工作区文件';return;
+ }
+ pfFile.textContent='读取源码…';
+ var model=pfSource={query:{pathname:url.pathname,dir:state.previewDir},text:'',stamp:'',generation:0};
+ syncPreviewSource(model,true);
+}
+function normalizedSource(text){return text.replace(/\r\n?/g,'\n');}
+function sourceChanged(model){return model.doc&&model.text!==normalizedSource(model.doc.content);}
+function sourceDraftKey(doc){return 'panel-preview-draft:'+doc.root+':'+doc.path;}
+var sourceDraftFallback=new Map();
+function storeSourceDraft(model){
+ var draftKey=sourceDraftKey(model.doc),dirty=sourceChanged(model);
+ if(!dirty)sourceDraftFallback.delete(draftKey);
+ try{
+  if(dirty){
+   var {root,path,revision,root_revision}=model.doc;
+   sessionStorage.setItem(draftKey,JSON.stringify({doc:{root,path,revision,root_revision},text:model.text}));
+  }
+  else sessionStorage.removeItem(draftKey);
+  sourceDraftFallback.delete(draftKey);
+  model.draftError=false;
+ }catch(_){
+  model.draftError=dirty;
+  if(dirty)sourceDraftFallback.set(draftKey,{doc:model.doc,text:model.text});
+ }
+}
+function paintSourceStatus(model){
+ if(model!==pfSource)return;
+ var dirty=sourceChanged(model);
+ pfSave.disabled=!model.editor||!model.doc?.editable||!dirty||model.busy||!!model.latest||!!model.error;
+ pfCompare.hidden=!model.latest;
+ pfCompare.disabled=!!model.busy||!!model.error;
+ var note=model.note||'正在跟踪磁盘更改';
+ if(!model.doc?.editable)note='只读';
+ if(dirty)note=model.draftError?'未保存 · 刷新前请保存':'未保存 · 本标签页保留草稿';
+ if(model.latest)note='磁盘有新版本 · 草稿已保留';
+ pfSourceNote.textContent=model.busy?'保存中…':model.error||(model.latest?'':model.saveError)||note;
+}
+function applySourceDocument(model,doc){
+ model.doc=doc;
+ model.latest=null;
+ model.text=normalizedSource(doc.content);
+ model.editor?.setText(model.text);
+ model.editor?.setReadOnly(!doc.editable);
+}
+async function mountPreviewSource(model,doc){
+ if(!pfLoadEditor)pfLoadEditor=import(apiUrl('/js/vendor/source-editor.js?v=05e2018c')).catch(function(e){pfLoadEditor=null;throw e;});
+ var editorModule=await pfLoadEditor;
+ if(pfSource!==model)return;
+ applySourceDocument(model,doc);
+ try{
+  var draftKey=sourceDraftKey(doc);
+  var draft=sourceDraftFallback.get(draftKey)||JSON.parse(sessionStorage.getItem(draftKey)||'null');
+  if(doc.editable&&draft&&typeof draft.text==='string'&&draft.doc?.root===doc.root&&draft.doc.path===doc.path&&draft.text!==model.text){
+   model.doc={...doc,revision:draft.doc.revision,root_revision:draft.doc.root_revision};
+   model.text=draft.text;
+   model.draftError=sourceDraftFallback.has(draftKey);
+   if(draft.doc.revision!==doc.revision||draft.doc.root_revision!==doc.root_revision)model.latest=doc;
+  }
+ }catch(_){}
+ pfFile.textContent=doc.path.split('/').pop();pfFile.title=doc.path;
+ model.editor=editorModule.mountSourceEditor({parent:pfHost,path:doc.path,text:model.text,readOnly:!doc.editable,
+  onChange:function(text){model.text=text;model.note=model.saveError='';storeSourceDraft(model);paintSourceStatus(model);},
+  onPosition:function(line,col){pfPosition.textContent='行 '+line+' · 列 '+col;},onSave:savePreviewSource});
+ if(pfBrowser.dataset.mode==='source')model.editor.focus();
+}
+async function syncPreviewSource(model,force){
+  if(pfSource!==model||model.reading)return;
+  clearTimeout(model.timer);
+  var generation=model.generation;
+  try{
+  if(model.busy||(!force&&document.hidden))return;
+  model.reading=true;
+  var out=await api('preview-source',{...model.query,stamp:force?'':model.stamp});
+  if(pfSource!==model||model.generation!==generation)return;
+  model.error='';
+  if(out.unchanged)return;
+  if(!model.editor){
+   await mountPreviewSource(model,out);
+  }else if(out.root!==model.doc.root||out.path!==model.doc.path){
+   throw Error('预览文件已切换，请重新打开对应文件');
+  }else if(out.revision!==model.doc.revision||out.root_revision!==model.doc.root_revision||out.editable!==model.doc.editable){
+   var diskChanged=out.revision!==(model.latest||model.doc).revision;
+   if(sourceChanged(model)&&model.text!==normalizedSource(out.content)){
+    model.latest=out;
+    model.editor.setReadOnly(!out.editable);
+   }else{
+    applySourceDocument(model,out);storeSourceDraft(model);model.note='已跟进磁盘更新';
+   }
+   model.saveError='';
+   if(diskChanged)reloadPreviewFrame();
+  }else{
+   model.latest=null;
+   model.editor.setReadOnly(!out.editable);
+  }
+  model.stamp=out.stamp;
+ }catch(e){
+  if(pfSource===model&&model.generation===generation){model.error=e.message;if(!model.editor)pfFile.textContent='源码';}
+ }finally{
+  model.reading=false;
+  if(pfSource===model){
+   paintSourceStatus(model);
+   model.timer=setTimeout(function(){syncPreviewSource(model);},1500);
+  }
+ }
+}
+async function savePreviewSource(){
+ var model=pfSource;
+ if(!model||pfSave.disabled)return;
+ var doc=model.doc,text=model.text;
+ // CodeMirror keeps logical newlines. Preserve the on-disk CRLF convention.
+ var content=doc.content.includes('\r\n')&&!doc.content.replace(/\r\n/g,'').includes('\n')?text.replace(/\n/g,'\r\n'):text;
+ var payload={root:doc.root,path:doc.path,root_revision:doc.root_revision,exists:true,revision:doc.revision,content:content};
+ var signature=JSON.stringify(payload);
+ if(model.pending?.signature!==signature){
+  var bytes=crypto.getRandomValues(new Uint8Array(16));
+  model.pending={signature:signature,id:Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('')};
+ }
+ ++model.generation;
+ model.busy=true;model.saveError='';paintSourceStatus(model);
+ try{
+  var saved=await api('write',{...payload,request_id:model.pending.id},true);
+  model.pending=null;model.doc=saved;model.stamp='';model.note='已保存 · 预览已刷新';
+  if(pfSource===model){storeSourceDraft(model);reloadPreviewFrame();}
+ }catch(e){if(pfSource===model)model.saveError=e.message;}
+ finally{
+  model.busy=false;
+  if(pfSource===model){paintSourceStatus(model);syncPreviewSource(model,true);}
+ }
+}
+function comparePreviewSource(){
+ var model=pfSource,remote=model?.latest;
+ if(!remote)return;
+ var disk=node('textarea'),draft=node('textarea'),note=node('p','','pf-status');
+ disk.value=remote.content;disk.readOnly=true;disk.setAttribute('aria-label','磁盘版本');
+ draft.value=model.text;draft.setAttribute('aria-label','合并草稿');
+ function accept(useDisk){
+  if(pfSource!==model||model.error||model.latest?.revision!==remote.revision||model.latest?.root_revision!==remote.root_revision||model.latest?.editable!==remote.editable){
+   note.textContent='磁盘版本又变了，请关闭后重新对照';return;
+  }
+  applySourceDocument(model,remote);
+  if(!useDisk){model.text=draft.value;model.editor.setText(model.text);}
+  model.note='正在跟踪磁盘更改';model.saveError='';storeSourceDraft(model);paintSourceStatus(model);dialog.close();
+ }
+ draft.readOnly=!remote.editable;
+ var dialog=window.ui.modal({title:'对照磁盘更改',className:'pf-modal pf-source-compare',width:760,actions:[
+  {text:'采用磁盘版本',onClick:function(){accept(true);}},
+  {text:'保留合并草稿',primary:true,disabled:!remote.editable,onClick:function(){accept(false);}}
+ ]});
+ dialog.bodyEl.append(node('h3','磁盘版本'),disk,node('h3','合并草稿'),draft,note);
+}
+document.addEventListener('visibilitychange',function(){if(!document.hidden&&pfSource)syncPreviewSource(pfSource,true);});
  async function saveFile(){if(saveBusy||!state.document?.revision)return;saveBusy=true;save.disabled=true;clearTimeout(draftTimer);var doc=state.document,text=editor.value;localDraft(doc,text);var payload={root:doc.root,path:doc.path,root_revision:doc.root_revision,exists:true,revision:doc.revision,content:text};try{var pending=JSON.parse(localStorage.getItem(key(doc)+':pending')||'null');if(pending&&JSON.stringify(pending.payload)===JSON.stringify(payload))payload.request_id=pending.id;}catch(_){}if(!payload.request_id){var requestId=crypto.randomUUID();try{localStorage.setItem(key(doc)+':pending',JSON.stringify({id:requestId,payload:payload}));}catch(_){}payload.request_id=requestId;}editorFeedback.textContent='正在保存并备份旧版本…';try{var out=await api('write',payload,true);try{localStorage.removeItem(key(doc)+':pending');}catch(_){}if(state.document===doc){state.document={...out,absolute:doc.absolute};localDraft(state.document,text);editorFeedback.textContent='已保存，旧版本可在修改记录中恢复';await syncDraft();}await load();if(state.document?.path===doc.path)editorFeedback.textContent=editor.value===out.content?'已保存，旧版本可在修改记录中恢复':'文件已保存，后续输入仍是草稿';}catch(e){editorFeedback.textContent=e.message;}finally{saveBusy=false;save.disabled=false;}}
  async function mergeLatest(){var doc=state.document;if(!doc)return;try{var latest=await api('read',{root:doc.root,path:doc.path}),draft=await api('draft',{root:doc.root,path:doc.path});var dialog=modal('合并文件与草稿');dialog.body.append(node('p','先对照最新文件和其他设备草稿，在下方编辑合并结果。继续后仍需点击保存。'));
   var original=node('textarea'),other=node('textarea'),result=node('textarea');original.readOnly=other.readOnly=true;original.value=latest.content;other.value=draft.draft.text;result.value=editor.value;original.setAttribute('aria-label','磁盘最新文件');other.setAttribute('aria-label','已同步草稿');result.setAttribute('aria-label','合并结果');dialog.body.append(node('h3','磁盘最新文件'),original,node('h3','已同步草稿'),other,node('h3','合并结果'),result,button('使用合并结果',function(){state.document={...latest,absolute:doc.absolute};state.draftRevision=draft.draft.revision;editor.value=result.value;localDraft(state.document,editor.value);syncDraft();dialog.close();}));}catch(e){editorFeedback.textContent=e.message;}}

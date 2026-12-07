@@ -39,7 +39,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="小肥鱼">
-  <link rel="stylesheet" href="css/base.css?v=e65d4575">
+  <link rel="stylesheet" href="css/base.css?v=9445fbb6">
   <link rel="stylesheet" href="css/ui-components.css?v=9ca04aa0">
 <script src="scripts/marked.min.js?v=606c428a1a" defer></script>
 <script src="scripts/purify.min.js?v=fd4f07a2e5" defer></script>
@@ -48,9 +48,10 @@
 <script src="js/panel-tree.js?v=f2a6ae1c" defer></script>
 <link rel="stylesheet" href="css/panel-workspace.css?v=e297ddc0">
     <link rel="stylesheet" href="css/panel-maintenance.css?v=ce919c59">
+    <link rel="stylesheet" href="css/panel-external-access.css?v=d11666b7">
     <link rel="stylesheet" href="css/panel-issues.css?v=24d819fe">
     <link rel="stylesheet" href="css/archive.css?v=7b5caa7e">
-<link rel="stylesheet" href="css/panel-model-ref.css?v=e6482490">
+<link rel="stylesheet" href="css/panel-model-ref.css?v=31a46fe5">
 <link rel="stylesheet" href="css/ui-kit.css?v=c43dfc89">
 </head>
 <body class="theme-dark">
@@ -422,6 +423,23 @@
           </div>
           <div class="ov-toggle"><button type="button" class="toggle" id="dbToggle" role="switch" aria-checked="false" aria-label="Dashboard 服务" onclick="toggleService('dashboard')"></button></div>
         </div>
+        <!-- 外部访问（2026-12-05）：把 CHATES 通过公网地址开放出去，带多用户登录门。
+             开关控制 /chates 是否放行；齿轮里管理每个用户的账号密码。 -->
+        <div class="service-row" id="extAccessRow">
+          <div class="service-info">
+            <div class="service-title">
+              外部访问
+              <button type="button" class="ov-gearbtn" id="extAccessGear" title="设置账号" aria-label="设置外部访问账号" onclick="openExtAccessSettings()">⚙</button>
+              <a class="ov-gearbtn" id="extAccessOpen" hidden target="_blank" rel="noopener" title="跳转远程" aria-label="跳转远程"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 3.5H3.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3"/><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5 7.5 8.5"/></svg></a>
+            </div>
+            <div class="service-meta">
+              <span id="extAccessStateText">读取中…</span>
+              · <span id="extAccessUserCount">—</span>
+              · <span id="extAccessTraffic">流量 —</span>
+            </div>
+          </div>
+          <div class="ov-toggle"><button type="button" class="toggle" id="extAccessToggle" role="switch" aria-checked="false" aria-label="外部访问" onclick="toggleExternalAccess()"></button></div>
+        </div>
       </div>
     </div>
   </div>
@@ -648,7 +666,14 @@
         <section class="page" id="page-usage">
           <div class="page-header"><h1>用量统计</h1><div class="page-actions"><button class="btn" onclick="renderUsagePage()">↻ 刷新</button></div></div>
           <div class="page-body">
+            <!-- 2026-12-05：主角位。整页最该被看见的是「花了多少钱」，
+                 原来它排在第三行、和「总会话数 745」同等字号，要往下找才看得见。 -->
+            <div class="usage-hero" id="usageHero"></div>
             <div class="usage-summary" id="usageSummaryCards"></div>
+            <div class="usage-section" id="usageChannelSection" style="display:none">
+              <h3>渠道费用 <span class="usage-q" tabindex="0" role="button" data-tip="按每条调用自己的服务地址还原渠道与倍率；同一中转站挂多个倍率时按模型名归属。金额 = 各家官方价 × 渠道倍率，DeepSeek 另计高峰倍率×2，其他厂商不翻倍。" aria-label="按每条调用自己的服务地址还原渠道与倍率；同一中转站挂多个倍率时按模型名归属。金额 = 各家官方价 × 渠道倍率，DeepSeek 另计高峰倍率×2，其他厂商不翻倍。">?</span></h3>
+              <div id="usageChannelList"></div>
+            </div>
             <div class="usage-section" id="usageRecentSection" style="display:none">
               <h3>最近调用 · 按小时 <small id="usageRecentNote" class="usage-recent-note"></small></h3>
               <div class="usage-recent-wrap">
@@ -664,10 +689,6 @@
                   <tbody id="usageRecentSessions"></tbody>
                 </table>
               </div>
-            </div>
-            <div class="usage-section" id="usageChannelSection" style="display:none">
-              <h3>渠道费用 <span class="usage-q" tabindex="0" role="button" data-tip="按每条调用自己的服务地址还原渠道与倍率；同一中转站挂多个倍率时按模型名归属。金额 = 各家官方价 × 渠道倍率，DeepSeek 另计高峰倍率×2，其他厂商不翻倍。" aria-label="按每条调用自己的服务地址还原渠道与倍率；同一中转站挂多个倍率时按模型名归属。金额 = 各家官方价 × 渠道倍率，DeepSeek 另计高峰倍率×2，其他厂商不翻倍。">?</span></h3>
-              <div id="usageChannelList"></div>
             </div>
             <div class="usage-section" id="usageByModelSection" style="display:none">
               <h3>模型分布</h3>
@@ -787,47 +808,49 @@
 <script src="js/core/utils.js?v=42f9ea77" defer></script>
 <script src="js/core/ui-kit.js?v=2756c6cf" defer></script>
 <script src="js/core/api.js?v=8e7dd4b5" defer></script>
-<script src="js/core/markdown.js?v=3d50423f" defer></script>
+<script src="js/core/markdown.js?v=699d7a1a" defer></script>
 <script src="js/chat/highlight.js?v=59e1cfd8" defer></script>
+<script type="module" src="js/shared/turn-compat.js?v=3550387f"></script>
 <script src="js/shared/tool-names.js?v=22f70573" defer></script>
-<script src="js/chat/toolcard.js?v=2ed41ab8" defer></script>
-<script src="js/chat/bubble-status.js?v=c55f894b" defer></script>
-<script src="js/chat/tabs.js?v=378d1db0" defer></script>
+<script src="js/chat/toolcard.js?v=a0a7a823" defer></script>
+<script src="js/chat/bubble-status.js?v=c361c5e5" defer></script>
+<script src="js/chat/tabs.js?v=6d87e236" defer></script>
 <script src="js/panels/workspace.js?v=77cbf591" defer></script>
 <script src="js/panels/terminal.js?v=60c1bea2" defer></script>
 <script src="js/chat/message-ops.js?v=ee973752" defer></script>
 <script src="js/chat/roundtable.js?v=7c608f51" defer></script>
-<script src="js/chat/new-dialog.js?v=a241a71c" defer></script>
-<script src="js/chat/compose.js?v=96732e82" defer></script>
+<script src="js/chat/new-dialog.js?v=449a8617" defer></script>
+<script src="js/chat/compose.js?v=0fd7e633" defer></script>
 <script src="js/chat/canvas.js?v=8c78f3a0" defer></script>
 <script src="js/core/think-intensity.js?v=bd28b131" defer></script>
-<script src="js/core/mini-popup.js?v=e7bb3359" defer></script>
+<script src="js/core/mini-popup.js?v=aaff6074" defer></script>
 <script src="js/core/router.js?v=532836f1" defer></script>
 <script src="js/panels/tunnel.js?v=fc7cf5cf" defer></script>
 <script src="js/core/theme.js?v=b72699c4" defer></script>
 <script src="js/panels/overview.js?v=23161034" defer></script>
+<script src="js/panel-external-access.js?v=66b4d338" defer></script>
 <script src="js/panels/models.js?v=abb9328b" defer></script>
-<script src="js/panels/extensions.js?v=c34b0122" defer></script>
+<script src="js/panels/extensions.js?v=e806f555" defer></script>
 <script src="js/panels/cron.js?v=3bc23484" defer></script>
 <!-- 2026-11-14：js/panels/memory.js 已移除。它只服务 page-memory 里那三个 textarea
      （memSoul/memMemory/memNotes）和 saveAllMemory()，这些 DOM 已随档案板块改版删掉，
      留着的脚本只会在每次 page 事件上白跑一遍。档案页现在由 js/archive/ 接管。 -->
 
-<script src="js/panels/usage.js?v=6bf1bfd0" defer></script>
+<script src="js/panels/usage.js?v=de073976" defer></script>
 <script src="js/panels/learning.js?v=c192f17c" defer></script>
 <script src="js/panels/channels.js?v=37454ed7" defer></script>
-<script src="js/core/init.js?v=652c0b41" defer></script>
+<script src="js/core/init.js?v=fb87a7d2" defer></script>
 
 <script src="js/fusion-v030.js?v=a023c737" defer></script>
 
 <!-- BUILT v17 single-file UI | sources: preview_v17/{index.html,styles.css,data.js,app.js,js/ao_workflow_presets.js} | libs external: scripts/{marked,purify,qrcode}.min.js, js/personas_library.js -->
-<script src="js/core/boot-mask.js?v=dd348aa3" defer></script>
+<script src="js/core/boot-mask.js?v=62d3b55f" defer></script>
 <script src="js/avatar-crop.js?v=4a44791d" defer></script>
-<script src="js/panel-workspace-ui.js?v=4461a7db" defer></script>
-<script src="js/panel-compress-ui.js?v=ed61d9c5" defer></script>
+<script src="js/panel-workspace-ui.js?v=1f29fc2b" defer></script>
+<script src="js/panel-compress-ui.js?v=5c5afa0b" defer></script>
 <script src="js/panel-slash.js?v=c162e6e9" defer></script>
-<link rel="stylesheet" href="css/panel-durable.css?v=787de90d">
-<script src="js/panel-durable.js?v=b87fc92e" defer></script>
+<link rel="stylesheet" href="css/panel-durable.css?v=72727dea">
+<script src="js/panel-durable.js?v=3fc91bd4" defer></script>
 <script src="js/panel-tooltip.js?v=5186ea2e" defer></script>
 <script src="js/panel-cron-editor.js?v=742c2739" defer></script>
 <script src="js/panel-cron-hooks-ui.js?v=bed7905c" defer></script>
@@ -840,21 +863,21 @@
 <link rel="stylesheet" href="css/panel-gh-user.css?v=4f30aaf8">
 <script src="js/panel-rooms-ui.js?v=63ec8e5a" defer></script>
 <script src="js/panel-experts-ui.js?v=5965210a" defer></script>
-<script src="js/panel-model-v2.js?v=cc94a158" defer></script>
-<script src="js/panel-model-v2-pages.js?v=de5f1c63" defer></script>
-<script src="js/panel-model-v2-sheets.js?v=508efcc4" defer></script>
+<script src="js/panel-model-v2.js?v=578a8537" defer></script>
+<script src="js/panel-model-v2-pages.js?v=eb439df8" defer></script>
+<script src="js/panel-model-v2-sheets.js?v=a142ef05" defer></script>
 <script src="js/panel-connectors-ui.js?v=8d109f7c" defer></script>
 <script src="js/panel-capabilities-ui.js?v=06d75786" defer></script>
 <script src="js/panel-auth-ui.js?v=a792fab9" defer></script>
-<script src="js/panel-files-ui.js?v=102e221e" defer></script>
+<script src="js/panel-files-ui.js?v=6dee3311" defer></script>
 <script src="js/panel-runtime-ui.js?v=f7c7bf5f" defer></script>
 <script src="js/panel-mcp-ui.js?v=58aad124" defer></script>
 <link rel="stylesheet" href="css/panel-channels.css?v=874f95db">
 <link rel="stylesheet" href="css/panel-slash.css?v=8ab312d5">
-<link rel="stylesheet" href="css/panel-clarify.css?v=0f56470a">
+<link rel="stylesheet" href="css/panel-clarify.css?v=f9c502be">
 <link rel="stylesheet" href="css/panel-clarify-records.css?v=f66d3e2e">
 <link rel="stylesheet" href="css/panel-clarify-group.css?v=53567caa">
-<link rel="stylesheet" href="css/panel-compress.css?v=0b7b7d09">
+<link rel="stylesheet" href="css/panel-compress.css?v=8a1dd928">
 <link rel="stylesheet" href="css/components.css?v=a6e509b2">
 <link rel="stylesheet" href="css/canvas.css?v=d0815bba">
 <link rel="stylesheet" href="css/reasoning.css?v=103a9130">
@@ -863,7 +886,7 @@
 <script src="js/panel-channels-ui.js?v=79ed9a69" defer></script>
 <script src="js/panel-typing-ui.js?v=f308c763" defer></script>
 <script src="js/panel-settings.js?v=236714bd" defer></script>
-<script src="js/panel-maintenance-ui.js?v=9851d441" defer></script>
+<script src="js/panel-maintenance-ui.js?v=526fd108" defer></script>
 <script src="js/panel-config-recovery-ui.js?v=c8f17268" defer></script>
 <script src="js/panel-plans-ui.js?v=d1ddc290" defer></script>
 <script src="js/panel-library-drafts.js?v=f1279a85" defer></script>
@@ -885,13 +908,14 @@
 <script src="js/panel-chat-avatar.js?v=953facc2" defer></script>
 <script src="js/panel-chat-tail.js?v=1b179bd7" defer></script>
   <script src="js/panel-discussion-tail.js?v=5a2458b2" defer></script>
-<script src="js/panel-clarify.js?v=b0708867" defer></script>
+<script src="js/panel-clarify.js?v=3730c92e" defer></script>
 <script src="js/panel-issues-ui.js?v=77e23aec" defer></script>
 <script src="js/panel-gh-user.js?v=9a8473b8" defer></script>
 <script src="js/panel-push.js?v=8f7d9e91" defer></script>
 <script src="js/panel-unread-rail.js?v=82b1f980" defer></script>
 <script src="js/panel-scroll-diag.js?v=c6cb9793" defer></script>
   <script src="js/core/kbprobe.js?v=da53adbe" defer></script>
+  <script src="js/panel-self-update.js?v=f9326cc4" defer></script>
 <div id="personaModal" class="modal-backdrop" style="display:none" onclick="if(event.target===this)closePersonaModal()">
   <div class="modal-panel">
     <div class="modal-head"><h3 id="personaModalTitle">添加环境 Profile</h3><button class="modal-close" aria-label="关闭" title="关闭" onclick="closePersonaModal()">×</button></div>

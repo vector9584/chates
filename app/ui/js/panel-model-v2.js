@@ -1,6 +1,6 @@
 /* 模型页 · 六域工作台 — 骨架（2026-11-15 第二轮：严格对齐参考稿）
  *
- * 参考稿：/vol1/1000/飞牛文件/Code_20261115120611.html（CHATES · 模型）
+ * 参考稿：模型面板设计稿（CHATES · 模型）
  * 本文件只管：外壳（两行页签 + content/wrap）、数据加载、域路由、弹层、toast、写操作。
  * 六个域的渲染在 panel-model-v2-pages.js，弹层在 panel-model-v2-sheets.js。
  * 三者通过 window.MV2 共享命名空间，加载顺序由 index.html 的 script 顺序保证。
@@ -205,6 +205,15 @@
     node.type = type || 'text';
     node.value = value == null ? '' : String(value);
     if (placeholder) node.placeholder = placeholder;
+    /* 2026-12-07（主人实测：GPT 那把 key 被写成了 NAS 登录密码 Lovenan0*）：
+       密钥框是 type=password，浏览器密码管理器会把本站保存的登录密码自动填进来，
+       主人只是想改倍率，保存时顺手把真 key 覆盖成了密码 —— 之后所有 GPT 请求 401 /
+       空回复，看起来像「模型没返回内容」，实则是凭据被换掉了。
+       type=password 的框一律标 new-password，禁掉自动填充。 */
+    if (node.type === 'password') {
+      node.autocomplete = 'new-password';
+      node.spellcheck = false;
+    }
     return node;
   }
 
@@ -462,11 +471,21 @@
       var models = (p.models || []).map(function (m) {
         return { id: m.id, name: m.name || m.id, enabled: m.enabled !== false };
       });
+      /* 2026-12-06：倍率必须跟着这份「给聊天用的」provider 一起进 _cfg。
+         后端 catalog() 每条 provider 都带 multiplier（自己填的，或本次保存
+         从密钥名尾巴剥出来的 0.23x），但这里以前只挑 id/name/base_url/models，
+         字段在数据源上就被扔掉了 —— buildMiniData 读 _cfg.providers 时永远
+         读不到倍率，卡片上的价签于是「时有时无」：全靠名字尾巴正则兜底，
+         而名字里的倍率正是保存时被剥掉的那一段。 */
       return {
         id: p.id,
         name: p.display_name || p.name || p.id,
         enabled: p.enabled !== false,
         base_url: p.base_url || '',
+        /* key_label 也一起带：buildMiniData 靠它区分同品牌下的多把 key，
+             剥掉这一项，同名服务商的卡片全退化成品牌名，分不清哪把是哪把。 */
+        key_label: p.key_label || '',
+        multiplier: String(p.multiplier || '').trim(),
         model: models.find(function (m) { return m.enabled; })?.id || '',
         models: models
       };

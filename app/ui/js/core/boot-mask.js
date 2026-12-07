@@ -12,21 +12,26 @@
    ?bootdemo=1 停在启动态，?bootdemo=2 演一遍就绪淡出——只用于验证，别写进链接。 */
 (function(){
   var DEMO=(/[?&]bootdemo=([12])/.exec(location.search)||[])[1]||null;
-  var T_READY='可以开始对话了';
   var t0=Date.now(), timer=null, done=false, showing=false, panels=[];
   /* 2026-12-04：工具栏展开/收起 + 窗口缩放 只需挂一次监听 */
   var winResizeHooked=false;
   /* 启动探测遇到断网时，在原输入区的启动面板里换文案。 */
   var notice='';
   var NOTICE_TEXT={offline:'连不上服务，正在重试…'};
-  /* 五格进度（2026-11-13 用户第 41 条）：面板 / 网关 / 渠道会话 / 会话队列 / 草稿箱。
-     后两格以前不在蒙版里 —— 蒙版一撤它们才慢慢长出来，画面就一闪一闪。
-     现在由 panel-durable 的 init 调 window.bootMaskMark('queue'|'draft') 报到。 */
-  /* 2026-12-01 主人指「消息网关没好，其他都好了，这顺序对吗」：
-     原来的 panel 是第一帧无条件打勾（页面都看见了，等于废话），
-     queue/draft 是本地的、跟网关无关，却排在网关后面 —— 于是绿的跳着出现，看着像乱。
-     现在按真实依赖排：本地两格（草稿箱 → 消息队列）先报到，网关随后，渠道会话依赖网关所以最后。 */
-  var ORDER=['draft','queue','gw','sess'], readyK={};
+  /* 四格进度（2026-12-06 主人第 43 条，重排定稿）。
+     原先是 draft/queue/gw/sess 四格，问题有三个：
+       ① 草稿箱和消息队列是同一次 init 里串行 await 的两个本地动作，
+          拆成两行看就是「瞬间连跳两下绿」，不反映任何用户能感知的等待；
+       ② 真正的耗时大头「拉会话正文」发生在蒙版撤走之后 —— 四格全绿了，
+          聊天区还是空的，等于蒙版在撒谎；
+       ③ 渠道会话那格接口一失败就永远不勾，挂了就再也没出口。
+     现在按用户能感知的真实等待排：
+       本地数据（队列+草稿合并）→ 消息网关 → 渠道会话 → 读取会话（当前会话正文真的画上去）
+     最后那格复用切换会话的 busy 蒙版文案，是主人原话「学那个正在读取会话」。 */
+  var ORDER=['local','gw','sess','read'], readyK={};
+  /* 会话正文这一环由 tabs.js 的 loadSessionMessages 报到；它在 switchSession 里
+     必然被调用（有会话就调、真报结果），所以这一格永远有出口。
+     兜底时限只兜「页面在没有任何会话可读」这种合法空转，不冒充进度。 */
   function sec(){ return Math.round((Date.now()-t0)/1000); }
   function fmtSec(s){
     if(s<60) return s+'s';
@@ -43,7 +48,7 @@
   }
   /* ── 输入区面板组件：启动和重启共用同一块 DOM、同一套样式（css/base.css 的 .boot-panel）。
      以后嫌丑只改这一处。调用方只填内容：标题、步骤、正文、按钮。 ── */
-  var STEPS=[['draft','草稿箱'],['queue','消息队列'],['gw','消息网关'],['sess','渠道会话']];
+  var STEPS=[['local','本地数据'],['gw','消息网关'],['sess','渠道会话'],['read','读取会话']];
   var LABEL={}; STEPS.forEach(function(x){ LABEL[x[0]]=x[1]; });
   function makePanel(){
     var el=document.createElement('div');
@@ -105,14 +110,29 @@
   }
   window.__bootMeasureInputArea = measureInputArea;
 
-  function swapIn(id){
+  var composerPanels=new WeakMap();
+  function swapIn(id,mode){
     var ta=document.getElementById(id); if(!ta) return null;
     var wrap=ta.closest('.input-wrap'); if(!wrap) return null;
     var outer=wrap.closest('.input-outer')||wrap;
     var host=outer.parentNode; if(!host) return null;
-    if(host.querySelector('.boot-panel')) return null;
+    var el=composerPanels.get(outer);
+    if(el && el.dataset.mode) return null;
     var hpx=measureInputArea(outer);
-    var el=makePanel();
+    if(!el){
+      el=makePanel();
+      composerPanels.set(outer,el);
+      host.insertBefore(el,outer);
+    }
+    el.className='boot-panel';
+    delete el.dataset.state;
+    el.dataset.mode=mode;
+    el.querySelectorAll('.bp-sec,.bp-steps,.bp-bar,.bp-msg,.bp-cur,.bp-acts').forEach(function(part){
+      part.hidden=(mode==='runtime'&&part.matches('.bp-sec,.bp-steps,.bp-bar'))
+        ||(mode!=='boot'&&part.matches('.bp-sec'));
+      if(part.matches('.bp-msg,.bp-cur,.bp-acts')) part.replaceChildren();
+    });
+    el.querySelectorAll('.bp-steps li').forEach(function(li){ li.classList.remove('active','done','skip'); });
     /* 2026-12-04 主人：「为什么它会被装在一个很高的容器里面，大概是有五六行字的那么一个框框，
        然后顶到了最上面」。实测时间线里同时存在两个 .boot-panel：
          一个 h=52（chatInput，正常）、另一个 h=0 且 csH=auto（roomCompose，不在本页 → hpx=0）。
@@ -125,7 +145,7 @@
     /* 2026-12-04 合理性校验：输入框实测 35~61px。
        量出 175 这种两倍多的值 = 量错元素/时机，退回安全值。 */
     var lockH = hpx > 0 ? hpx : 52;
-    if (lockH > 90 || lockH < 28) lockH = 52;
+    if (lockH > 160 || lockH < 52) lockH = 52;
     /* 2026-12-04 主人贴出真实属性后定位到真凶：
          style="min-height: 175px; …; height: 23px !important"
        min-height 的优先级高于 height —— 我一边把 height 锁成 23px，
@@ -137,13 +157,21 @@
     el.style.minHeight='0px';
     el.style.overflow='hidden';
     el.style.setProperty('--bp-h', lockH+'px');
-    host.insertBefore(el,outer);
     return {el:el,outer:outer,hpx:lockH};
+  }
+  // Keep the panel and its header mounted in the composer between states.
+  function hidePanel(panel){
+    panel.el.className='boot-panel';
+    delete panel.el.dataset.mode;
+    delete panel.el.dataset.state;
+    var action=panel.el.querySelector('.bp-head > [data-queue-resolve]');
+    if(action) action.remove();
+    panel.outer.classList.remove('bp-swapped');
   }
   function ensure(){
     if(done) return;
     ['chatInput','roomCompose'].forEach(function(id){
-      var s=swapIn(id); if(!s) return;
+      var s=swapIn(id,'boot'); if(!s) return;
       s.el.querySelector('.bp-title').textContent='正在启动 Hermes';
       s.el.querySelector('.bp-sec').textContent='0s';
       panels.push(s);
@@ -179,7 +207,7 @@
        那就退回安全值，绝不拿一个明显不合理的高度去锁。 */
     var saneMax = isNarrow ? 90 : 160;
     if (lockH > saneMax) lockH = isNarrow ? 52 : 120;
-    if (lockH < 28) lockH = isNarrow ? 52 : 120;
+    if (lockH < 48) lockH = isNarrow ? 52 : 120;
     /* min-height 必须 0：它对 height 有否决权，写大了怎么改 height 都会被顶回去 */
     el.style.height = lockH + 'px';
     el.style.maxHeight = lockH + 'px';
@@ -203,24 +231,21 @@
      锁的永远是输入区（用户 2026-11-20 两次纠正：蒙版一直是输入框的蒙版）。 */
   var rt=null;
   function rtUnmount(){
-    window.__bootMaskHold=false;
     if(!rt) return;
+    window.__bootMaskHold=false;
     var o=rt;
     rt=null;
-    o.el.classList.remove('show');
-    o.outer.classList.remove('bp-swapped');
-    setTimeout(function(){ if(o.el.parentNode) o.el.parentNode.removeChild(o.el); },200);
+    hidePanel(o);
   }
   window.bootMaskRuntime=function(kind,title,message,actions){
-    if(!kind){ rtUnmount(); return; }
+    if(!kind){ rtUnmount(); showRecovery(); return; }
     if(!rt){
       if(showing) return;                       /* 启动面板在位时它已经顶着输入区 */
-      var s=swapIn('chatInput'); if(!s) return;
+      hideBusy();
+      hideRecovery();
+      var s=swapIn('chatInput','runtime'); if(!s) return;
       rt={el:s.el,outer:s.outer,actKey:''};
       rt.el.classList.add('show');
-      rt.el.querySelector('.bp-steps').hidden=true;
-      rt.el.querySelector('.bp-bar').hidden=true;
-      rt.el.querySelector('.bp-sec').hidden=true;
       s.outer.classList.add('bp-swapped');
       window.__bootMaskHold=true;               /* 锁着输入的时候顶栏别亮绿 */
     }
@@ -244,9 +269,18 @@
     var li=stepOf(el,k); if(!li) return;
     li.classList.remove('active','done','skip'); if(cls) li.classList.add(cls);
   }
+  function paintSteps(el,states,active){
+    var count=0;
+    ORDER.forEach(function(k){
+      var state=states[k];
+      if(state) count++;
+      setStep(el,k,k===active?'active':state==='soft'?'skip':state?'done':'');
+    });
+    stage(el,count);
+  }
   function stageAll(){
-    var n=0; ORDER.forEach(function(k){ if(readyK[k]) n++; });
-    panels.forEach(function(o){ stage(o.el,n); });
+    var active=ORDER.find(function(k){ return !readyK[k]; });
+    panels.forEach(function(o){ paintSteps(o.el,readyK,active); });
   }
   function allDone(){
     for(var i=0;i<ORDER.length;i++) if(!readyK[ORDER[i]]) return false;
@@ -260,9 +294,8 @@
     if(readyK[k]){ if(readyK[k]!=='soft'||soft) return; }
     readyK[k]=soft?'soft':'done';
     /* soft=没能确认（接口报错/该模块没加载）：画成灰杠，不冒充绿勾 —— 状态必须真实 */
-    panels.forEach(function(o){ setStep(o.el,k,readyK[k]==='soft'?'skip':'done'); });
     stageAll();
-    if(allDone()) ready();
+    if(allDone()&&!reading) ready();
   }
   window.bootMaskMark=mark;
   function tick(){
@@ -289,6 +322,9 @@
      mode: undefined=冷启动（已知网关不通，立刻把徽标打橙）｜'pending'=刚打开、结果未知（徽标本来就是橙的，不重复上报） */
   function show(mode){
     if(done) return;
+    hideBusy();
+    hideRecovery();
+    if(rt) rtUnmount();
     var pend=(mode==='pending');
     showing=true;
     /* 端口没验证过就不许亮绿：pending 也一样——「还没探到」不等于「通」。
@@ -312,6 +348,7 @@
       /* 2026-12-01：第一格「面板服务」删了 —— 页面能渲染出来它就已经成立，打勾不打勾一个意思。 */
       stage(o.el,0);
     });
+    stageAll();
     /* 2026-12-04：工具栏是异步展开/收起的（CSS transition），展开后高度会变。
        监听它，蒙版在位期间跟着重锁高度，别让工具栏从蒙版下面露出来。 */
     if(!winResizeHooked){
@@ -353,16 +390,21 @@
     },1200);
     probe();
   }
-  function finishSessions(n){
-    mark('sess');
-  }
   function probeSessions(){
-    if(!window.apiGet){ finishSessions(); return; }
+    if(!window.apiGet){ mark('sess',true); return; }
     apiGet('/api/channel-sessions').then(function(d){
+      /* 坑（2026-12-06 实测）：core/api.js 的 apiGet 自己把网络异常吞成
+         {ok:false,error:...}，所以 .catch 几乎不会触发 —— 接口真挂时这里拿到的是
+         一个对象而不是 throw，直接 mark('sess') 就把失败画成了绿勾。
+         判据必须同时看 ok 和 groups：没有 ok:true 且没有 groups 就不算读到。 */
+      if(!d || d.ok === false || !d.groups){
+        mark('sess', true);   /* 灰杠 = 没能确认，不冒充绿勾 */
+        return;
+      }
       var n=0;
-      if(d&&d.groups){ for(var k in d.groups){ if(d.groups[k]&&d.groups[k].length) n+=d.groups[k].length; } }
-      finishSessions(n);
-    }).catch(function(){ mark('sess',true); });
+      if(d.groups){ for(var k in d.groups){ if(d.groups[k]&&d.groups[k].length) n+=d.groups[k].length; } }
+      mark('sess');
+    }).catch(function(){ mark('sess',true); });   /* 接口真挂了画灰杠，不许永远转圈 */
   }
   var probeMiss=0;
   function probe(){
@@ -382,7 +424,6 @@
       mark('gw');
       /* 已经报到的格子别再刷回「进行中」——每 1.2s 探测一次，之前这里把
          兜底补上的 sess 反复涂回 active，看着像卡在第三格。 */
-      panels.forEach(function(o){ if(!readyK.sess) setStep(o.el,'sess','active'); });
       /* 2026-12-01 主人纠正：这里原来有个 6s 定时器，到点把 draft/queue/sess 一律画灰杠
          「没能确认」，理由是「宁可少盖一会儿也不能卡住」。那条理由不成立 ——
          蒙版只挡输入区，页面照样能进能翻，卡住的代价只是「暂时不能打字」，
@@ -397,77 +438,39 @@
     notice='';
     try{ sessionStorage.setItem('hermesReadyAt', String(Date.now())); }catch(e){}
     if(timer){ clearInterval(timer); timer=null; }
-    panels.forEach(function(o){
-      var el=o.el;
-      el.classList.add('ready');
-      ORDER.forEach(function(k){ setStep(el,k,'done'); });
-      stage(el,ORDER.length);
-      var t=el.querySelector('.bp-title'); if(t) t.textContent=T_READY;
-      var secEl=el.querySelector('.bp-sec'); if(secEl) secEl.textContent='';
-      var curEl=el.querySelector('.bp-cur'); if(curEl) curEl.textContent='';
-      /* 2026-12-04 Safari：完成态会停留最久（等用户看一眼才撤），
-         内容和 class 都变了，必须重新锁一次高度，否则就被撑开。
-         这一步就是主人截图看到「五六行高绿框」的那个状态。 */
-      try { fit(el, o.hpx); } catch (e) {}
-    });
     window.__gwPortOk=true;
     window.__bootMaskHold=false;   /* 从这一行起才允许亮绿：绿 = 真的能发消息 */
     /* 蒙版收走的那一帧，顶栏就该是绿的——两边同一套状态，不许一个绿一个橙 */
     if(window.setBrandConnection) window.setBrandConnection('online','已连接');
-    /* 聊天区在蒙版撤走后 200ms 才显影：历史重绘正好落在这一段里，用户看不到「先出一半」 */
-    setTimeout(function(){ document.body.classList.remove('bp-restoring'); },200);
-    setTimeout(function(){
-      panels.forEach(function(o){
-        if(o.el.parentNode) o.el.parentNode.removeChild(o.el);
-        o.outer.classList.remove('bp-swapped');   /* 输入框+工具栏回位 */
-      });
-      panels=[]; showing=false;
-      window.__bootMaskActive=false;
-    },900);
+    document.body.classList.remove('bp-restoring');
+    panels.forEach(hidePanel);
+    panels=[]; showing=false;
+    window.__bootMaskActive=false;
+    showRecovery();
   }
   /* ── 会话读取门（2026-11-20 用户）：会话没读完不许打字 ──
      以前只有启动时挡输入，切到一个大会话时正文还在路上，输入区已经能敲了；
      敲完发出去接的是旧状态。这里复用同一套「顶替输入区」的做法：
      快于 180ms 的加载不弹（缓存命中本来就一瞬），超过才挡住，读完自己撤。 */
-  var busyEl=null, busyOuter=null, busyTimer=null, busyText='正在读取会话…';
-  function busyHost(){
-    var ta=document.getElementById('chatInput'); if(!ta) return null;
-    var wrap=ta.closest('.input-wrap'); if(!wrap) return null;
-    var outer=wrap.closest('.input-outer')||wrap;
-    return outer.parentNode ? {outer:outer, host:outer.parentNode} : null;
-  }
+  var busy=null, busyTimer=null, busyRead=0, reading=false;
+  var recovery=null, recoveryId='';
   function showBusy(){
-    if(showing) return;              /* 启动蒙版在位时不用再来一层；启动完成后这里才是主战场 */
-    var h=busyHost(); if(!h) return;
-    if(!busyEl){
-      /* 高度必须和原输入区一样：输入区高矮一变，上面的聊天区可用高度就变，
-         贴底的内容会跟着上下挪一格——为了挡一下输入反而制造一次跳动不值得。 */
-      var hpx=Math.round(h.outer.getBoundingClientRect().height)||0;
-      busyEl=document.createElement('div');
-      busyEl.className='boot-panel bp-busy show';
-      busyEl.setAttribute('role','status');
-      busyEl.innerHTML='<span class="bp-spin"></span><span class="bp-title"></span>';
-      /* 2026-12-04：同上，min-height 不能当高度用；用 height 锁死 */
-      if(hpx>0){
-        busyEl.style.height=hpx+'px';
-        busyEl.style.maxHeight=hpx+'px';
-        busyEl.style.minHeight='0px';
-        busyEl.style.overflow='hidden';
-      }
-      h.host.insertBefore(busyEl,h.outer);
-      busyOuter=h.outer;
-      busyOuter.classList.add('bp-swapped');
+    if(showing||rt) return;
+    if(!busy){
+      hideRecovery();
+      busy=swapIn('chatInput','read');
+      if(!busy) return;
+      busy.el.querySelector('.bp-title').textContent='正在读取会话…';
+      paintSteps(busy.el,{local:readyK.local,gw:readyK.gw,sess:readyK.sess},'read');
+      busy.el.classList.add('show');
+      busy.outer.classList.add('bp-swapped');
     }
-    var t=busyEl.querySelector('.bp-title'); if(t) t.textContent=busyText;
   }
   function hideBusy(){
     clearTimeout(busyTimer);
-    if(!busyEl) return;
-    var el=busyEl, o=busyOuter;
-    busyEl=null; busyOuter=null;
-    el.classList.remove('show');
-    if(o) o.classList.remove('bp-swapped');
-    setTimeout(function(){ if(el.parentNode) el.parentNode.removeChild(el); },240);
+    if(!busy) return;
+    hidePanel(busy);
+    busy=null;
   }
   /* 用户正在打字时永远不弹：蒙版会把输入区整个换掉，正在敲的字和光标一起丢。
      判据三条任一成立就跳过 —— 输入框有焦点 / 有未发送的草稿 / 正在 IME 组合。
@@ -479,16 +482,54 @@
     if(ta.selectionStart!==ta.selectionEnd) return true;
     return false;
   }
-  window.bootMaskBusy=function(text){
-    if(showing) return;
-    if(text) busyText=text;
+  window.bootMaskBusy=function(){
+    var read=++busyRead;
+    reading=true;
     clearTimeout(busyTimer);
-    busyTimer=setTimeout(function(){
-      if(userIsTyping()) return;     /* 到点再看一眼，180ms 内开始打字也不弹 */
-      showBusy();
-    },180);
+    if(!done){
+      delete readyK.read;
+      stageAll();
+    }else if(!rt&&!busy){
+      busyTimer=setTimeout(function(){
+        if(recovery||!userIsTyping()) showBusy();
+      },180);
+    }
+    return function(ok){
+      if(read!==busyRead) return;
+      reading=false;
+      hideBusy();
+      if(!done) mark('read',!ok);
+      showRecovery();
+    };
   };
-  window.bootMaskBusyEnd=hideBusy;
+  function hideRecovery(){
+    if(!recovery) return;
+    hidePanel(recovery);
+    recovery=null;
+  }
+  function showRecovery(){
+    if(!recoveryId||showing||busy||reading||rt||recovery) return;
+    recovery=swapIn('chatInput','recover');
+    if(!recovery) return;
+    var el=recovery.el;
+    el.classList.add('show','warn','stalled');
+    recovery.outer.classList.add('bp-swapped');
+    el.querySelector('.bp-title').textContent='等待恢复确认';
+    paintSteps(el,{local:readyK.local,gw:readyK.gw,sess:readyK.sess},'read');
+    var button=document.createElement('button');
+    button.type='button';
+    button.textContent='已查看，继续后续消息';
+    button.dataset.queueResolve=recoveryId;
+    el.querySelector('.bp-head').appendChild(button);
+  }
+  window.bootMaskRecovery=function(id){
+    if(id!==recoveryId){
+      hideRecovery();
+      recoveryId=id;
+    }
+    // A session switch restores its draft before starting the history request.
+    queueMicrotask(showRecovery);
+  };
   /* 防御：健康就绪时清掉任何历史孤儿锁（老版本可能在探测前上过锁） */
   function unlockAll(){
     var ls=document.querySelectorAll('.bp-locked,.bp-swapped');
@@ -499,12 +540,13 @@
      点重启也能看到进度，恢复后自己淡出，不用手动刷新页面。页面隐藏时跳过省电。 */
   function restart(){
     if(timer){ clearInterval(timer); timer=null; }
+    panels.forEach(hidePanel);
+    hideBusy();
+    hideRecovery();
     unlockAll();
+    delete readyK.gw;
+    delete readyK.sess;
     done=false; showing=false; panels=[]; t0=Date.now();
-    var old=document.querySelectorAll('.boot-panel');
-    for(var i=0;i<old.length;i++){ if(old[i].parentNode) old[i].parentNode.removeChild(old[i]); }
-    var hid=document.querySelectorAll('.bp-swapped');
-    for(var j=0;j<hid.length;j++) hid[j].classList.remove('bp-swapped');
     show();
   }
   var wdMisses=0;
@@ -518,7 +560,6 @@
           wdMisses=0;
           var recovered = (window.__gwPortOk === false);   /* 之前被抖动失败打成 false，这次探到了 */
           window.__gwPortOk=true;
-          if(showing&&!done){ ready(); return; }
           /* 就绪后的心跳：探到健康就恢复绿。若上次失败把标记打成 false（顶栏因此一直橙），
              这里即时拉回，不用干等 overview 的 3s 轮询。 */
           if(recovered && !window.__bootMaskHold && window.setBrandConnection) window.setBrandConnection('online','已连接');
@@ -535,7 +576,7 @@
   window.addEventListener('hermes:conn',function(e){
     if(DEMO) return;
     var st=(e.detail||{}).state;
-    if(st==='online'){ notice=''; if(showing&&!done) applyNotice(); if(showing&&!done) ready(); return; }
+    if(st==='online'){ notice=''; if(showing&&!done) applyNotice(); return; }
     if(st==='connecting'||st==='offline'){
       if(!showing&&!done) show();
       /* 已经挂着启动蒙版时，断网也要改口；只把 connecting 当断网会误报（启动中本来就是橙） */

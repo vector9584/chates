@@ -162,11 +162,10 @@ RELAY_HOST_INJ="${CHATES_OAUTH_RELAY:-}"
 if [ -z "$RELAY_HOST_INJ" ] && [ -f release-tools/.oauth-relay ]; then
   RELAY_HOST_INJ=$(tr -d '\r\n ' < release-tools/.oauth-relay)
 fi
-# 三个文件共用同一占位符：oauth 拼 /oauth，维护页与更新检查拼 /api/gh。
+# 登录、维护页与更新检查共用 github-oauth.js 的中转地址。
 OJS="$RES/app/server/github-oauth.js"
-RELAY_TARGETS="$OJS $RES/app/server/panel-maintenance.js $RES/app/server/panel-update.js"
 if [ -n "$RELAY_HOST_INJ" ]; then
-  $PYEXE - $RELAY_HOST_INJ $RELAY_TARGETS <<'PY'
+  $PYEXE - "$RELAY_HOST_INJ" "$OJS" <<'PY'
 import sys, os
 host, paths = sys.argv[1].rstrip('/'), sys.argv[2:]
 total = 0

@@ -73,10 +73,10 @@ export function createGhSession(dataDir) {
     },
 
     read(req) {
-      const k = key();
-      if (!k) return null;
       const raw = cookieValue(req, GH_COOKIE);
       if (!raw) return null;
+      const k = key();
+      if (!k) return null;
       try {
         const buf = Buffer.from(raw, "base64url");
         if (buf.length < 29) return null;

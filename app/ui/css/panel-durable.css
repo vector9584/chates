@@ -246,14 +246,32 @@ body.theme-dark #page-cron #cronTabs .btn.primary:hover{ color:var(--on-dark-ok)
 .pf-resizer:focus-visible{outline:2px solid var(--accent,#4a9eff);outline-offset:-1px}
 .pf-resizer[hidden]{display:none}
 .pf-browser[hidden]{display:none}
-.pf-bar{display:flex;gap:8px;align-items:center;padding:8px 10px;border-bottom:1px solid var(--line,#e5e7eb);flex-shrink:0}
-.pf-addr{flex:1;min-width:0;font:inherit;font-size:13px;padding:6px 10px;border:1px solid var(--line,#e5e7eb);border-radius:8px;background:var(--bg1,transparent);color:inherit}
+.pf-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 10px;border-bottom:1px solid var(--line,#e5e7eb);flex-shrink:0}
+.pf-addr{flex:1 1 100px;min-width:0;font:inherit;font-size:13px;padding:6px 10px;border:1px solid var(--line,#e5e7eb);border-radius:8px;background:var(--bg1,transparent);color:inherit}
 .pf-addr:focus{outline:2px solid var(--accent,#3b82f6);outline-offset:-1px}
-.pf-bar-actions{display:flex;gap:6px;flex-shrink:0}
-.pf-frame{flex:1;width:100%;border:0;background:#fff}
+.pf-bar-actions{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.pf-frame{flex:1;min-height:0;width:100%;border:0;background:#fff}
 .pf-frame[hidden]{display:none}
-.pf-code{flex:1;margin:0;padding:14px 16px;overflow:auto;font:12.5px/1.65 ui-monospace,Menlo,Consolas,"Courier New",monospace;white-space:pre;background:#0f1115;color:#e6edf3;tab-size:2}
+.pf-code{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden}
 .pf-code[hidden]{display:none}
+.pf-browser[data-mode="split"] .pf-code{flex:1.15 1 0;border-bottom:1px solid var(--line)}
+.pf-browser[data-mode="split"] .pf-frame{flex:1 1 0}
+.pf-source-head,.pf-source-foot{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 8px;background:var(--bg2);flex:none}
+.pf-source-head{border-bottom:1px solid var(--line)}
+.pf-source-foot{border-top:1px solid var(--line);font-size:12px;color:var(--text2)}
+.pf-source-file{flex:1 1 68px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600}
+.pf-source-note{flex:1 1 125px;overflow-wrap:anywhere}
+.pf-source-position{white-space:nowrap}
+.pf-source-host{flex:1;min-width:0;min-height:0;overflow:hidden;background:var(--bg1)}
+.pf-source-host .cm-editor{height:100%;font-size:13px}
+.pf-source-host .cm-editor:not(.cm-focused){outline:none}
+.pf-source-host .cm-scroller{font-family:ui-monospace,Menlo,Consolas,"Courier New",monospace;line-height:1.55}
+.pf-source-host .cm-panel.cm-search{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;padding:6px;color:var(--text);background:var(--bg2)}
+.pf-source-host .cm-search input:not([type="checkbox"]){min-width:0;max-width:100%;color:inherit;background:var(--bg1);border:1px solid var(--line);border-radius:4px}
+.pf-source-host .cm-search button{color:inherit;background:var(--bg1);border:1px solid var(--line);border-radius:4px}
+.pf-source-head .btn[hidden]{display:none}
+.pf-source-compare textarea{min-height:100px;height:clamp(110px,23dvh,240px);flex:none}
+.pf-source-compare .modal-foot{flex:none;flex-wrap:wrap}
 @media (max-width:768px){
  /* 移动端：预览也是 header 以下整屏浮层，压在工作区之上（z 41 > 40），
     关掉预览就退回工作区。绝不 fixed 到视口顶 —— 那会盖住 header。 */

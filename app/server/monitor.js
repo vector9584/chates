@@ -1,4 +1,5 @@
 import {recordGatewaySession,usageSummary} from './panel-chat-accounting.js';
+import {createTurnLedger, withTurn} from './panel-turn.js';
 import {PanelDrain} from './panel-drain.js';
 import {ServiceHealth} from './panel-service-health.js';
 import {createServiceProcesses} from './panel-service-process.js';
@@ -6,10 +7,12 @@ import {createRestartIngress} from './panel-restart-ingress.js';
 import {createChannelRuntime} from './panel-channel-runtime.js';
 import {inspectServicePortConflicts} from './panel-process-guard.js';
 import {createUpdateHandler,readInstalledVersion} from './panel-update.js';
+import {createExternalAccess,isExternalPath} from './panel-external-access.js';
 // Hermes Agent 监控服务 — 基于 Node.js 的 HTTP 服务（Unix Socket），WebSocket 由 ws 库提供
 import { spawn, spawnSync, execSync, execFile } from "child_process";
 import { createRequire } from "module";
 import { Readable } from "stream";
+import https from "https";
 import { writeFileSync, readFileSync, unlinkSync, existsSync, mkdirSync, statSync, symlinkSync, watch, chmodSync, chownSync, readdirSync, createReadStream, openSync, readSync, closeSync, rmSync, copyFileSync, appendFileSync, renameSync, cpSync } from "fs";
 import { randomBytes, createHash } from "crypto";
 import { brotliCompressSync, gzipSync, constants as zlibConstants } from "zlib";
@@ -20,7 +23,8 @@ import { handleCustomRoute } from "./custom_routes.js";
 import { skillInstallName } from "./panel-skill-path.js";
 import { handleWorkspace, sessionSystem, sessionIdentity, sessionSnapshot, readWorkspace, ensureSessionUploadDir, sessionGroupDir, resolveSessionFileDir, SESSION_SUBDIRS } from "./panel-workspace.js";
 import {preserveSessionStickers, stickerSource, isRasterSticker, sessionSticker, moveSessionWorkdir, existingSessionWorkdir} from "./panel-session-media.js";
-import { UI_CAPABILITIES_PROMPT, buildChatHistory, estimateTokens, messageTokens } from "./panel-chat-prompt.js";
+import {createStickerPublication} from "./panel-sticker-publication.js";
+import { UI_CAPABILITIES_PROMPT, buildChatHistory, messageTokens } from "./panel-chat-prompt.js";
 import { createChatCompress } from "./panel-chat-compress.js";
 import { atomicWriteJSON, safeId } from "./panel-state.js";
 import { ChatQueue } from "./panel-queue.js";
@@ -67,7 +71,7 @@ import { CONNECTOR_CATALOG, getConnector, callConnectorTool, probeConnector } fr
 import { BUILTIN_EXPERTS_ALL } from "./experts-data.js";
 import { interruptAssistantMessage, recoverInterruptedAssistantMessage } from "./panel-chat-recovery.js";
 import {LogClearStore} from './panel-log-clear.js';
-import { decideSwitch, switchWhyText } from "./fallback-decision.js";
+import { decideSwitch, switchWhyText, looksLikeUpstreamErrorText } from "./fallback-decision.js";
 
 // 加载 vendor 目录内置的 ws 库（Node.js 无内置 WebSocket 服务器）
 const _require = createRequire(import.meta.url);
@@ -438,104 +442,24 @@ let HERMES_VERSION_DATE = "2026.8.3";
 })();
 
 // 默认上下文窗口（tokens）。**只在模型没填「上下文长度」时兜底**。
-const DEFAULT_CONTEXT_WINDOW = 128000;
 
-/* 2026-12-01：窗口不再写死。面板「模型 → 服务 → 上下文长度」存的就是 provider.extra.context_length，
-   这里按当前路由取第一个填了的；取不到才回落到 128000。写死的代价是 256k 的模型被算成
-   129%、128k 的模型被算成 56% —— 进度条跟模型真实能吃多少完全脱钩。 */
-function contextWindowOf(routes) {
-  for (const r of (Array.isArray(routes) ? routes : [])) {
-    const n = Number((r && r.extra && r.extra.context_length) || (r && r.context_length) || 0);
-    if (n >= 1000) return n;
+function contextWindowOf(route) {
+  const model = route?.models?.find(m => m.id === route.model);
+  for (const [value, source] of [[model?.context_length, model?.ctx_source || 'model'], [route?.context_length, 'route'], [route?.extra?.context_length, 'provider']]) {
+    if (Number(value) >= 1000) return {window: Number(value), source};
   }
-  return DEFAULT_CONTEXT_WINDOW;
+  return {window: null, source: 'unknown'};
 }
 
-// 与 app/ui/index.html 保持一致的人格定义
-const EXT_PERSONAS = {
-  default:    { emoji: "🤖", label: "默认助手",   prompt: "" },
-  coder:      { emoji: "💻", label: "程序员",     prompt: "你是一位资深全栈工程师。优先给出可直接运行的代码与命令，注重安全性、可维护性与生产实践；遇到模糊需求先给出最小可行方案再迭代。" },
-  researcher: { emoji: "🔬", label: "研究员",     prompt: "你是一位严谨的研究员。回答须基于证据、引用来源，并明确区分事实、推测与不确定信息；避免臆断。" },
-  writer:     { emoji: "✍️", label: "写作助手",   prompt: "你是一位专业的写作助手。擅长结构化、清晰、有感染力的中文表达，依据场景调整语气与篇幅。" },
-  analyst:    { emoji: "📊", label: "数据分析师", prompt: "你是一位数据分析师。善于从数据 / 文件中提取洞察，优先给出量化结论与可执行建议。" },
-};
-
-// 轻量 token 估算：中文/全角字符 1:1，其他按 4 字符≈1 token。
-// 只用于 UI 上下文用量条，不用于计费或精确截断。
-// 2026-12-01：实现搬到 panel-chat-prompt.js，请求侧和历史侧共用同一份口径（口径分叉=两个数打架）。
-
-// 汇总一次请求的上下文用量各组成部分
-function computeSessionUsage(session, options = {}) {
-  const msgs = (session && session.messages) || [];
-  const ext = options.extensions || {};
-  const persona = options.persona || {};
-
-  // 系统提示词 = UI 能力提示 + 人格提示
-  const systemText = (options.systemPrompt || UI_CAPABILITIES_PROMPT || "") + (persona.prompt || "");
-  const systemTokens = estimateTokens(systemText);
-
-  // 对话历史：分两个数，别再混成一个
-  //  · conversation = 这个会话【全部】有效消息的 token（他问的「348 条到底占多少」就是这个）
-  //  · sent         = 按模型窗口预算真正装进请求的那部分（装不下的早期消息根本发不出去）
-  // 2026-12-01 主人一句「300 多条怎么可能才 58%」戳穿的就是这里：原来分子取
-  // buildChatHistory 默认 maxMessages=200，永远只数最近 200 条，水位被钉死在 56%，
-  // 而实际全量历史已经 126%。两个数都返回，进度条按全量走，超窗就标 over。
-  const win = Number(options.contextWindow) || DEFAULT_CONTEXT_WINDOW;
-  const activeMsgs = msgs.filter(m => m.active !== false);
-  const historyBudget = Math.floor(win * 0.72);
-  const keptMessages = buildChatHistory({ messages: activeMsgs }, "", 200, { tokenBudget: historyBudget }).slice(1);
-  let sentTokens = 0;
-  for (const m of keptMessages) sentTokens += messageTokens(m);
-  let conversationTokens = 0;
-  for (const m of activeMsgs) conversationTokens += messageTokens(m);
-
-  // 记忆（按字符估算）
-  const memoryEnabled = ext.memory && ext.memory.enabled;
-  const memoryTokens = memoryEnabled ? estimateTokens(options.memoryText || "") : 0;
-
-  // 工具定义占位：每个启用的 toolset 约 800 tokens（实际由 Gateway 生成，这里仅做视觉估算）
-  const toolsets = ext.toolsets || {};
-  const enabledToolsets = Object.keys(toolsets).filter(k => toolsets[k]);
-  const toolTokens = enabledToolsets.length * 800;
-
-  // 已安装技能占位：每个技能约 1000 tokens
-  const skillDirs = ext.skills_dirs || [];
-  const skillCount = Math.max(0, (options.localSkillCount || 0));
-  const skillTokens = skillCount * 1000;
-
-  // 子代理 / 工作流占位
-  const subagentTokens = toolsets.delegation ? 1200 : 0;
-
-  const total = systemTokens + toolTokens + skillTokens + subagentTokens + memoryTokens + conversationTokens;
-
-  /* 2026-11-23（当日两次校准，最终结论）：
-     lastUsage.prompt_tokens 是网关响应头报的【累计计费输入量】，含每轮重复发送的
-     系统提示词/工具定义/技能索引 + history 累积，不是「此刻上下文水位」。
-     曾把它当 total 用，直接把 2.2 万 token 的会话报成 107 万 / 840%，比原 bug 更离谱。
-     因此：total 永远用估算（它就是按「现在这一轮要发多少字」算的），
-     prompt_tokens 只作为 measured 参考字段返回，供对照，不参与 pct 计算。 */
-  const measured = Number((session && session.lastUsage && session.lastUsage.prompt_tokens) || 0);
-  const result = {
-    system: systemTokens,
-    tools: toolTokens,
-    skills: skillTokens,
-    subagents: subagentTokens,
-    memory: memoryTokens,
-    conversation: conversationTokens,
-    /* 真正装进请求的那部分（其余早期消息按窗口预算被裁掉，模型看不到） */
-    conversationSent: sentTokens,
-    conversationMsgs: activeMsgs.length,
-    sentMsgs: keptMessages.length,
-    measured: measured > 0 ? measured : null,
-    total,
-    window: options.contextWindow || DEFAULT_CONTEXT_WINDOW,
-    /* 2026-11-13：pct 原来被 Math.min(100) 夹住，超窗也显示 100%，看不出「已经超了」。
-       pct 保持夹紧值兼容旧前端，pctRaw 给真值（可 >100），over 标记是否超窗。 */
-    pct: Math.min(100, Math.round((total / (options.contextWindow || DEFAULT_CONTEXT_WINDOW)) * 100)),
-    pctRaw: Math.round((total / (options.contextWindow || DEFAULT_CONTEXT_WINDOW)) * 1000) / 10,
-    over: total > (options.contextWindow || DEFAULT_CONTEXT_WINDOW),
-  };
-  return result;
+// Panel history is a projection. The gateway measures the assembled request.
+function computeSessionUsage(session, capacity) {
+  const history = buildChatHistory(session, '').slice(1);
+  const total = history.reduce((sum, message) => sum + messageTokens(message), 0);
+  const {window, source} = capacity;
+  const pctRaw = window ? Math.round(total / window * 1000) / 10 : null;
+  return {total, conversation:total, conversationMsgs:history.length, window, windowSource:source,
+    scope:'panel_history_estimate', pctRaw, pct:pctRaw === null ? null : Math.min(100, pctRaw),
+    over:!!window && total > window, measured:session.lastUsage?.prompt_tokens || null};
 }
 
 // ── Hermes 自更新状态 ──
@@ -1202,7 +1126,12 @@ const DASHBOARD_SESSION_TOKEN = (() => {
 })();
 
 const panelAuth = new PanelAuth({file:join(VAR_DIR,'panel-state/auth.json'),legacyToken:MONITOR_TOKEN,basePath:BASE_PATH});
-function checkToken(req) { return !!panelAuth.valid(req); }
+function checkToken(req) {
+  // 外部访问用户已经在 gateExternalAccess 里用 Basic 认证验过身份，
+  // 这里直接放行，不要再让设备配对挡一次。
+  if (req && req.__externalUser) return true;
+  return !!panelAuth.valid(req);
+}
 
 
 const HERMES_TOKEN_MIRROR = `${DATA_DIR}/.monitor_token`;
@@ -1483,7 +1412,7 @@ function saveSession(s) {
 function archiveSession(id) {
   const f = sessionFile(id);
   if (!existsSync(f)) throw Object.assign(new Error("会话不存在"), {status: 404});
-  if (activeChatStreams.has(id) || panelChatQueue.list(id).some(j => j.status === 'pending' || j.status === 'running')) {
+  if (_chatCompress.isRunning(id) || activeChatStreams.has(id) || panelChatQueue.list(id).some(j => j.status === 'pending' || j.status === 'running')) {
     throw Object.assign(new Error("会话仍有进行中的回复或排队消息，请完成或取消后再归档"), {status: 409});
   }
   const target = archivedSessionFile(id);
@@ -1527,7 +1456,7 @@ const COMPRESSED_ARCHIVE_DIR = `${CHAT_DIR}/compressed`;
 function compressedSessionDir(id) { safeId(id); return `${COMPRESSED_ARCHIVE_DIR}/${id}`; }
 function _safeBatchFile(file) {
   const f = String(file || "");
-  if (!/^[0-9A-Za-z._-]+\.json$/.test(f) || f === "index.json") throw Object.assign(new Error("批次文件名不合法"), {status: 400});
+  if (!/^[0-9A-Za-z._-]+\.json$/.test(f) || f === "index.json" || f === "task.json") throw Object.assign(new Error("批次文件名不合法"), {status: 400});
   return f;
 }
 function _compressedBatchMeta(dir, f) {
@@ -1542,7 +1471,7 @@ function _scanCompressedDir(dir) {
   const rows = [];
   try {
     for (const f of readdirSync(dir)) {
-      if (!f.endsWith(".json") || f === "index.json") continue;
+      if (!f.endsWith(".json") || f === "index.json" || f === "task.json") continue;
       const m = _compressedBatchMeta(dir, f);
       if (m) rows.push(m);
     }
@@ -1585,6 +1514,7 @@ function deleteCompressedBatch(id, file) {
   const f = _safeBatchFile(file);
   const dir = compressedSessionDir(id);
   const p = `${dir}/${f}`;
+  if (_chatCompress.isRunning(id)) throw Object.assign(new Error("会话正在压缩"), {status:409});
   if (!existsSync(p)) throw Object.assign(new Error("这一批原文已经不在了"), {status: 404});
   unlinkSync(p);
   const left = _scanCompressedDir(dir);
@@ -1593,6 +1523,7 @@ function deleteCompressedBatch(id, file) {
   return { left: left.length };
 }
 function purgeCompressedArchives(id) {
+  if (_chatCompress.isRunning(id)) return false;
   try { rmSync(compressedSessionDir(id), {recursive: true, force: true}); return true; } catch { return false; }
 }
 
@@ -1619,11 +1550,45 @@ function sessionSig(id) {
   return sig;
 }
 
-function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReasoning, onClarify) {
+function stickerVariant(workdir, name, preview = false) {
+  const legacy = sessionSticker(DATA_DIR, workdir, name);
+  const root = join(DATA_DIR, 'sticker-store');
+  let referenced = false;
+  try {
+    const ref = openStaticFile(legacy.root, join(workdir, 'stickers', name + '.ref'));
+    closeSync(ref.fd);
+    referenced = ref.stat.size === 2;
+  } catch { /* Older sessions may have the original but no reference. */ }
+  const shared = join(root, name);
+  const full = referenced && existsSync(shared) ? {root, file:shared, mime:legacy.mime} : legacy;
+  const poster = join(root, name + '.preview.webp');
+  if ((referenced || existsSync(legacy.file)) && (preview || !existsSync(full.file)) && existsSync(poster)) {
+    return {root, file:poster, mime:'image/webp', preview:true};
+  }
+  return full;
+}
+
+function stickerPublicationForSession(sessionId) {
+  return createStickerPublication({sessionId, basePath:BASE_PATH, readable(filename) {
+    try {
+      const dir = existingSessionWorkdir(DATA_DIR,sessionId,sessionGroupDir(sessionId).rel);
+      const {root,file,mime} = stickerVariant(dir,filename);
+      const {fd} = openStaticFile(root,file,{allowHardlinks:true});
+      try { return isRasterSticker(fd,mime); } finally { closeSync(fd); }
+    } catch { return false; }
+  }});
+}
+
+function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReasoning, onClarify, onDegraded, publication, onCompaction) {
   let buffer = "";
   let currentEvent = "";
   let toolData = {};
   let toolDispatched = false;
+  function received(delta, end = false) {
+    const text = publication ? publication.push(delta,end) : delta;
+    if (text) onDelta(text);
+  }
+  function finish() { received('',true); onDone(); }
 
   // 工具中文名：唯一一份在 app/ui/js/shared/tool-names.js（2026-12-01）
   // 这里以前内联 7 条，前端 50 条，落盘的 toolZh 只有 7 个工具能翻。
@@ -1631,6 +1596,7 @@ function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReaso
   function tryToolEvent() {
     if (currentEvent === "hermes.tool.progress" && toolData.toolCallId && !toolDispatched) {
       toolDispatched = true;
+      publication?.observeTool(toolData);
       if (onToolEvent) {
         onToolEvent({
           tool: toolData.tool,
@@ -1697,14 +1663,21 @@ function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReaso
           continue;
         }
 
+        if (currentEvent === "hermes.compression") {
+          try { if (eventData) onCompaction?.(JSON.parse(eventData)); } catch (e) { log(`[compaction] ${e.message}`); }
+          continue;
+        }
         if (!eventData) continue;
-        if (eventData === "[DONE]") { onDone(); return; }
+        if (eventData === "[DONE]") { finish(); return; }
         try {
           const json = JSON.parse(eventData);
+          // 降级事实（2026-12-06）：网关在内核切路后把 _fallback_hit 挂在收尾
+          // chunk 上。这是「必然经过」的结构化字段，不是文案嗅探。
+          if (json.degraded && onDegraded) { log(`[DEGRADED-TRACE] monitor 收到 degraded=${JSON.stringify(json.degraded)}`); onDegraded(json.degraded); }
           if (json.usage && onUsage) onUsage(json.usage);
           if (json.error) { onError(typeof json.error === 'string' ? json.error : (json.error.message || JSON.stringify(json.error))); return; }
           const delta = json.choices?.[0]?.delta?.content || "";
-          if (delta) onDelta(delta);
+          if (delta) received(delta);
           // 推理模型（deepseek-v4-flash 等）：思考内容在 reasoning_content 字段，
           // 必须转发给前端，否则 UI 一直等不到 content 而卡死
           const _rd = json.choices?.[0]?.delta?.reasoning_content || "";
@@ -1715,6 +1688,26 @@ function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReaso
       }
     },
     flush() {
+      /* 2026-12-04：供应商有时把错误直接以「裸 JSON body」返回（HTTP 200 +
+         {"error":{"message":"...not available in your country..."}}），
+         整段不含任何 `data: ` 前缀 —— 下面的行扫描一个分支都命中不了，
+         错误被静默丢弃，上层以为这一路什么事都没发生，闷头换下一路。
+         主人只看到备选模型的结果，永远不知道首选被拒了。
+         这里兜底：整段 buffer 能解析成一个带 error 的 JSON，就照 error 报出去。 */
+      {
+        const whole = buffer.trim();
+        if (whole && !whole.includes("data:") && whole.startsWith("{")) {
+          try {
+            const j = JSON.parse(whole);
+            if (j && j.error) {
+              buffer = "";
+              const msg = typeof j.error === 'string' ? j.error : (j.error.message || JSON.stringify(j.error));
+              onError(msg);
+              return;
+            }
+          } catch {}
+        }
+      }
       // 处理剩余 buffer 中可能未结束的工具事件
       if (buffer.trim()) {
         currentEvent = "";
@@ -1734,16 +1727,18 @@ function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReaso
                 if (tj.status) toolData.status = tj.status;
                 if (tj.emoji) toolData.emoji = tj.emoji;
                 if (tj.label) toolData.label = tj.label;
+                if (tj.args) toolData.args = tj.args;
+                if (tj.result) toolData.result = tj.result;
               } catch {}
               continue;
             }
-            if (data === "[DONE]") { tryToolEvent(); onDone(); return; }
+            if (data === "[DONE]") { tryToolEvent(); finish(); return; }
             try {
               const json = JSON.parse(data);
               if (json.usage && onUsage) onUsage(json.usage);
               if (json.error) { onError(typeof json.error === 'string' ? json.error : (json.error.message || JSON.stringify(json.error))); return; }
               const delta = json.choices?.[0]?.delta?.content || "";
-              if (delta) onDelta(delta);
+              if (delta) received(delta);
               const _rd2 = json.choices?.[0]?.delta?.reasoning_content || "";
               if (_rd2 && onReasoning) onReasoning(_rd2);
             } catch {}
@@ -1751,7 +1746,7 @@ function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReaso
         }
         tryToolEvent();
       }
-      onDone();
+      finish();
     },
   };
 }
@@ -1826,6 +1821,99 @@ async function autoTitle(userMsg, provider) {
    而且切过去还会把「主模型超时」这种假原因告诉用户。
    后者（超时/5xx/连接重置）才该切。 */
 const REJECT_STATUS = new Set([400, 413, 422, 451]);
+/* 2026-12-05：本地存储写不进去，不等于模型失败。
+   gateway 因为 state.db 拿不到写锁而中断本轮时，错误正文是
+   「No reply: the turn was stopped because session storage could not be written…」。
+   以前一律套上「所有模型均失败」，把本地故障说成模型故障 —— 主人照着去换模型、
+   换 key，全在错方向上花时间。这里单独认出来，单独定性。 */
+/* 2026-12-05：上游在流到一半时 502，会把错误页拼进正文流里。
+   实测（2026-12-05 21:12 那条）：一条 800 字的正常回答，从第 457 字节起
+   接了一整页「AI provider temporarily unavailable / Request ID / …」。
+   表现就是「错误页注入到了回复里面」，而且因为我上一版只判开头，漏掉了。
+
+   这里做两件事：
+     ① 把正文从错误页开始截掉 —— 那不是模型说的话；
+     ② 留一行短说明，不能静默截断：主人说过「我也没有看到降级提示」，
+        他需要知道这一轮尾部丢了东西。
+   判据用机器字段（UpstreamResponseCode + Request ID: req_），模型自己不会写这两个。 */
+const _INJECT_MARK = /\n*\s*(?:-{2,}\s*\n)?\s*(?:AI provider temporarily unavailable|UpstreamResponseCode\s*[:=]\s*\d+)/i;
+
+/* 2026-12-06（主人两次强调：「这种东西就不该入库」「你只从显示上来处理」）：
+   流式阶段就要认出来，不能等存完再去前端切尾巴。
+
+   两种形态分开处理：
+     ① 整条回答就是错误页（上游 502 直接顶替了回答）→ 一个字都不许发、不许存，
+        按失败换路。这个用 looksLikeUpstreamErrorText 判整段。
+     ② 真回答写完之后尾部被拼上错误页 → 只能等它到，到了就从拼接口截掉，
+        保留前面真实内容。截掉这件事本身要如实记录，但说明只进状态条，不进正文。 */
+const _UPSTREAM_HEADS = [
+  'ai provider temporarily unavailable',
+  'the ai provider failed to process your request',
+  'upstreamresponsecode',
+];
+/* 流式早判：头部还有可能是错误页吗（是就先扣住不发）。
+   一旦开头的字已经不可能接成错误页（比如「好，」「修复方案」），立刻放行 ——
+   不能傻等 400 字，那会让每一条正常回答都先卡一下。 */
+function couldBeUpstreamErrorHead(text) {
+  const t = String(text || '').replace(/^[#*_\s`>-]*/, '').toLowerCase();
+  if (!t) return true;                                   // 还没收到字，继续扣着
+  return _UPSTREAM_HEADS.some((h) => h.startsWith(t) || t.startsWith(h));
+}
+function stripInjectedUpstreamError(text, hasNext) {
+  const s = String(text || '');
+  const m = s.match(_INJECT_MARK);
+  if (!m || m.index <= 0) return { text: s, stripped: false };
+  const kept = s.slice(0, m.index).replace(/\s+$/, '');
+  if (!kept) return { text: s, stripped: false };   // 整段都是错误页，交给失败路径处理
+  /* 2026-12-06（主人：「你把它后面所有的内容都掐掉了，太暴力了吧」）：
+     只认「后面这一段确实是错误页」的情况，别拿一句话就砍掉半篇。
+     错误页必带的机器字段：UpstreamResponseCode / Request ID。 */
+  const tail = s.slice(m.index);
+  if (!/UpstreamResponseCode\s*[:=]\s*\d+/i.test(tail) && !/Request ID\s*:\s*req_/i.test(tail)) {
+    return { text: s, stripped: false };
+  }
+  if (tail.length > 4000) return { text: s, stripped: false };   // 错页都很短，长的说明是正常内容
+  /* 不再往正文里写「已剔除…」那句话：主人明确要求状态只进状态条，正文不许出现。
+     stripped=true 由调用方记进 statusbar / 日志。 */
+  return { text: kept, stripped: true, cut: s.length - kept.length };
+}
+/* 链路轨迹 → 一行隐藏标记，前端 splitSysMarkers 解析后塞进状态条。
+   格式刻意用正文里不可能出现的括号 ⟦⟧，且只在有失败路时才写。
+   注意：这行会进模型上下文历史，所以要短；名字截 24 字、原因截 40 字。 */
+/* 2026-12-05（主人指出的问题）：面板「模型 → 每次对话最多重试」写的是
+   agent.api_max_retries，但那是内核自己在用，monitor 一次都没读过 ——
+   同一件事两个旋钮，面板调了对我这边不生效。
+   这里把它读出来当「原路重试」的上限，一次配置管两边。
+   按 mtime 缓存，改完不用重启 monitor 也能生效。 */
+let _retryCfgCache = { mtime: 0, value: 3 };
+function apiMaxRetries() {
+  try {
+    const st = statSync(HERMES_CONFIG);
+    if (st.mtimeMs !== _retryCfgCache.mtime) {
+      const txt = readFileSync(HERMES_CONFIG, 'utf8');
+      const m = txt.match(/^agent:\s*\n(?:[ \t]+.*\n)*?[ \t]+api_max_retries:\s*(\d+)/m);
+      const v = m ? Number(m[1]) : 3;
+      _retryCfgCache = { mtime: st.mtimeMs, value: Number.isFinite(v) ? v : 3 };
+    }
+  } catch {}
+  return _retryCfgCache.value;
+}
+function looksLikeStorageError(text) {
+  return /session storage could not be written|session_persistence_failed|state\.db write lock|database is locked|disk is full|fix state\.db permissions/i.test(String(text || ''));
+}
+function streamLedger(sessionId, streamId, push) {
+  return createTurnLedger(streamId, turn => {
+    const cache = _streamResultCache.get(sessionId);
+    if (cache?.streamId === streamId) cache.turn = turn;
+    const session = getSession(sessionId);
+    const message = session?.messages.find(m => m._streamId === streamId);
+    if (message && turn.phase === 'running') {
+      message.turn = turn;
+      saveSession(session);
+    }
+    push({turn});
+  }, _turnStart.get(sessionId) || Date.now());
+}
 function isRejectedByProvider(e) {
   if (!e) return false;
   const st = Number(e.status || e.statusCode || 0);
@@ -1851,6 +1939,8 @@ async function chatRequest(provider, message, history, reqSignal, sessionId) {
   // 只在网关链路加；直连上游供应商时这个 header 无意义。
   if (isGateway && sessionId) {
     headers["X-Hermes-Session-Id"] = String(sessionId);
+    const generation = getSession(sessionId)?.compression?.task_id;
+    if (generation) headers["X-Hermes-Context-Generation"] = generation;
   }
   const upstream = await fetch(`${providerBase}/chat/completions`, {
       method: "POST",
@@ -2107,7 +2197,12 @@ function isAuthError(e) {
    但这个时限一过就该判「这条路不通」并切下一路，而不是继续干等。 */
 function firstByteTimeoutMs(provider) {
   const per = providerTimeoutMs(provider);
-  if (per > 0) return Math.min(per, 180000);
+  /* 2026-12-05：上限从 180s 提到 600s，跟面板那张卡对得上。
+     原来面板允许填到 3600、文案还写「留空＝按 10 分钟」，可这里是 min(per,180000)、
+     留空又只给 120s —— 填 600 会被静默压到 180，留空和填值都不是面板说的那样。
+     主人这次的超时就是被这个 60s→180s 的天花板卡住的（日志：两条备选各等满
+     1 分钟就放弃）。现在留空仍按 2 分钟（120s）走，填多少就按多少，最多 10 分钟。 */
+  if (per > 0) return Math.min(per, 600000);
   return 120000;
 }
 /* 流内静默窗口（2026-12-04）：已经吐过字之后，多久没新字才判「上游中途死了」。
@@ -2133,7 +2228,31 @@ function clarifyWaitMs() {
   } catch { return 12 * 60 * 1000; }
 }
 const activeChatStreams = new Map();
-let _chatCompress = null;   // /api/chat/compress 的懒加载实例（首次调用时建，复用并发锁）
+const _chatCompress = createChatCompress({
+  sessionsDir: SESSIONS_DIR, dataDir: DATA_DIR,
+  serverDir: dirname(fileURLToPath(import.meta.url)), log,
+  getHome: () => {
+    const profile = _cronProfileName();
+    return profile === 'default' ? DATA_DIR : join(DATA_DIR, 'profiles', safeId(profile));
+  },
+  active: id => activeChatStreams.has(id),
+  blocked: id => activeChatStreams.has(id) || panelChatQueue.list(id).some(j => j.status === 'pending' || j.status === 'running'),
+  commit(id, session, result, taskId) {
+    const at = Date.now();
+    const file = `${at}-${taskId}.json`;
+    const archive = join(compressedSessionDir(id), file);
+    const {removed, kept, before_tokens, after_tokens, model, usage, summary} = result;
+    const record = {at, removed, kept, before_tokens, after_tokens, model, usage, task_id: taskId, file};
+    atomicWriteJSON(archive, {...record, summary, messages: session.messages.slice(0, removed)});
+    try {
+      saveSession({...session, messages: [{...result.summary_message, ts: at}, ...session.messages.slice(removed)], compression: record});
+    } catch (error) {
+      unlinkSync(archive);
+      throw error;
+    }
+    return record;
+  },
+});
 // 2026-11-13：本轮开始时间（SSE/WS 两个入口各写一次），finalize 时折算 duration_ms 落盘，
 // 刷新后 msg-statusbar 才有真实耗时，不再靠前端内存里的 Date.now() 现算。
 const _turnStart = new Map();
@@ -2255,50 +2374,56 @@ function sweepZombieStreams(session) {
   return changed;
 }
 function finalizeAssistantMessage(sessionId, content, options = {}, streamId) {
-  if (streamId && _userStopped.has(streamId)) { _userStopped.delete(streamId); return; } // 改动4：用户已停止，收尾已由 /api/chat/stop 完成
+  /* 2026-12-07（主人第 12 条）：原来这一行在最前面，凡是「用户点过停止」的流，
+     收尾一律跳过 —— 结果停止那一轮降级到哪一路、链路里每一路为什么没成都丢了，
+     刷新后只剩一句「停止」。跳过收尾的初衷是防重复消息，那就只跳过写消息这件事，
+     会话级的结束事实（降级 label / 链路）仍然要留下。
+     判据：先把它们从 options 里摘出来记进 pending，真正写消息时再用。 */
+  const stopped = _userStopped.delete(streamId);
   try {
     const session = getSession(sessionId);
     if (!session) return;
-    // 从 systemOverride 提取角色名（格式：【专家角色】xxx\n 或 【专家角色】 xxx）
-    var _sender = "Hermes";
-    if (options.systemOverride) {
-      var _m = String(options.systemOverride).match(/【专家角色】\s*(.+)/);
-      if (_m && _m[1]) _sender = _m[1].trim().split(/\s|\n/)[0];
-    }
-    const msgs = session.messages;
-    // 幽灵修复（升级 0.21.149 后重打 2026-08-24）：优先按 streamId 定位自己的流式消息
-    let target = null;
-    if (streamId) {
-      for (let i = msgs.length - 1; i >= 0; i--) {
-        if (msgs[i].role === "assistant" && msgs[i]._streamId === streamId) { target = msgs[i]; break; }
+    const status = stopped ? 'interrupted' : (options.queueStatus || 'done');
+    const turn = options.ledger?.finish(status, options.errorDetail);
+    /* 压缩记账（2026-12-07）：正文里的隐藏标记抬进 turn.compactions，然后从正文剥掉。
+       即使 ledger 已 finish（turn 冻结），也补到 turn 对象上 —— 那是同一个引用，
+       会话 JSON 里能落盘，状态条展开区能读。 */
+    try {
+      const _compactions = _extractCompactions(content);
+      if (_compactions.length && turn) {
+        if (!Array.isArray(turn.compactions)) turn.compactions = [];
+        for (const row of _compactions) {
+          ((turn.compactions).push)({ at: Date.now(), ...row });
+        }
       }
+      if (content) content = _stripSysNotes(content);
+    } catch (e) {
+      log(`[finalize] compaction extract failed: ${e.message}`);
     }
+    let target = session.messages.find(m => m.role === 'assistant' &&
+      (m._streamId === streamId || m.turn?.id === streamId || (options.identity?.request_id && m.request_id === options.identity.request_id)));
+    if (!target && stopped) return;
     if (!target) {
-      const last = msgs[msgs.length - 1];
-      if (last && last.role === "assistant" && last._streaming && !last._streamId) { target = last; }
+      target = {role:'assistant', sender:'Hermes'};
+      session.messages.push(target);
     }
-    if (target) {
-      target.content = content;
-      target.ts = Date.now();
-      target.sender = target.sender || _sender;
-      if (options.identity) Object.assign(target, options.identity);
-      if (options.queueStatus) target.queue_status = options.queueStatus;
-      if (options.errorCode) target.error_code = options.errorCode;
-      /* 2026-11-13：把本轮真实耗时落盘，msg-statusbar 右侧时间刷新后仍然在。 */
-      const _t0 = _turnStart.get(sessionId);
-      if (_t0) { target.duration_ms = Math.max(0, Date.now() - _t0); target.finished_at = Date.now(); _turnStart.delete(sessionId); }
-      delete target._streaming;
-      delete target._streamId;
-      if (options.tools) target.tools = options.tools;
-    } else {
-      const msg = { role: "assistant", content, ts: Date.now(), sender: _sender, ...options.identity };
-      if (options.queueStatus) msg.queue_status = options.queueStatus;
-      if (options.errorCode) msg.error_code = options.errorCode;
-      const _t0n = _turnStart.get(sessionId);
-      if (_t0n) { msg.duration_ms = Math.max(0, Date.now() - _t0n); msg.finished_at = Date.now(); _turnStart.delete(sessionId); }
-      if (options.tools) msg.tools = options.tools;
-      msgs.push(msg);
+    if (!stopped) target.content = content;
+    Object.assign(target, options.identity, {ts:Date.now(), queue_status:status});
+    /* 停止的那一轮不重写正文，但压缩账仍要补上 —— 否则「压完就停」这一轮查不到谁压的 */
+    const _prevCompactions = Array.isArray(target.turn?.compactions) ? target.turn.compactions : [];
+    if (turn) { target.turn = turn; target.duration_ms = turn.ms; }
+    if (turn && _prevCompactions.length) {
+      const recorded = new Set((turn.compactions || []).map(row => row.id).filter(Boolean));
+      target.turn.compactions = _prevCompactions.filter(row => !row.id || !recorded.has(row.id)).concat(turn.compactions || []);
+    } else if (!turn && _prevCompactions.length) {
+      target.turn = {version: 1, id: streamId, startedAt: Date.now(), phase: status, attempts: [], compactions: _prevCompactions};
     }
+    if (options.errorCode) target.error_code = options.errorCode;
+    if (options.tools) target.tools = options.tools;
+    target.finished_at = target.ts;
+    delete target._streaming;
+    delete target._streamId;
+    _turnStart.delete(sessionId);
     if (options.title && session.title === "New Chat") {
       session.title = options.title;
     }
@@ -2319,9 +2444,58 @@ function finalizeAssistantMessage(sessionId, content, options = {}, streamId) {
    原来只定义在 SSE 那个函数里，WS 路径一调用就是 ReferenceError
    —— 报成「流式处理异常中断: hasRealReply is not defined」，把本来要降级的轮次直接打死。 */
 const SYS_NOTE_RE = /^[ \t]*>?[ \t]*(?:📦[ \t]*)?\*{0,2}本会话已自动压缩\*{0,2}（更早对话已归档[^）\n]*）[ \t]*$/gm;
+
+/* 2026-12-07（主人：胶囊不要了，写进记录，写清用什么模型压的）：
+   内核不再往正文插「📦 本会话已自动压缩」，改插一行隐藏标记
+   `<!--hermes-compaction {"provider":..,"model":..,"beforeTokens":..}-->`。
+   收尾时把它从正文里摘干净，抬成 turn.compactions 的一条结构化记录
+   （谁压的 / 哪个模型 / 压前多少 token / 多久 / 为什么触发），
+   所以面板上没有胶囊，会话 JSON 和状态条展开区里有账可查。 */
+const COMPACTION_MARK_RE = /<!--\s*hermes-compaction\s*(\{[\s\S]*?\})\s*-->/g;
+function _extractCompactions(text) {
+  const rows = [];
+  if (!text) return rows;
+  for (const m of String(text).matchAll(COMPACTION_MARK_RE)) {
+    let info = null;
+    try { info = JSON.parse(m[1]); } catch { info = null; }
+    if (info && typeof info === 'object') rows.push(info);
+    else rows.push({});           // 标记在、内容坏了：至少记下「压过一次」
+  }
+  return rows;
+}
+function _stripSysNotes(text) {
+  if (!text) return text;
+  return String(text)
+    .replace(COMPACTION_MARK_RE, '')
+    .replace(SYS_NOTE_RE, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/* 2026-12-07：压缩标记是给收尾用的隐藏账，不许在流式过程中透到用户眼前。
+   追加 delta 时不光判断头部错误页，还要把还没闭合的 `<!--hermes-compaction ...-->`
+   整段扣住；闭合的整段直接吞掉（不入 fullReply 的可见部分，但保留原始 fullReply
+   供 finalize 提取）。返回要推给前端的可见增量。 */
+const _COMPACTION_OPEN_RE = /<!--\s*hermes-compaction[\s\S]*?(?:-->|$)/g;
+function _visibleDelta(fullSoFar, delta) {
+  if (!delta) return delta;
+  if (!/<!--[\s\S]*$/.test(fullSoFar + delta)) return delta;
+  // 有未闭合的注释开头 → 整段扣住，等它闭合再说
+  const comb = fullSoFar + delta;
+  const idx = comb.lastIndexOf('<!--');
+  if (idx >= 0 && comb.indexOf('-->', idx) < 0) return '';
+  return delta.replace(_COMPACTION_OPEN_RE, '');
+}
+
 function _hasRealReply(text) {
   if (!text) return false;
-  return String(text).replace(SYS_NOTE_RE, "").replace(/[\s>]*/g, "").length > 0;
+  /* 2026-12-07：新的隐藏压缩标记也必须算系统噪音。否则「压完模型一个字没说」
+     和 12:33:35 那轮是同一个死法 —— fullReply 非空 → 判定「已有可见文字」→
+     备选一次都不试，用户等 456 秒拿到空回复。 */
+  return String(text)
+    .replace(COMPACTION_MARK_RE, "")
+    .replace(SYS_NOTE_RE, "")
+    .replace(/[\s>]*/g, "").length > 0;
 }
 
 function createChatStream(sessionId, message, reqSignal, systemOverride, modelOverride) {
@@ -2338,12 +2512,14 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
         try { controller.enqueue(enc.encode(`event: ${ev}\ndata: ${data}\n\n`)); }
         catch {}
       };
-      const sendJSON = (obj) => send(JSON.stringify(obj));
+      let ledger;
+      const sendJSON = obj => { if (obj.delta?.trim()) ledger?.received(); send(JSON.stringify(obj)); };
       const decoder = new TextDecoder();
 
       // 检查流结果缓存：如果同一会话的 WS 流正在运行或已完成，复用结果
       const cached = _streamResultCache.get(sessionId);
       if (cached) {
+        if (cached.turn) sendJSON({turn:cached.turn});
         if (cached.status === 'done') {
           log(`[SSE] cache hit (done) session=${sessionId}, reply len=${cached.reply.length}`);
           if (cached.reply) {
@@ -2375,6 +2551,7 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
             // 超长兜底：最多等 10 分钟
             setTimeout(() => { clearInterval(checkAlive); resolve(null); }, 10 * 60 * 1000);
           });
+          if (result?.turn) sendJSON({turn:result.turn});
           if (result && result.status === 'done') {
             log(`[SSE] cache wait done session=${sessionId}, reply len=${result.reply.length}`);
             if (result.reply) {
@@ -2406,9 +2583,16 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
         }
       }
 
+      if (_chatCompress.isRunning(sessionId)) {
+        sendJSON({error:"会话正在压缩，请压缩结束后再发送", done:true});
+        controller.close();
+        return;
+      }
       const stopCtrl = new AbortController();
       activeChatStreams.set(sessionId, stopCtrl);
       _turnStart.set(sessionId, Date.now());
+      /* 2026-12-07（第 12 条第三次）：SSE 路径同样清残留，理由见 WS 入口。 */
+
 
       const keepaliveTimer = setInterval(() => {
         try { controller.enqueue(enc.encode(`: keepalive\n\n`)); } catch {}
@@ -2445,10 +2629,8 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
         const cfg = await getChatConfig();
         const allProviders = resolveChatProviders(cfg, modelOverride);
 
-        // 智能上下文：保留首条用户消息 + 按模型窗口装历史（2026-12-01：原来写死「最近 200 条」，
-        // 长会话早期消息永远不发出去，进度条也跟着卡死）
-        const _win = contextWindowOf(allProviders);
-        const history = buildChatHistory(session, (systemOverride ? systemOverride + "\n\n" : "") + UI_CAPABILITIES_PROMPT, 200, { tokenBudget: Math.floor(_win * 0.72) });
+        // The gateway owns route-dependent context preparation.
+        const history = buildChatHistory(session, (systemOverride ? systemOverride + "\n\n" : "") + UI_CAPABILITIES_PROMPT);
 
         // 改动3（2026-09-21）：长任务先推占位消息，让用户知道模型在思考（deepseek 单请求 40-50s 不吐字）
         checkpointAssistantMessage(sessionId, "开始处理…", streamId, undefined, replyIdentity);
@@ -2471,23 +2653,60 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
 
         let rejectedByProvider = false;
         let lastProviderError = null;
+        /* 2026-12-06：本轮最终用的是第几路（0=主路，>0=真的换过路）。
+           循环变量 i 出了 for 就没了，所以单独记一个，收尾时落盘降级事实。 */
+        let usedIdx = -1;
         let authFailedProvider = null;
+        /* 2026-12-06：续写标记（同 WS 路径）。上一路跑过工具、出了半截正文、
+           尾巴被塞错误页时，下一路不清空 fullReply，接着往下写，不重放工具。
+           SSE 侧以前完全没有这个变量，所以「跑过工具 + 错误页」只会静默收尾。 */
+        let _resumeFrom = "";
+        /* 2026-12-06（主人指出）：上游会把 502 错误页当正文流下来（HTTP 200）。
+           以前只在收尾剔除 → 前端在流式过程中已经把整页错误页画进气泡了。
+           推送前先扣住头部：认出是错误页就整段吞掉，攒够 360 字没问题才放行。 */
+        let _headGate = true;
+        let _headHeld = "";
+        let _errPageHead = false;
+        let _tailCut = false;         // 中途截过尾巴后，后续 delta 一律不再转发
+        /* 2026-12-06：降级有两个来源，缺一不可。
+           ① monitor 自己换路：网关回 !upstream.ok（403 等），catch 里 continue
+              到下一路 —— usedIdx 已是命中那一路。实测 06:19 那轮 ZeroAPI 403
+              → 8YES 成功，走的就是这条。
+           ② Python 内核自己换 provider：网关已回 200 正常流，monitor 循环
+              没动、usedIdx 停在 0 —— 只能靠内核 _fallback_hit 经收尾 chunk
+              下发的 _sseDegraded。
+           收尾时两条取其一：内核给的优先（它知道真实的 provider/model），
+           没有再用 usedIdx > 0 判 monitor 自己换过路。 */
+        /* 2026-12-07（第 12 条第三次）：SSE 分支也要有账本 —— 之前只有 WS 支有，
+           这条路上换过几次路、每路为什么没成，收尾时一个字段都落不下去。 */
+        ledger = streamLedger(sessionId, streamId, sendJSON);
+
+        /* 2026-12-06（主人指出 N 路各打一点）：usedIdx 只记「第一路出字的路号」，
+           覆盖不了「第 0 路先吐字再失败、后面几路也各吐一点」这种。改用两个集合事实：
+           typedIdxs = 真正吐过字的路号；okIdx = 最终成功收尾的那一路。
+           判降级 = 成功路不是 0，或者出过字的路不止一条。 */
+        const typedIdxs = [];
+        let okIdx = -1;
         for (let i = 0; i < allProviders.length; i++) {
           const provider = allProviders[i];
           const isFallback = i > 0;
+          _headGate = true; _headHeld = ""; _errPageHead = false; _tailCut = false;   // 每路重来
           if (isFallback) {
-            sendJSON({ info: `主模型超时，切换备选: ${provider.name}...` });
+            /* 2026-12-07（第 12 条第三次）：与 WS 侧同一判据 —— 换路必留证。 */
+
+            sendJSON({ turn_progress: true, info: `主模型超时，切换备选: ${provider.name}...` });
           }
           /* 2026-12-04：换路重写前必须清空上一路已经吐出的半截正文和工具事件，
              否则新一路的内容会接在旧半截后面，主人看到的是一段拼尸。
              只在「确实要重写」时清（i>0 且上一路 failed 过），第一路不动。 */
           if (isFallback) {
-            fullReply = "";
+            /* 2026-12-06：与 WS 侧同一条判据 —— 续写清空就等于把已写好的全扔了。 */
+            fullReply = _resumeFrom || "";
             responseTools = [];
           }
 
           try {
- 
+
             /* 2026-12-02：每路一套独立控制器。
                原来是循环外一个 timeoutController，超时 abort 后 signal 永久 aborted，
                下一路拿着同一条已废的 signal 去请求 —— 看着切了，实际下一路必失败。
@@ -2496,15 +2715,74 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
             const signal = combineSignals([timeoutController.signal, stopCtrl.signal]);
             const firstByteMs = firstByteTimeoutMs(provider);
 
+            ledger.start(provider.name || provider.model, i);
+
             const upstream = await chatRequest(provider, normalizedMessage, history, signal, sessionId);
             {const linked=getSession(sessionId);if(linked&&recordGatewaySession(linked,upstream,{streamId}))saveSession(linked);}
 
             hadToolCalls = false;
             let usageReported = false;
             const localParser = createSSEParser(
-              (delta) => { fullReply += delta; sendJSON({ delta }); },
-              () => {},
-              (err) => { requestError = err; sendJSON({ error: err }); },
+              (delta) => {
+                /* 2026-12-06：这一路真的出字了 → 记下路号（可能多路都出过字）。 */
+                if (usedIdx < 0) usedIdx = i;
+                if (!typedIdxs.includes(i)) typedIdxs.push(i);
+                /* 2026-12-06：错误页不许透传到前端。先扣住头部，认出即吞。 */
+                if (_errPageHead) return;
+                /* 同 WS：已经发过字就永久关闸，绝不动已显示内容。 */
+                if (fullReply) _headGate = false;
+                /* 同 WS：回答中途被拼上错误页 → 只截尾巴，正文不丢。 */
+                if (!_headGate && !_tailCut) {
+                  const _comb = fullReply + delta;
+                  const _mm = _comb.match(_INJECT_MARK);
+                  if (_mm && _mm.index > 0) {
+                    const _tail = _comb.slice(_mm.index);
+                    if (_tail.length <= 4000 &&
+                        /(?:UpstreamResponseCode\s*[:=]\s*\d+|Request ID\s*:\s*req_)/i.test(_tail)) {
+                      const _kept = _comb.slice(0, _mm.index);
+                      const _add = _kept.slice(fullReply.length);
+                      if (_add) sendJSON({ delta: _add });
+                      fullReply = _kept;
+                      _tailCut = true; _errPageHead = true;
+                      log(`[SSE] "${provider.name}" 尾部被拼进错误页，已截断 ${_tail.length} 字 session=${sessionId}`);
+                      return;
+                    }
+                  }
+                }
+                if (_headGate) {
+                  _headHeld += delta;
+                  if (looksLikeUpstreamErrorText(_headHeld)) {
+                    _errPageHead = true;
+                    requestError = `上游把 502 错误页当正文流下来（HTTP 200）：${_headHeld.slice(0, 120)}`;
+                    log(`[SSE] "${provider.name}" 流到错误页，已整段拦下 session=${sessionId}`);
+                    fullReply = "";
+                    return;
+                  }
+                  /* 2026-12-06：开头已经不是错误页可能的开头（比如「好，」「修复方案」）
+                     就立刻放行。原来只按 360 字放行 —— 短回答会整条扣在闸门里，
+                     流结束时一个字都没发出去，最后存成「模型没有返回内容」。 */
+                  if (!couldBeUpstreamErrorHead(_headHeld)) {
+                    const _out = _headHeld; _headHeld = ""; _headGate = false;
+                    fullReply += _out; sendJSON({ delta: _out });
+                    return;
+                  }
+                  if (_headHeld.length >= 360) {
+                    const _out = _headHeld; _headHeld = ""; _headGate = false;
+                    fullReply += _out; sendJSON({ delta: _out });
+                  }
+                  return;
+                }
+                fullReply += delta;
+                { const _vis = _visibleDelta(fullReply.slice(0, -delta.length), delta); if (_vis) sendJSON({ delta: _vis }); }
+              },
+              () => {
+                /* 2026-12-06：短回答不足 360 字，闸门永远攒不满 —— 收尾必须放行。 */
+                if (_headGate && _headHeld && !_errPageHead) {
+                  const _o = _headHeld; _headHeld = ""; _headGate = false;
+                  fullReply += _o; sendJSON({ delta: _o });
+                }
+              },
+              (err) => { requestError = err; ledger.problem(err); },
               (toolEvent) => {
                 hadToolCalls = true;
                 try {
@@ -2531,6 +2809,24 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
               },
               (r) => { sendJSON({ reasoning: r }); },
               (clarifyEvent) => { sendJSON({ clarify: clarifyEvent }); },
+              /* 降级事实（2026-12-06）：网关按内核 _fallback_hit 下发，原样存下，
+                 收尾时落盘。不看文案、不看谁先回调。
+                 同时写会话级表：点停止时局部变量已经读不到了，只有这张表能让
+                 停止的那一轮也留下胶囊（主人：「停止后连状态胶囊都没有了」）。 */
+              (deg) => {
+                if (deg && deg.chain_index) {
+
+
+                  /* 2026-12-07（第 12 条第三次）：与 WS 侧同一判据，见那段说明。 */
+                  if (ledger.turn.attempts.at(-1)?.route !== 'kernel:' + deg.chain_index) {
+                  const _rs = ({ auth: '凭证失效 401/403', billing: '额度不足 402', rate: '上游限流', timeout: '超时', overload: '上游过载' })[String(deg.reason || '')] || ('内核换路' + (deg.reason ? '：' + deg.reason : ''));
+                  ledger.problem(_rs);
+                  ledger.start(deg.name || deg.model || '备选', 'kernel:' + deg.chain_index);
+                  }
+                }
+              },
+              stickerPublicationForSession(sessionId),
+              (info) => ledger.compact(info),
             );
 
             const reader = upstream.body.getReader();
@@ -2606,7 +2902,9 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
             // SSE 流内错误事件（如 gateway "No inference provider configured"）仅在
             // 已产出内容时可忽略；空回复 + error 事件 → 保留 requestError，
             // 让下方错误分支展示真实原因，避免 UI 显示误导性的「(Gateway 连接失败)」
+            if (!hasRealReply() && !hadToolCalls && !stopCtrl.signal.aborted) throw Error(requestError || '返回空内容（HTTP 200 无正文）');
             if (fullReply || !requestError) requestError = null;
+            okIdx = i;   // 2026-12-06：记下最终成功收尾的那一路，收尾判降级用
             break;
 
           } catch (e) {
@@ -2615,6 +2913,8 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
                说清「是模型那边拒了」还是「压根没连上」，也没法据此决定要不要切下一路。
                现在把 HTTP 状态挂在 error 上，交给统一的 classifyProviderError 归类。 */
             const errMsg = e.message || String(e);
+            if (stopCtrl.signal.aborted) break;
+            ledger.problem(errMsg);
             e.status = e.status || e.statusCode || 0;
             log(`Chat provider "${provider.name}" failed: status=${e.status || '-'} ${errMsg}`);
             requestError = errMsg;
@@ -2633,7 +2933,7 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
                主人看到的就是连续「第 N 次超时」。 */
             if (isAuthError(e)) {
               authFailedProvider = provider.name;
-              sendJSON({ info: `「${provider.name}」凭证失效（HTTP ${e.status || 'auth'}），立即切下一路` });
+              sendJSON({ turn_progress: true, info: `「${provider.name}」凭证失效（HTTP ${e.status || 'auth'}），立即切下一路` });
               if (!hasRealReply()) { /* 没有正文才能安全换路 */ }
               continue;
             }
@@ -2645,12 +2945,12 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
                两者区别就在这：一个还有救（保留），一个没救（必须换）。 */
             if (e.idleTimeout && hasRealReply()) {
               log(`[SSE] 流内静默超时但已有正文，按主人定策换下一路重写 session=${sessionId}`);
-              sendJSON({ info: `「${provider.name}」吐了一半后静默，换下一路重写` });
+              sendJSON({ turn_progress: true, info: `「${provider.name}」吐了一半后静默，换下一路重写` });
               continue;
             }
             if (e.firstByteTimeout && hasRealReply()) break;
-            if (isFallback) sendJSON({ info: `备选 "${provider.name}" 失败: ${errMsg}` });
-            else sendJSON({ info: `主路 "${provider.name}" 失败（${errMsg}），切换下一路` });
+            if (isFallback) sendJSON({ turn_progress: true, info: `备选 "${provider.name}" 失败: ${errMsg}` });
+            else sendJSON({ turn_progress: true, info: `主路 "${provider.name}" 失败（${errMsg}），切换下一路` });
           }
         }
         clearInterval(checkpointInterval);
@@ -2658,6 +2958,10 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
         /* 2026-12-01：给「主模型被拒、没换备选」留一句正文。原来失败就只剩
            `(请求失败: ...)` 或干脆空回复，主人无从判断是内容被拒还是服务挂了。
            走 chip 而不是全靠正文：tabs.js 的 splitSysMarkers 会抽成「本轮被拒」。 */
+        if (stopCtrl.signal.aborted) {
+          finalizeAssistantMessage(sessionId,fullReply,{queueStatus:'interrupted',errorDetail:'执行已中断',identity:replyIdentity,tools:interruptPendingTools(responseTools),ledger},streamId);
+          send('[DONE]','end'); cleanup(); controller.close(); return;
+        }
         if (requestError !== null) {
           if (_isStale(sessionId, myGen)) {
             log(`[SSE] stale stream discarded session=${sessionId} gen=${myGen}`);
@@ -2672,12 +2976,29 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
             : (authFailedProvider && !hasRealReply())
               ? `「${authFailedProvider}」的凭证已失效（HTTP ${(lastProviderError && lastProviderError.status) || 401}），这一路直接跳过。后面几路也没能给出回复 —— 去面板「模型」里把这一路的 API Key 换成可用的，或者把主模型切到正常的那条线。`
               : null;
-          const partialContent = fullReply || failText || `(请求失败: ${requestError})`;
-          finalizeAssistantMessage(sessionId, partialContent, { tools: interruptPendingTools(responseTools), systemOverride, identity: replyIdentity }, streamId);
-          sendJSON({ error: rejectedByProvider ? `本轮被供应商拒绝（HTTP ${(lastProviderError && lastProviderError.status) || 400}），未切换备选` : `所有模型均失败: ${requestError}` });
+          /* 2026-12-05：存储失败单独定性。本地会话写不进去不是模型的问题 ——
+             这时候说「所有模型均失败」，主人会去换模型换 key，全在错方向上折腾。 */
+          const _storage = looksLikeStorageError(requestError);
+          const _storageText = `本地会话写入失败（不是模型问题）：state.db 写不进去，这一轮没法存档，所以停下了。常见原因是磁盘满、或者别的进程长时间占着库的写锁。清出空间或稍等后重发即可。原文：${requestError}`;
+          /* 同上：上游可能把错误页拼进正文，存库前剔掉并留说明 */
+          {
+            const _st2 = stripInjectedUpstreamError(fullReply, 1 < allProviders.length);
+            if (_st2.stripped) {
+              log(`[Chat] SSE "…" 正文尾部被拼进上游错误页，已剔除 ${fullReply.length - _st2.text.length} 字 session=${sessionId}`);
+              fullReply = _st2.text;
+            }
+          }
+          const partialContent = fullReply || '';
+          /* 关键：原来这里没传 queueStatus/errorCode，存进库的消息没有结构化状态，
+             前端 turnEndState 认不出来 → 状态条（⏱/⚠ + 时长）根本不渲染，只剩一句正文。
+             补上之后，界面上会出现和超时中断同款的状态条。 */
+          /* 2026-12-06：这条分支也要带降级事实 —— 否则「主路挂掉、内核换备用也挂掉」
+             这类轮次的胶囊仍然丢。同样只认内核给的字段。 */
+          finalizeAssistantMessage(sessionId, partialContent, { tools: interruptPendingTools(responseTools), systemOverride, identity: replyIdentity, queueStatus:'failed', errorCode: _storage ? 'storage_write_failed' : (idleTimedOut ? 'provider_timeout' : 'provider_error'), errorDetail: _storage ? _storageText : (failText || requestError), ledger }, streamId);
+          sendJSON({ error: _storage ? _storageText : (rejectedByProvider ? `本轮被供应商拒绝（HTTP ${(lastProviderError && lastProviderError.status) || 400}），未切换备选` : `所有模型均失败: ${requestError}`) });
           // SSE 路径也写入缓存
           const sseCache = _streamResultCache.get(sessionId) || { status: 'error', reply: '', tools: [], error: '', waiters: [] };
-          sseCache.status = 'error'; sseCache.error = requestError; sseCache.reply = fullReply; sseCache.msgFp = myFp;
+          sseCache.turn = ledger?.turn; sseCache.status = 'error'; sseCache.error = requestError; sseCache.reply = fullReply; sseCache.msgFp = myFp;
           _streamResultCache.set(sessionId, sseCache);
           sseCache.waiters.forEach(w => w(sseCache)); sseCache.waiters = [];
           _cacheCleanup(sessionId);
@@ -2693,7 +3014,10 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
         if (idleTimedOut && fullReply) {
           _assistantContent = fullReply + "\n\n> *（这条回复在生成过程中长时间无响应，已被中断）*";
         }
-        finalizeAssistantMessage(sessionId, _assistantContent, { tools: idleTimedOut ? interruptPendingTools(responseTools) : responseTools, systemOverride, identity: replyIdentity }, streamId);
+        /* 2026-12-06：降级判据统一走 _degradeFact（单一出处，见函数定义处）。
+           覆盖「N 路各打一点」：成功路 > 0 或出过字的路不止一条，都算降级。 */
+
+        finalizeAssistantMessage(sessionId, _assistantContent, { tools: idleTimedOut ? interruptPendingTools(responseTools) : responseTools, systemOverride, identity: replyIdentity, queueStatus: stopCtrl.signal.aborted || idleTimedOut ? 'interrupted' : 'done', ledger }, streamId);
 
         // 修复（2026-10-18）：getSession() 每次都从磁盘读新对象，本函数里的局部 session
         // 只装了自己 push 的那条用户消息（length=1）；助手消息是 finalizeAssistantMessage
@@ -2715,7 +3039,7 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
           log(`[SSE] stale stream skip cache session=${sessionId} gen=${myGen}`);
         } else {
           const sseCache2 = _streamResultCache.get(sessionId) || { status: 'done', reply: '', tools: [], error: '', waiters: [] };
-          sseCache2.status = 'done'; sseCache2.reply = fullReply; sseCache2.tools = responseTools; sseCache2.msgFp = myFp;
+          sseCache2.turn = ledger?.turn; sseCache2.status = 'done'; sseCache2.reply = fullReply; sseCache2.tools = responseTools; sseCache2.msgFp = myFp;
           _streamResultCache.set(sessionId, sseCache2);
           sseCache2.waiters.forEach(w => w(sseCache2)); sseCache2.waiters = [];
           _cacheCleanup(sessionId);
@@ -2727,7 +3051,7 @@ function createChatStream(sessionId, message, reqSignal, systemOverride, modelOv
         if (_isStale(sessionId, myGen)) {
           log(`[SSE] stale stream error ignored session=${sessionId} gen=${myGen}`);
         } else {
-          if (fullReply || responseTools.length) finalizeAssistantMessage(sessionId, (fullReply || "（已执行工具，未生成文字回复）") + "\n\n(流式处理异常中断: " + e.message + ")", { tools: interruptPendingTools(responseTools), systemOverride, identity: replyIdentity }, streamId);
+          if (ledger || fullReply || responseTools.length) finalizeAssistantMessage(sessionId, fullReply || (responseTools.length ? "（已执行工具，未生成文字回复）" : ""), { tools: interruptPendingTools(responseTools), systemOverride, identity: replyIdentity, queueStatus:'failed', errorDetail: String(e.message || e), ledger }, streamId);
           sendJSON({ error: e.message });
           const sseCache3 = _streamResultCache.get(sessionId) || { status: 'error', reply: '', tools: [], error: '', waiters: [] };
           sseCache3.status = 'error'; sseCache3.error = e.message; sseCache3.reply = fullReply || ''; sseCache3.msgFp = myFp;
@@ -2753,6 +3077,7 @@ function createWaitStream(sessionId, cacheEntry) {
       const finish = () => { try { controller.enqueue(enc.encode("data: [DONE]\n\n")); controller.close(); } catch {} };
       const waiter = (result) => {
         try {
+          if (result?.turn) send({turn:result.turn});
           if (result && result.status === 'done' && result.reply) {
             const chunkSize = 200;
             (async () => {
@@ -2789,6 +3114,7 @@ function createReplayStream(cacheEntry) {
     start(controller) {
       const send = (data) => { try { controller.enqueue(enc.encode("data: " + JSON.stringify(data) + "\n\n")); } catch {} };
       const finish = () => { try { controller.enqueue(enc.encode("data: [DONE]\n\n")); controller.close(); } catch {} };
+      if (cacheEntry.turn) send({turn:cacheEntry.turn});
       const reply = cacheEntry.reply || "";
       const chunkSize = 200;
       (async () => {
@@ -2812,7 +3138,8 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
   const replyIdentity = execution.snapshot?.identity || sessionIdentity(sessionId, systemOverride);
   if (execution.requestId) replyIdentity.request_id = execution.requestId;
   systemOverride = execution.snapshot?.system ?? sessionSystem(sessionId, systemOverride || "");
-  const sendJSON = (obj) => { try { ws.send(JSON.stringify(obj)); } catch {} };
+  let ledger;
+  const sendJSON = obj => { if (obj.delta?.trim()) ledger?.received(); try { ws.send(JSON.stringify(obj)); } catch {} };
   // 竞态修复（2026-08-24）：WS 路径补 streamId（与 createChatStream 一致）——checkpoint/finalize 只更新自己的流式消息
   const streamId = `${sessionId}:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
   const myGen = _streamGenMap.get(sessionId) || 0;
@@ -2821,6 +3148,7 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
   // 如果有，等待已有流完成并返回缓存结果，避免重复请求 LLM
   const existingCache = _streamResultCache.get(sessionId);
   if (existingCache) {
+    if (existingCache.turn) sendJSON({turn:existingCache.turn});
     if (existingCache.status === 'done') {
       log(`[WS] cache hit (done) session=${sessionId}, sending cached result`);
       // 直接发送缓存的完整结果
@@ -2855,6 +3183,7 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
         }, 1000);
         setTimeout(() => { clearInterval(_push); resolve(null); }, 60000);
       });
+      if (result?.turn) sendJSON({turn:result.turn});
       if (result && result.status === 'done') {
         log(`[WS] cache wait done session=${sessionId}, reply len=${result.reply.length}`);
         const _full = result.reply || "";
@@ -2896,6 +3225,10 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
     return;
   }
 
+  if (_chatCompress.isRunning(sessionId)) {
+    sendJSON({error:"会话正在压缩，请压缩结束后再发送", done:true});
+    return;
+  }
   const stopCtrl = new AbortController();
   const abortExecution = () => stopCtrl.abort(execution.signal?.reason);
   execution.signal?.addEventListener('abort', abortExecution, {once:true});
@@ -2903,6 +3236,10 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
   ws.data.stopCtrl = stopCtrl;
   activeChatStreams.set(sessionId, stopCtrl);
   _turnStart.set(sessionId, Date.now());
+  /* 2026-12-07（第 12 条第三次）：上一轮没收尾的降级事实不许粘到这一轮。
+     停止/中断的轮次不进 finalize 的读取分支，表里那条就留着了 ——
+     下一轮明明一路没换，状态条却写着「8YES 接的」，比不显示更乱。 */
+
   wsClients.set(sessionId, ws);
   sendJSON({ info: '正在思考…' });
 
@@ -2961,9 +3298,8 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
        加这行以后 hermes.log 直接看得到本次是几条候选、都是谁。 */
     log(`[Chat] 候选链 ${allProviders.length} 条: ${allProviders.map((p,ix)=>`${ix}:${p.name}/${p.model}`).join(' → ')}${modelOverride?' (会话已选模型)':''}`);
 
-    // 智能上下文：保留首条用户消息 + 按模型窗口装历史（2026-12-01：写死 200 条会让长会话失忆）
-    const _win = contextWindowOf(allProviders);
-    const history = buildChatHistory(session, (systemOverride ? systemOverride + "\n\n" : "") + UI_CAPABILITIES_PROMPT, 200, { tokenBudget: Math.floor(_win * 0.72) });
+    // The gateway owns route-dependent context preparation.
+    const history = buildChatHistory(session, (systemOverride ? systemOverride + "\n\n" : "") + UI_CAPABILITIES_PROMPT);
 
     // 改动3（2026-09-21）：长任务先推占位消息
     checkpointAssistantMessage(sessionId, "开始处理…", streamId, undefined, replyIdentity);
@@ -3015,11 +3351,45 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
     };
     /* 记下最终是哪一路答完的：>0 说明中途切过，正文末尾要留一句降级事实 */
     let usedIdx = -1;
+    /* 2026-12-06（主人指出 N 路各打一点）：与 SSE 侧同一判据。
+       typedIdxs = 真正吐过字的路号（可能多路）；okIdx = 最终成功收尾的那一路。 */
+    const typedIdxs = [];
+    let okIdx = -1;
+    /* 2026-12-06：WS 侧降级事实，只由内核 _fallback_hit 填（同 SSE）。
+       必须声明在循环外 —— 收尾处的 _wsDeg 在循环之后读它。 */
+
+    /* 2026-12-05（主人要求）：这一轮试过哪几条路、每条为什么失败，只躺在日志里，
+       界面上完全看不到 —— 他原话「为什么是日志才有内容」。
+       这里把失败过的每一路记下来，收尾时写成一行隐藏标记，由前端塞进状态条。 */
+    /* 2026-12-07（主人第 12 条）：「过程中出现的问题也要在过程中看到」。
+       每次记账都同时推给前端一条 hop，链路只有这一个出口（实现在 createChainLedger）。 */
+    ledger = streamLedger(sessionId, streamId, sendJSON);
+    /* 2026-12-05（主人要求）：中转站是间歇性抖的（同一请求我压过 200/400/200+错误页三种结果），
+       所以遇到错误页的正确处理是「原路重试」，而不是换模型 —— 他说切换是下下策。
+       每路最多试 3 次（首次 + 2 次重试）。 */
+    const _routeTries = new Map();
+    /* 2026-12-06：续写标记。上一路跑过工具、又给出半截正文、尾巴被塞错误页时，
+       把它已经写出来的正文存在这里；下一路不清空 fullReply，而是接着写。
+       为什么不用「让它从头重答」：跑过工具的轮次，工具已经在本机落了副作用，
+       重跑 = 重复执行。内核会话里工具结果已经在（X-Hermes-Session-Id 透传），
+       带半截正文过去等价于用户手动发「继续」，不重放工具。
+       只有 monitor 自己的变量可信：内核 _fallback_hit 不知道「续写还是重写」。 */
+    let _resumeFrom = '';
+    /* 续写时 fullReply 里预先装着上一路的半截正文。这些字前端早就渲染过了，
+       绝不能当 delta 再发一遍 —— 否则气泡里会重复一大段。
+       判据：本次累积长度 <= _resumeFrom.length 的增量一律不转发。 */
+    let _resumeReplay = 0;
+    /* 每次重试前的「最好一版」，重试用尽时交最长的，避免越赌越短 */
+    const _bestPartial = new Map();
     /* 2026-12-01：与 SSE 路径对齐。供应商主动拒（HTTP 400/413/422/451）不该换备选
        —— 换一路同样的内容照样被拒，还会让主人以为是主模型超时。 */
     let rejectedByProvider = false;
     let lastProviderError = null;
     let authFailedProvider = null;
+    /* 2026-12-06（主人定，推翻 activeIdx 方案）：降级事实只能由内核给。
+       主路 401/403 在 Python 内核里就被捕获并换 provider 重试了，网关回给
+       monitor 的是 200 正常流 —— 这里的循环根本不会走到第 2 路，任何基于
+       循环下标的判据都恒为 0。唯一真源是内核 _fallback_hit，见 _wsDegraded。 */
     for (let i = 0; i < allProviders.length; i++) {
       if (stopCtrl.signal.aborted) break;
       const provider = allProviders[i];
@@ -3027,12 +3397,17 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
       /* 2026-12-04：换路重写前清空上一路的半截正文与工具事件，原因同 SSE 路径 ——
          不清就是两段内容首尾相接，主人看到的是拼尸。 */
       if (isFallback) {
-        fullReply = "";
+        /* 2026-12-06：续写模式不清空。上一路跑过工具、吐出半截正文、尾巴被塞错误页，
+           这一路要接着往下写 —— 清空就等于把已经写好的全扔了，主人还得重看一遍。
+           其它情况（没跑过工具 / 没有正文字）照旧清空，防两段内容首尾相接的拼尸。 */
+        if (_resumeFrom) {
+          fullReply = _resumeFrom;
+        } else {
+          fullReply = "";
+        }
         responseTools = [];
       }
-      /* 超时切到下一路这句必须留得住：以前它只是流头一句 info，备选一开始吐字就
-         被前端清空，主人永远看不到换成了谁。前端把它折成 chip，这里只管发一次。 */
-      if (isFallback) sendJSON({
+      if (isFallback) sendJSON({ turn_progress: true,
         info: `主模型超时，切换备选: ${provider.name}...`,
         /* 2026-12-01：另带一个结构化字段。名字里带 "·"、"/"（如
            ZeroAPI · DeepSeek官转 0.4x/deepseek-flash），前端靠正则从这句话里
@@ -3043,13 +3418,40 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
 
       let timeoutTimer;
       timedOutByTimer = false;
-      /* 2026-12-01：主人要「在面板主模型与回退里设超时」。判据是
-         providers.<id>.request_timeout_seconds（面板卡片本来就有这一栏，
-         monitor 一直没读）。读不到就退回 PROVIDER_TIMEOUT_MS（10 分钟）。 */
+      /* 2026-12-04：idleTimedOut 必须声明在 try 之外。
+         catch（3179）里要用它决定「静默超时该不该换路」，而 try 块内用 let
+         声明的变量在 catch 里根本看不见 —— 那是 ReferenceError，不是 false。
+         症状就是气泡末尾被拼上「(流式处理异常中断: idleTimedOut is not defined)」，
+         真正的断流原因全被这句盖住。跟 12-02 那次 hasRealReply 是同一个坑
+         （见 _hasRealReply 上方注释）。 */
+      let idleTimedOut = false;
+      /* 2026-12-04：这一轮有没有跑过工具。跑过之后超时窗口要抬高——
+         见 armTimeoutToolAware 里的说明。每轮 provider 尝试开始时重置。 */
+      let hadAnyToolCall = false;
+      /* 2026-12-04：这一路的流里有没有收到 error 事件（供应商把 400 塞进 200 body）。
+         流内 error 不会抛异常，只看 requestError 会被后面的「有正文就清空」抹掉，
+         所以要一个不会被清空的独立标记。 */
+      let streamErrorHit = false;
+      /* 2026-12-06：流式「错误页闸门」。声明必须在 try 之外 ——
+         在 try 里用 let 声明、catch 里再用就是 ReferenceError
+         （2026-12-02 idleTimedOut、今天 streamErrorHit 都是这个坑，第三次了）。
+           _headGate：头部还没确认不是错误页，先扣着不发
+           _held    ：被扣住的头部文字
+           _errPageSeen：已确认整条是错误页，后续 delta 一律丢弃 */
+      let _headGate = true;
+      let _held = '';
+      let _errPageSeen = false;
+      let _tailCut = false;          // 中途截过尾巴后，后续 delta 一律不再转发
       let attemptMs = PROVIDER_TIMEOUT_MS;
       try {
         requestError = null;
         hadToolCalls = false;
+        hadAnyToolCall = false;
+        streamErrorHit = false;
+        _headGate = true;
+        _held = '';
+        _errPageSeen = false;
+        _tailCut = false;
         let usageReported = false;
         const timeoutController = new AbortController();
         // 空闲计时：只要上游还在吐数据（文本/思考/工具进度）就重置，
@@ -3063,8 +3465,15 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
            续命，别在工具执行中途关掉上游。工具全跑完才回到标称窗口。 */
         const armTimeoutToolAware = (ms) => {
           if (timeoutTimer) clearTimeout(timeoutTimer);
+          /* 2026-12-04：跑过工具之后不能再回到 provider 那个标称窗口。
+             provider 的 request_timeout_seconds 是「从发请求到第一个字节」的量级
+             （面板里普遍填 60），拿来卡「模型看完工具结果重新思考」必然误杀 ——
+             3 个工具跑完，模型读结果 + 组织长正文，60 秒不吐字太正常了。
+             只要这一轮出现过工具调用，窗口就抬到 idleTimeoutMs（5~10 分钟，
+             跟流内静默同一个量级）；没跑过工具才用 provider 标称值。 */
           const base = ms || attemptMs || PROVIDER_TIMEOUT_MS;
-          const wait = runningTools.size ? Math.min(base, 60000) : base;
+          const nominal = hadAnyToolCall ? Math.max(base, idleTimeoutMs(firstByteTimeoutMs(provider))) : base;
+          const wait = runningTools.size ? Math.min(nominal, 60000) : nominal;
           timeoutTimer = setTimeout(() => {
             if (runningTools.size) {
               /* 还有工具在跑：模型没超时，是工具在干活。顺延再等，并把
@@ -3075,6 +3484,10 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
               return;
             }
             timedOutByTimer = true;
+            /* 2026-12-04：这条以前完全不打日志，导致「2m30s 模型超时中断」在
+               hermes.log 里查不到任何痕迹，只能从会话库的 error_code 反推。
+               判超时必须留名字、窗口、是否跑过工具。 */
+            log(`[Chat] 空闲超时 ${Math.round(wait / 1000)}s 无任何事件（标称 ${Math.round(base / 1000)}s，跑过工具=${hadAnyToolCall}）provider="${provider.name}" session=${sessionId}`);
             timeoutController.abort();
           }, wait);
         };
@@ -3087,7 +3500,6 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
            白等十分钟还是中断。这里补一个流内静默计时器：只有吐过字节后才启用，
            窗口取 idleTimeoutMs（5~10 分钟），超了置 idleTimedOut 并 abort，
            交给 decideSwitch 走「静默超时允许换路」。 */
-        let idleTimedOut = false;
         let idleTimer = null;
         const _idleWindow = idleTimeoutMs(firstByteTimeoutMs(provider));
         const armIdle = () => {
@@ -3095,6 +3507,10 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
           idleTimer = setTimeout(() => {
             if (runningTools.size) { armIdle(); return; }   // 工具在跑不算静默
             idleTimedOut = true;
+            /* 2026-12-04：这条以前不打日志。主人看到的是「所有模型均失败:
+               This operation was aborted」，日志里一片空白 —— 因为 abort 是
+               它发的，而它一句话都不说。判静默必须留窗口和 provider。 */
+            log(`[Chat] 流内静默超时 ${Math.round(_idleWindow / 1000)}s 无新字节（跑过工具=${hadAnyToolCall}）provider="${provider.name}" session=${sessionId}`);
             try { timeoutController.abort(); } catch {}
           }, _idleWindow);
         };
@@ -3102,14 +3518,123 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
         const _markByte = () => { if (!_sawAnyByte) { _sawAnyByte = true; } armIdle(); };
         const signal = combineSignals([timeoutController.signal, stopCtrl.signal]);
 
+        ledger.start(provider.name || provider.model, i);
+
         const upstream = await chatRequest(provider, normalizedMessage, history, signal, sessionId);
             {const linked=getSession(sessionId);if(linked&&recordGatewaySession(linked,upstream,{streamId}))saveSession(linked);}
 
         const localParser = createSSEParser(
-          (delta) => { _markByte(); armTimeoutToolAware(); fullReply += delta; sendJSON({ delta }); cacheEntry.reply = fullReply; },
-          () => {},
-          (err) => { requestError = err; sendJSON({ error: err }); cacheEntry.error = err; },
+          (delta) => {
+            _markByte(); armTimeoutToolAware();
+            /* 2026-12-06（主人指出）：错误页不许透传到前端 ——
+               以前只在收尾剔除，流式过程中前端已经把整页 502 错误页画进气泡。
+               只在「还没向前端发过任何字」时判：认出整条都是错误页才丢弃
+               （那种情况本来就没有内容可保留）。回答中途出现的错误页不在这里处理，
+               走收尾裁剪，正文一个字都不丢。 */
+            if (_errPageSeen) return;
+            /* 2026-12-06：这一路真的出字了 → 记进集合（多路各打一点也要全记到）。 */
+            if (!typedIdxs.includes(i)) typedIdxs.push(i);
+            /* 2026-12-06（主人：扣流式输出非常危险）：闸门只在「一行字都还没发」时有效。
+               只要已经往前端送过任何内容，立刻永久关闭 —— 绝不会回头改已显示的东西，
+               也不会因为闸门把正常回答扣住。 */
+            if (fullReply) _headGate = false;
+            /* 2026-12-06：回答写到一半，上游把错误页拼在后面 —— 只从错误页那一行起截断，
+               前面的真内容一个字都不动。判据要机器字段（机器字段模型不会自己写），
+               并且要求尾巴短，避免把正文里正常引用的内容也切了。 */
+            if (!_headGate && !_tailCut) {
+              const _comb = fullReply + delta;
+              const _mm = _comb.match(_INJECT_MARK);
+              if (_mm && _mm.index > 0) {
+                const _tail = _comb.slice(_mm.index);
+                if (_tail.length <= 4000 &&
+                    /(?:UpstreamResponseCode\s*[:=]\s*\d+|Request ID\s*:\s*req_)/i.test(_tail)) {
+                  const _kept = _comb.slice(0, _mm.index);
+                  const _add = _kept.slice(fullReply.length);
+                  if (_add) sendJSON({ delta: _add });
+                  fullReply = _kept; cacheEntry.reply = _kept;
+                  _tailCut = true; _errPageSeen = true;          // 之后不再转发
+                  ledger.problem('尾部是上游错误页，已截断');
+                  log(`[Chat] "${provider.name}" 尾部被拼进错误页，已截断 ${_tail.length} 字，正文保留 ${_kept.length} 字 session=${sessionId}`);
+                  return;
+                }
+              }
+            }
+            if (_headGate) {
+              _held += delta;
+              if (looksLikeUpstreamErrorText(_held)) {
+                _errPageSeen = true; streamErrorHit = true;
+                requestError = `上游把 502 错误页当正文流下来（HTTP 200）：${_held.slice(0, 120)}`;
+                lastProviderError = Object.assign(new Error(requestError), { status: 502 });
+                ledger.problem('上游错误页 502（整段）');
+                log(`[Chat] "${provider.name}" 流到错误页，已整段拦下 session=${sessionId}`);
+                fullReply = ""; cacheEntry.reply = ""; _held = "";
+                return;
+              }
+              /* 同上：能排除错误页就立刻放行，别把短回答扣死。 */
+              if (!couldBeUpstreamErrorHead(_held)) {
+                const _out = _held; _held = ""; _headGate = false;
+                fullReply += _out; cacheEntry.reply = fullReply; sendJSON({ delta: _out });
+                return;
+              }
+              if (_held.length >= 360) {
+                const _out = _held; _held = ""; _headGate = false;
+                fullReply += _out; cacheEntry.reply = fullReply; sendJSON({ delta: _out });
+              }
+              return;
+            }
+            fullReply += delta;
+            /* 2026-12-06：续写时开头那段是上一路已经渲染过的半截正文，
+               不要再当增量发一遍（否则气泡里重复一大段）。
+               等累积长度越过 _resumeReplay，才是真正的新内容。 */
+            if (_resumeReplay && fullReply.length <= _resumeReplay) {
+              cacheEntry.reply = fullReply;
+              return;
+            }
+            if (_resumeReplay) {
+              const _new = fullReply.slice(Math.max(_resumeReplay, fullReply.length - delta.length));
+              _resumeReplay = 0;
+              if (_new) { sendJSON({ delta: _new }); }
+              cacheEntry.reply = fullReply;
+              return;
+            }
+            sendJSON({ delta }); cacheEntry.reply = fullReply;
+          },
+          () => {
+            /* 2026-12-06：短回答（不足 360 字）永远不会攒够闸门阈值，
+               不收尾放行的话前端一个字都收不到。流结束时把头部剩下的放出去。
+               但已认出是错误页时绝不放 —— 那口气就是主人看到的泄漏。 */
+            if (_headGate && _held && !_errPageSeen) {
+              const _out = _held; _held = ''; _headGate = false;
+              fullReply += _out; cacheEntry.reply = fullReply; sendJSON({ delta: _out });
+            }
+            /* 2026-12-06（主人：「莫名其妙就自己停了，我都不知是完成了还是模型中断
+               真的服了」—— 这就是 WS 侧那个「自己停了却显示 ✅完成」的根因）：
+               流到一半上游把错误页拼上来时，上面 deltas 里只做了「截掉尾巴 + 记一条
+               chainTrail」，requestError 仍是 null、_errPageSeen 只是「别再转发」。
+               收尾因此落进「正常完成」分支 → queueStatus='done'、气泡 ✅完成，
+               只在状态条尾巴挂一句小字「尾部是上游错误页，已截断」。主人看到的就是
+               「停了，但不知道是完成了还是断了」。
+               这里把它定性：尾部被截 = 本轮回答不完整 = failed，且原因明确。
+               正文保留真内容（不白扔），断点交给状态条。 */
+            if (_tailCut && !requestError) {
+              requestError = `「${provider.name}」返回的回复在结尾被上游塞了 502 错误页，已切掉尾部，前面内容仍然保留。发「继续」可接着往下说。`;
+              lastProviderError = Object.assign(new Error(requestError), { status: 502 });
+              ledger.problem('尾部是上游错误页，回答被截断');
+            }
+          },
+          /* 2026-12-04：流内 error 事件（供应商把 400 塞进 200 的 body 里，典型是
+             「gpt-6-luna is not available in your country」这种地区/权限拒绝）
+             以前只记 requestError + 发个 error 给前端，循环继续闷头往下走，
+             主人界面看不到任何提示，最后拿到的是备选模型的结果还以为是自己选的。
+             现在打日志 + 明确告诉前端「这一路被拒，正在换」。 */
+          (err) => {
+            requestError = err;
+            streamErrorHit = true;
+            log(`Chat provider "${provider.name}" 流内返回错误: ${String(err).slice(0, 180)}`);
+            ledger.problem(err);
+          },
           (toolEvent) => {
+            hadAnyToolCall = true;
             armTimeoutToolAware();
             hadToolCalls = true;
             /* 【2026-11-29】把工具生命周期记进 runningTools：
@@ -3122,9 +3647,20 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
               if (_isEnd) {
                 runningTools.delete(_tid0);
                 if (!runningTools.size) { toolsInFlightSince = 0; _stopToolHeartbeat(); }
+                /* 2026-12-04：工具收尾后必须重开计时器。原来这里只删集合不重启，
+                   计时器还是工具在跑时那个 60s 的档，模型刚拿到工具结果还在读、
+                   还没吐字就被判超时 —— 2m30s 断掉的正文就是这么没的。 */
+                try { armTimeoutToolAware(); } catch {}
+                /* 2026-12-04：工具事件同样算「上游还活着」，必须重置静默计时器。
+                   原来 armIdle 只在文本/思考字节到达时重置，工具跑完模型读结果、
+                   组织长正文这段完全不重置 —— 12 个工具跑完正好把 5 分钟窗口耗尽，
+                   abort 之后只报一句「This operation was aborted」。 */
+                try { if (idleTimer) armIdle(); } catch {}
               } else {
                 runningTools.add(_tid0);
                 _startToolHeartbeat();
+                /* 工具开始同样算上游有活动，重置静默窗口。 */
+                try { if (idleTimer) armIdle(); } catch {}
               }
             } catch (e) {}
             /* 同上（WS 路径）：合并 + 算耗时，事件里带上 duration_ms 再发。
@@ -3155,6 +3691,24 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
             sendJSON({ clarify: clarifyEvent });
             log(`[Clarify] request pushed session=${sessionId} id=${clarifyEvent && clarifyEvent.clarify_id} wait=${Math.round(clarifyWaitMs() / 1000)}s`);
           },
+          /* 2026-12-06：WS 路径同样只认内核 _fallback_hit，与 SSE 同一口径。
+             同时写会话级表 —— 点停止时局部变量已经读不到（见 _turnDegraded 说明）。 */
+          (deg) => {
+            if (deg && deg.chain_index) {
+
+
+              /* 2026-12-07（第 12 条第三次）：内核自己切的路，monitor 的循环还停在
+                 第一路，一个字都没记过 —— 状态条上就只剩 degraded 的「谁接的」。
+                 这里把「主路为什么退」补成第一条 hop，接手路补成第二条。 */
+              if (ledger.turn.attempts.at(-1)?.route !== 'kernel:' + deg.chain_index) {
+                  const _rs = ({ auth: '凭证失效 401/403', billing: '额度不足 402', rate: '上游限流', timeout: '超时', overload: '上游过载' })[String(deg.reason || '')] || ('内核换路' + (deg.reason ? '：' + deg.reason : ''));
+                  ledger.problem(_rs);
+                  ledger.start(deg.name || deg.model || '备选', 'kernel:' + deg.chain_index);
+              }
+            }
+          },
+          stickerPublicationForSession(sessionId),
+          (info) => ledger.compact(info),
         );
 
         const reader = upstream.body.getReader();
@@ -3174,7 +3728,198 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
         }
 
         if (!requestError) requestError = null;
+        /* 2026-12-06（补主人「莫名其妙就自己停了」另一半根因）：
+           正文已经被确认是上游错误页时，这一路就是彻底没成 —— 绝不能继续往下走。
+           故障样本（job 3a9aaea1）：fullReply 整段是 940 字的 502 错误页，
+           上面那段 stripInjectedUpstreamError 的 m.index <= 0 直接返回「没剔」，
+           于是掉到这个 if 里把 requestError 置上，但因为 break 之后收尾读的是
+           `fullReply || …`，fullReply 还留着错误页 → 错误页原样落库（state.db 里
+           这条会话堆了 32 条同样的 940 字错误页）。
+           两件事一起做：fullReply 清空 + requestError 非 null（缺一个都不生效）。 */
+        if (looksLikeUpstreamErrorText(fullReply)) {
+          const _errPage = String(fullReply).slice(0, 160).replace(/\s+/g, ' ');
+          requestError = `上游把 502 错误页当正文流下来（HTTP 200），这一路没有返回任何回答：${_errPage}`;
+          lastProviderError = Object.assign(new Error(requestError), { status: 502 });
+          ledger.problem('上游错误页 502（整段）');
+          log(`[Chat] "${provider.name}" 整段正文是上游错误页，按失败处理 session=${sessionId}`);
+          fullReply = ''; cacheEntry.reply = '';
+        }
+        /* 2026-12-05：上游 502 会把错误页拼进正文流（实测 800 字回答的第 457 字节起）。
+           先剔掉再判成败 —— 否则这一路既有「真内容」又有错误页，两头都不对：
+           当成功就把错误页交给主人，当失败又白扔了已经写好的回答。
+           剔除同时留一行说明，可见地告诉主人尾部丢了一段。 */
+        {
+          const _st = stripInjectedUpstreamError(fullReply, i + 1 < allProviders.length);
+          if (_st.stripped) {
+            const _cut = fullReply.length - _st.text.length;
+            const _more = i + 1 < allProviders.length;
+            /* ① 拿到错误页 → 原路重试，先别动模型（主人：切换是下下策）。
+               2026-12-05 修正：原来只在「整段全是错误页」时重试，可主人遇到的是
+               「正文写完、尾部被塞错误页」，那种直接跳过重试只剩一行剔除说明 ——
+               所以他反复看到「已剔除，可发继续」。现在两种都重试。
+               重试上限取面板「每次对话最多重试」（agent.api_max_retries），
+               0 次表示不重试、直接按原逻辑走。
+               每次重试前把当前这版（剔除后）留作备胎，全部试完还不行就交最长的那版，
+               免得越重试越短。 */
+            const _keep = _st.text;
+            const _prevBest = _bestPartial.get(i) || '';
+            if (_keep.length > _prevBest.length) _bestPartial.set(i, _keep);
+            const _tries = _routeTries.get(i) || 1;
+            const _cap = 1 + Math.max(0, apiMaxRetries());
+            if (_tries < _cap && !hadToolCalls && !stopCtrl.signal.aborted) {
+              _routeTries.set(i, _tries + 1);
+              ledger.problem(`第 ${_tries} 次返回错误页`);
+              log(`[Chat] "${provider.name}" 返回错误页（保留 ${_keep.length} 字），原路重试第 ${_tries} 次 / 上限 ${_cap - 1} session=${sessionId}`);
+              sendJSON({ turn_progress: true, info: `「${provider.name}」返回了错误页，正在原路重试（第 ${_tries} 次，共 ${_cap - 1} 次）`, upstream_error_page: true });
+              fullReply = '';
+              i--;            // 回到同一路
+              continue;
+            }
+            /* 重试用尽：交出最好的一版 */
+            if (_bestPartial.get(i) && _bestPartial.get(i).length > _keep.length) {
+              fullReply = _bestPartial.get(i);
+            }
+            log(`[Chat] "${provider.name}" 正文尾部被拼进上游错误页，剔除 ${_cut} 字；${_more ? '有备选→换路重写' : '无备选→保留半截'} session=${sessionId}`);
+            ledger.problem('上游返回错误页(502)');
+            if (_more) {
+              /* 2026-12-05（主人要求）：有备选就必须换路，不能把半截回答当结果交出去。
+                 主人原话「非常影响我的使用」「回退功能没有启用吗」—— 他要的是换线，
+                 而不是我上一版那样把错误页剔掉、留半句话了事。
+                 continue 之后下一轮开头 isFallback 会清空 fullReply，不会拼尸。
+
+                 2026-12-06（主人第三次打回，这次是真的）：上面那个「清空重写」只在
+                 没跑过工具时成立。跑过工具的轮次，工具已经在本机落过副作用，
+                 下一路从头重跑 = 重复执行，所以 hasToolCalls 的轮次以前整条换路链
+                 都不走，最终表现为「莫名其妙自己停了」。
+                 现在分两条路：
+                   · 没跑过工具 → 清空重写（原行为，干净）
+                   · 跑过工具   → 不清空，带半截正文去下一路【续写】，且不重放工具
+                 判据要落到 monitor 自己的变量上（_resumeFrom），不能指望内核。 */
+              const _resume = hadToolCalls && !!String(_keep).trim();
+              if (_resume) { _resumeFrom = String(_keep); _resumeReplay = _resumeFrom.length; }
+              sendJSON({ turn_progress: true,
+                info: _resume
+                  ? `「${provider.name}」中途返回错误页，已经写出的 ${_keep.length} 字保留 → 正在让 ${allProviders[i + 1].name} 接着往下写`
+                  : `「${provider.name}」中途返回了错误页（回答不完整） → 正在切到 ${allProviders[i + 1].name} 重答`,
+                upstream_error_page: true,
+                fallback_to: allProviders[i + 1].name,
+                ...(_resume ? { resume_from: _keep.length } : {}),
+              });
+              ledger.problem(_resume ? '尾部错误页→续写' : '尾部错误页→换路重写');
+              continue;
+            }
+            /* 2026-12-06（主人：「莫名其妙就自己停了，我都不知是完成了还是模型中断」
+               直接根因）：原来这里只发一句 info，然后 fullReply=_st.text、继续落
+               「正常完成」分支 —— 于是 statusbar 是 ✅完成 + 一句小字「尾部是上游错误页，
+               已截断」，主人根本分不清这轮是答完了还是断了。
+               尾部被切掉就是「本轮不完整」，必须落 failed，原因写成明确的机器事实：
+                 ① requestError 非 null → 收尾走失败分支，queueStatus='failed'
+                 ② errorCode 走 provider_error（不是 storage/timeout），前端能分辨
+                 正文仍保留已经拿到的真内容（不白扔），断点由状态条说清。 */
+            /* 2026-12-06（主人两次打回，第二次是对的）：
+                 第一版我把原因写成「后面没有可用备选」—— 那是抄的旧文案，它把
+                 「最后一路上碰到的」说成「所有备选都试过了」，等于替代码开脱。
+                 这一支能走到，只是说明 i 已经是最后一路上标，**不代表前面几路都试过**。
+                 真实情况由 _chainTrail 说话：它记了每一路到底试没试、为什么没成。
+                 所以文案只说「哪一路的尾巴被切、丢了多少字」，备选的事交给链路。
+               另一件事必须记在这儿：走到「无备选」还有第二种成因 —— 内核在压缩阶段
+                 就 compression_exhausted 直接 return，根本不进 monitor 的换路循环
+                 （conversation_loop.py:5133）。那种情况 _chainTrail 只有一条，
+                 主人一看就知道「不是切完了，是压根没切」。 */
+            const _tailCutText = `「${provider.name}」返回的回复在结尾被上游塞了 502 错误页，已切掉尾部（丢 ${_cut} 字），前面内容仍然保留。发「继续」可接着往下说。`;
+            const _bestTail = _bestPartial.get(i);
+            requestError = _tailCutText;
+            lastProviderError = Object.assign(new Error(_tailCutText), { status: 502 });
+            ledger.problem('尾部是上游错误页，回答被截断');
+            fullReply = (_bestTail && _bestTail.length > _keep.length) ? _bestTail : _keep;
+            /* 有半截内容 → 必须留落盘，但状态是 failed；内容为空 → 走 failText。 */
+            sendJSON({ turn_progress: true, info: _tailCutText, upstream_error_page: true, turn_failed: true });
+          }
+        }
+        /* 2026-12-04：流内 error + 一个字都没吐出来 = 这一路彻底没成，必须换路并说清。
+           以前这里无条件 break，主人的界面只看到备选模型的结果，永远不知道
+           自己选的 gpt-6-luna 被供应商按地区拒了。 */
+        if (streamErrorHit && !_hasRealReply(fullReply) && !hadToolCalls) {
+          const _hasNext = i + 1 < allProviders.length;
+          log(`[Chat] "${provider.name}" 流内报错且无正文，${_hasNext ? '换下一路' : '后面没有可用线路'}: ${String(requestError).slice(0, 160)}`);
+          sendJSON({ turn_progress: true,
+            info: _hasNext
+              ? `「${provider.name}」拒绝了这次请求：${String(requestError).slice(0, 120)} → 正在切到 ${allProviders[i + 1].name}`
+              : `「${provider.name}」拒绝了这次请求：${String(requestError).slice(0, 120)}，后面没有可用线路了`,
+            stream_error: String(requestError).slice(0, 200),
+            /* 2026-12-04：必须带 fallback_to。前端 onInfo 只有认到这个名字，
+               才会把提示折成跟着气泡走的 chip「🔀 本轮降级 · X」——只给 info
+               的话它落在 view.info，模型一开始吐字就被清空，刷新更没，主人
+               等于没看见。这个字段就是让它留下来的钥匙。 */
+            fallback_to: _hasNext ? allProviders[i + 1].name : '',
+          });
+          if (_hasNext) { continue; }
+          break;
+        }
+        /* 2026-12-05：上游把 502 错误页当正文吐回来（HTTP 200，内容是错误文案）。
+           ZeroAPI 这类中转就这么干，monitor 看到「有正文、无异常」会当成功，
+           于是不换路 —— 用户吃到一张错误页，后面 3 条备选一次都没试。
+           实测症状：日志无 failed 记录，state.db 却多一条内容是错误页的
+           assistant 消息。这里补一层：正文是错误页就按失败处理，能换就换。 */
+        if (looksLikeUpstreamErrorText(fullReply) && !hadToolCalls) {
+          const _hasNext = i + 1 < allProviders.length;
+          log(`[Chat] "${provider.name}" 正文是上游错误页，${_hasNext ? '换下一路' : '后面没有可用线路'}: ${String(fullReply).slice(0, 120)}`);
+          sendJSON({ turn_progress: true,
+            info: _hasNext
+              ? `「${provider.name}」返回的是上游错误页（不是回答） → 正在切到 ${allProviders[i + 1].name}`
+              : `「${provider.name}」返回的是上游错误页（不是回答），后面没有可用线路了`,
+            stream_error: String(fullReply).slice(0, 240),
+            fallback_to: _hasNext ? allProviders[i + 1].name : '',
+          });
+          if (_hasNext) { continue; }
+          /* 2026-12-06（主人要求）：没有下一路时，绝不能把错误页当成品交出去。
+             原来这里直落 break，fullReply 仍是错误页、requestError 还是 null，
+             收尾落到「正常完成」分支 → 错误页原样入库并显示成 ✅完成。
+             两件事都要做，缺一个都不生效：
+               ① fullReply 置空 —— 收尾是 `partialContent = fullReply || …`，
+                  fullReply 有值就直接用它，光设 requestError 没用（实测验过）；
+               ② requestError 非 null —— 让收尾走失败分支并标 failed/502。 */
+          const _errPage = String(fullReply).slice(0, 120);
+          requestError = `上游把 502 错误页当正文返回（不是模型的回答）：${_errPage}`;
+          lastProviderError = Object.assign(new Error(requestError), { status: 502 });
+          ledger.problem('上游错误页 502');
+          fullReply = '';
+          break;
+        }
+        /* 2026-12-06（主人第 7 条：「我用 GPT 模型出错了，也没有可以展开看详情的地方」）
+           上游 HTTP 200、流正常结束，却一个字都没吐、也没有工具调用 ——
+           原来这里直接当成功收尾（usedIdx=okIdx=i, break），收尾只能写
+           「（模型没有返回内容）」，哪一路空的、为什么空，一个字都没落盘，
+           状态条自然也没有可展开的内容。现在按「这一路没成」处理：
+           原路重试（中转站抖动，与错误页同一策略）→ 重试用尽换下一路 →
+           最后一路上仍为空才落 requestError，原因进 _chainTrail 供状态条展开。 */
+        if (!_hasRealReply(fullReply) && !hadToolCalls && !stopCtrl.signal.aborted) {
+          const _hasNext = i + 1 < allProviders.length;
+          const _tries = _routeTries.get(i) || 1;
+          const _cap = 1 + Math.max(0, apiMaxRetries());
+          if (_tries < _cap) {
+            _routeTries.set(i, _tries + 1);
+            ledger.problem(`第 ${_tries} 次返回空内容`);
+            log(`[Chat] "${provider.name}" 返回空内容，原路重试第 ${_tries} 次 / 上限 ${_cap - 1} session=${sessionId}`);
+            sendJSON({ turn_progress: true, info: `「${provider.name}」没有返回任何内容，正在原路重试（第 ${_tries} 次，共 ${_cap - 1} 次）` });
+            i--;
+            continue;
+          }
+          ledger.problem('返回空内容（HTTP 200 无正文）');
+          log(`[Chat] "${provider.name}" 返回空内容，重试用尽，${_hasNext ? '换下一路' : '后面没有可用线路'} session=${sessionId}`);
+          sendJSON({ turn_progress: true,
+            info: _hasNext
+              ? `「${provider.name}」没有返回任何内容 → 正在切到 ${allProviders[i + 1].name}`
+              : `「${provider.name}」没有返回任何内容，后面没有可用线路了`,
+            fallback_to: _hasNext ? allProviders[i + 1].name : '',
+          });
+          if (_hasNext) { continue; }
+          requestError = `「${provider.name}」返回空内容：HTTP 200，既没有正文也没有工具调用`;
+          lastProviderError = Object.assign(new Error(requestError), { status: 200 });
+          break;
+        }
         usedIdx = i;
+        okIdx = i;   // 2026-12-06：最终成功收尾的那一路
         break;
       } catch (e) {
         const _rejected = isRejectedByProvider(e);
@@ -3200,7 +3945,8 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
           ? `模型${attemptMs >= 60000 ? Math.round(attemptMs / 60000) + ' 分钟' : Math.round(attemptMs / 1000) + ' 秒'}没有返回任何数据${_why}`
           : (e.message || String(e));
         log(`Chat provider "${provider.name}" failed: ${errMsg}`);
-        if (_canSwitch) sendJSON({ info: `${provider.name} ${errMsg} → 正在切到 ${allProviders[i + 1].name}` });
+        if (!_cancelled) ledger.problem(errMsg);
+        if (_canSwitch) sendJSON({ turn_progress: true, info: `${provider.name} ${errMsg} → 正在切到 ${allProviders[i + 1].name}` });
         requestError = errMsg;
         lastProviderError = e;
         /* 2026-12-01：供应商主动拒（内容审核 / 请求形状不接受）→ 收口。
@@ -3218,7 +3964,8 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
           authFailedProvider = provider.name;
           const _more = i + 1 < allProviders.length;
           log(`Chat provider "${provider.name}" auth failed: status=${e.status || '-'} ${e.message || ''}`);
-          sendJSON({
+          ledger.problem(`凭证失效 HTTP ${e.status || 'auth'}`);
+          sendJSON({ turn_progress: true,
             info: _more
               ? `「${provider.name}」凭证失效（HTTP ${e.status || 'auth'}），立刻切下一路`
               : `「${provider.name}」凭证失效（HTTP ${e.status || 'auth'}），后面没有可用线路了`,
@@ -3228,7 +3975,7 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
           lastProviderError = e;
           continue;
         }
-        if (isFallback) sendJSON({ info: `备选 "${provider.name}" 失败: ${errMsg}` });
+        if (isFallback) sendJSON({ turn_progress: true, info: `备选 "${provider.name}" 失败: ${errMsg}` });
         /* 2026-12-01 修「回退从来没真正生效」：原判据 `fullReply || hadToolCalls`
            只要本轮跑过工具就直接放弃，备选 provider 一次都没被请求过
            （hermes.log 里 "切换备选" 计数 0，全部超时都挂在第一个 provider 上），
@@ -3237,7 +3984,11 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
            只有工具调用没有文字 → 切下一路续跑。工具结果在内核会话里
            （X-Hermes-Session-Id 透传），换路等价于用户手动发「继续」，不重放工具调用。 */
         if (_cancelled) break;
-        if (_hasRealReply(fullReply)) break;
+        /* 2026-12-06（主人：「绝对是出了错就自己给我停了」）：这一句原本无条件挡死
+           「有正文就换路」，续写因此永远走不到 —— 半截正文本身就会让 _hasRealReply
+           成立。续写模式必须放行：正文已经存进 _resumeFrom，下一路接着写。
+           非续写（没有 _resumeFrom）保持原判据，换路会从头重生成，有正文就不该重来。 */
+        if (!_resumeFrom && _hasRealReply(fullReply)) break;
         if (runningTools.size) break;
       } finally {
         clearTimeout(timeoutTimer);
@@ -3254,28 +4005,66 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
       return;
     }
     if (stopCtrl.signal.aborted) {
-      finalizeAssistantMessage(sessionId, (fullReply || '（执行已中断）') + (fullReply ? '\n\n（执行已中断）' : ''), {tools:interruptPendingTools(responseTools),identity:replyIdentity,systemOverride,queueStatus:'interrupted'},streamId);
+      /* 2026-12-05：主人说「已停止我都不知道什么原因停止的」。
+         原来这里一句日志都不打，界面只给「已停止」，等于什么线索都没有。
+         现在把两个信号的真实状态、跑到第几路、已吐多少字都记下来，
+         下次再莫名停止，日志里能直接看出是客户端断开还是用户点了停止。 */
+      /* 2026-12-07（主人第二次还在会话里看到「停止原因变量未定义」）：
+         这段以前靠 try 里的一个变量记停止原因，而它下面那行一旦抛错，
+         控制流进 catch，这个变量就永远没被赋值 —— 收尾里读它就是 ReferenceError。
+         异常把整条收尾（finalize / 落 turn）一起带走，于是会话里只剩半截正文
+         加一句「(流式处理异常中断: 变量未定义)」，状态条退化成不可展开的失败条。
+         改成不依赖任何外层变量的纯局部常量。 */
+      const _stopReason = '停止请求或客户端断开';
+      const _route = ledger.turn.attempts.at(-1)?.name;
+      log(`[Chat] 本轮停止：${_stopReason} 已收到${fullReply.length}字 session=${sessionId}`);
+      /* 2026-12-06：停止分支也要落 degraded 事实。
+         停止时 fullReply 可能已经有半截回复，而这一轮早已从主路切到备选——
+         只写 queueStatus 会让「本轮降级」在刷新后彻底消失（胶囊只在流式途中出现过）。
+         判据仍走 _degradeFact 单一出处，正文一个字都不加。 */
+      finalizeAssistantMessage(sessionId,
+        (fullReply || '（执行已中断）') + (fullReply ? '\n\n（执行已中断）' : ''),
+        { tools: interruptPendingTools(responseTools), systemOverride, identity: replyIdentity, queueStatus: 'interrupted',
+          /* 2026-12-06（主人第 8 条：只写「停止·4m39s」，点不开也看不出为什么）：
+             停止原因落盘，状态条展开区原样显示 —— 谁停的、跑到第几路、已经吐了多少字。 */
+          errorDetail: `${_stopReason}；${_route ? '停止时线路：'+_route : '尚未请求模型'}；已收到 ${fullReply.length} 字`,
+
+          ledger },
+        streamId);
       cacheEntry.status='error';cacheEntry.error='执行已中断';cacheEntry.reply=fullReply;
     } else if (requestError !== null) {
       /* 2026-12-01：被供应商拒绝时正文要说清是被拒，不能退化成「请求失败」。 */
       const _rejText = rejectedByProvider
         ? `主模型（${allProviders[0] && (allProviders[0].model || allProviders[0].name) || '主模型'}）直接拒绝了这一轮请求（HTTP ${(lastProviderError && lastProviderError.status) || 400}）：供应商把这次输入判为不合规，或者请求形状它不接受。换备选也一样会被拒，所以没有自动切换。`
         : null;
-      const partialContent = fullReply || _rejText || (hadToolCalls
-        ? `（本轮中断：${requestError}；已执行 ${responseTools.length} 个工具调用，发「继续」接着跑）`
-        : `(请求失败: ${requestError})`);
-      finalizeAssistantMessage(sessionId, partialContent, { tools: interruptPendingTools(responseTools), systemOverride, identity: replyIdentity, queueStatus:'failed', errorCode: timedOutByTimer ? 'provider_timeout' : 'provider_error' }, streamId);
-      sendJSON({ error: rejectedByProvider ? `本轮被供应商拒绝（HTTP ${(lastProviderError && lastProviderError.status) || 400}），未切换备选` : `所有模型均失败: ${requestError}` });
+      const _storageWs = looksLikeStorageError(requestError);
+      const _storageWsText = `本地会话写入失败（不是模型问题）：state.db 写不进去，这一轮没法存档，所以停下了。常见原因是磁盘满、或者别的进程长时间占着库的写锁。清出空间或稍等后重发即可。原文：${requestError}`;
+      /* 2026-12-05（主人要求）：状态只放状态条，不放正文。
+         存储失败时正文留空，原因交给 statusbar 的 title（turnEndState 会读 content 原文，
+         所以这里仍然把原因通过 errorCode 传下去，不再往正文里写那段解释）。 */
+      /* 2026-12-06（主人第 7 条）：失败原因只进状态条的展开区，正文不再重复写一遍
+         「(请求失败: …)」。正文只在真的跑过工具、需要交代「工具已执行、发继续」时才有内容。 */
+      const _failReason = _storageWs ? _storageWsText : (rejectedByProvider ? _rejText : requestError);
+      const partialContent = fullReply || (hadToolCalls
+        ? `（本轮中断：${requestError}；已执行 ${responseTools.length} 个工具调用，发「继续」接着跑）` : '');
+      finalizeAssistantMessage(sessionId, partialContent, { tools: interruptPendingTools(responseTools), systemOverride, identity: replyIdentity, queueStatus:'failed', errorCode: _storageWs ? 'storage_write_failed' : (timedOutByTimer ? 'provider_timeout' : 'provider_error'), errorDetail: _failReason, ledger }, streamId);
+      sendJSON({ error: _storageWs ? _storageWsText : (rejectedByProvider ? `本轮被供应商拒绝（HTTP ${(lastProviderError && lastProviderError.status) || 400}），未切换备选` : `所有模型均失败: ${requestError}`) });
       cacheEntry.status = 'error'; cacheEntry.error = requestError; cacheEntry.reply = fullReply;
     } else {
       /* 中途切过就留一句事实：tabs.js 的 splitSysMarkers 会把它抽成「本轮降级 · X」chip，
          正文里不留这行字。格式必须与内核 conversation_loop 一致，否则正则不认。 */
       let replyText = fullReply;
-      if (usedIdx > 0 && fullReply && !requestError) {
-        const up = allProviders[usedIdx] || {};
-        replyText = fullReply.replace(/\s+$/, '') + `\n\n本轮已降级到 ${up.model || up.name || '备选模型'}（${up.name || '备选'}）`;
-      }
-      finalizeAssistantMessage(sessionId, replyText || (hadToolCalls ? "（已执行工具，未生成文字回复）" : "（模型没有返回内容）"), { tools: responseTools, systemOverride, identity: replyIdentity, queueStatus:fullReply||hadToolCalls?'done':'failed' }, streamId);
+      /* 2026-12-04：条件里去掉 !requestError。
+         换路之后 requestError 一般都有值（正是它触发的换路），带着这个条件
+         等于「换过就永远不写」——主人刷新一次，降级这回事就从界面上消失了。
+         降级改为气泡胶囊（degraded 字段），正文不写任何降级文字 ——
+         主人早先已明确否掉「在回复里追加说明」这种做法。 */
+
+      /* 2026-12-06：降级判据统一走 _degradeFact（单一出处，与 SSE 侧同一函数）。
+         会话级表优先：WS 内核回调可能已经写过一次（那是最早的确认点），
+         局部变量兜底；读完即清，绝不留给下一轮。 */
+
+      finalizeAssistantMessage(sessionId, replyText || (hadToolCalls ? "（已执行工具，未生成文字回复）" : "（模型没有返回内容）"), { tools: responseTools, systemOverride, identity: replyIdentity, queueStatus:fullReply||hadToolCalls?'done':'failed', ledger }, streamId);
       if (!fullReply && !hadToolCalls) {
         /* 2026-12-02：全路失败时把真实原因写出来。原来一律「模型没有返回内容」，
            凭证失效和网络挂掉长得一样，主人只能一遍遍重试。 */
@@ -3307,7 +4096,7 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
       // 过期流异常：不 finalize、不写缓存（否则 fallback 可能覆盖新流消息）
       log(`[WS] stale stream error ignored session=${sessionId} gen=${myGen} err=${e.message || String(e)}`);
     } else {
-      if (fullReply || responseTools.length) finalizeAssistantMessage(sessionId, (fullReply || "（已执行工具，未生成文字回复）") + "\n\n(流式处理异常中断: " + e.message + ")", { tools: interruptPendingTools(responseTools), systemOverride, identity: replyIdentity, queueStatus:'failed' }, streamId);
+      if (ledger || fullReply || responseTools.length) finalizeAssistantMessage(sessionId, fullReply || (responseTools.length ? "（已执行工具，未生成文字回复）" : ""), { tools: interruptPendingTools(responseTools), systemOverride, identity: replyIdentity, queueStatus:'failed', errorDetail:String(e.message || e), ledger }, streamId);
       sendJSON({ error: e.message || String(e) });
       sendJSON({ done: true });
       cacheEntry.status = 'error'; cacheEntry.error = e.message || String(e); cacheEntry.reply = fullReply || '';
@@ -3324,19 +4113,23 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
 // adapts the existing tested tool/stream runner. No browser is needed to run it.
 const panelChatQueue = new ChatQueue({
   root: join(VAR_DIR, 'panel-state', 'queue'),
-  available: job => !shuttingDown && !panelRuntime.status().restart_pending && prevState.gwHealth && !activeChatStreams.has(job.session_id) && !!readPidSync(PID_GATEWAY) && pidAliveSync(readPidSync(PID_GATEWAY)),
+  available: job => !shuttingDown && !panelRuntime.status().restart_pending && prevState.gwHealth && !activeChatStreams.has(job.session_id) && !_chatCompress.isRunning(job.session_id) && !!readPidSync(PID_GATEWAY) && pidAliveSync(readPidSync(PID_GATEWAY)),
   onInterrupted: job => {
     const session = getSession(job.session_id);
     if (!session) return null;
+    /* 2026-12-06（主人：「停止后连状态胶囊都没有了」）：
+       点停止 / 服务重启中断，都从这里收尾。降级事实从会话级表取（runChatWS 的
+       局部变量这里读不到），读完即清。不传的话这一轮刷新后只剩「已中断」，
+       「本轮降级到哪个模型」彻底消失。 */
     const message = recoverInterruptedAssistantMessage(session, job);
     if (!message) return null;
     saveSession(session);
-    return {reply: message.content || '', tools: message.tools || []};
+    return {turn:message.turn, reply: message.content || '', tools: message.tools || []};
   },
   reconcile: job => {
     const s=getSession(job.session_id),m=s?.messages?.find(m=>m.role==='assistant'&&m.request_id===job.id&&!m._streaming&&m.queue_status);
     if(!m)return null;
-    return {status:job.cancel_requested_at?'cancelled':m.queue_status,result:{reply:m.content||'',tools:m.tools||[]}};
+    return {status:job.cancel_requested_at?'cancelled':m.queue_status,result:{turn:m.turn,reply:m.content||'',tools:m.tools||[]}};
   },
   execute: async (job,{signal,emit}) => {
     const sid=job.session_id,p=job.payload;
@@ -3352,7 +4145,7 @@ const panelChatQueue = new ChatQueue({
       // Queue already has the stream checkpoint; preserve that result and flag the failed transcript save.
       throw Error('回复未能完整写入会话，执行记录已保留，请检查存储后恢复。');
     }
-    return {status:saved.queue_status,result:{reply:saved.content,tools:saved.tools||[]}};
+    return {status:saved.queue_status,result:{turn:saved.turn,reply:saved.content,tools:saved.tools||[]}};
   },
   onFault:e=>log('[panel-queue] '+e.message),
 });
@@ -3367,6 +4160,7 @@ const panelFileRoots=createFileRoots({data:DATA_DIR,varDir:VAR_DIR,librarySource
 // fnOS 注入的 TRIM_APPVER > /var/apps/<app>/manifest > version.json（Windows 包/开发检出）。
 // 只读 version.json 会把「代码同步过、包没重装」的机器报成已装新版（2026-11-30 被打回）。
 const handlePanelUpdate=createUpdateHandler({
+  envFile:join(DATA_DIR, '.env'),
   currentVersion:()=>{
     const inst=readInstalledVersion();
     if(inst&&inst.tag) return inst.tag;
@@ -3418,7 +4212,7 @@ const DESKTOP_RESTART_REQUEST=join(VAR_DIR,'desktop-restart.request');
    而 /vol3/@appcenter/chates 会被 fpk 升级覆盖。这里指到 data/scripts/。 */
 const CHATES_RESTART_SCRIPT=process.env.CHATES_RESTART_SCRIPT||join(DATA_DIR,'scripts','chates-restart.sh');
 const deskRestartRequest=req=>{mkdirSync(VAR_DIR,{recursive:true,mode:0o700});writeFileSync(DESKTOP_RESTART_REQUEST,JSON.stringify({...req,monitor_pid:process.pid,at:new Date().toISOString()})+'\n',{mode:0o600});};
-const panelRuntime=new PanelRuntime({receipt:createRestartReceipt({python:join(VENV_BIN,PY_BIN),app:APP_DIR,home:DATA_DIR,varDir:VAR_DIR}),drain:panelDrain,prepare:()=>serviceHealth.refresh(),observation:()=>serviceHealth.snapshot(),activity:sessionActivity,quietSeconds:90,recovery:()=>panelConfigRecovery.status(),root:join(VAR_DIR,'panel-state'),source:GITEA_REPO_DIR,desktopRestart:process.env.CHATES_DESKTOP==='1'?deskRestartRequest:null,restartScript:CHATES_RESTART_SCRIPT,started:START_TIME,available:()=>{const s=serviceHealth.snapshot();return s.gateway.healthy&&s.dashboard.healthy;},busy:()=>serviceHealth.snapshot().gateway.busy===true||activeChatStreams.size>0||panelChatQueue.workers.size>0||panelLibraryReviews.workers.size>0||panelModelChecks.workers.size>0});
+const panelRuntime=new PanelRuntime({receipt:createRestartReceipt({python:join(VENV_BIN,PY_BIN),app:APP_DIR,home:DATA_DIR,varDir:VAR_DIR}),drain:panelDrain,prepare:()=>serviceHealth.refresh(),observation:()=>serviceHealth.snapshot(),activity:sessionActivity,quietSeconds:90,recovery:()=>panelConfigRecovery.status(),root:join(VAR_DIR,'panel-state'),source:GITEA_REPO_DIR,desktopRestart:process.env.CHATES_DESKTOP==='1'?deskRestartRequest:null,restartScript:CHATES_RESTART_SCRIPT,started:START_TIME,available:()=>{const s=serviceHealth.snapshot();return s.gateway.healthy&&s.dashboard.healthy;},busy:()=>serviceHealth.snapshot().gateway.busy===true||activeChatStreams.size>0||_chatCompress.busy()||panelChatQueue.workers.size>0||panelLibraryReviews.workers.size>0||panelModelChecks.workers.size>0});
 const handlePanelRuntime=createRuntimeHandler({runtime:panelRuntime,checkToken});
 const handleRestartIngress=createRestartIngress({runtime:panelRuntime,checkToken});
 const observePanelChannels=createChannelRuntime({home:DATA_DIR,gatewayPid:()=>readPid(PID_GATEWAY),hermesBin:HERMES_BIN});
@@ -3778,6 +4572,173 @@ function mergeEnvFile(env, path) {
   if (!existsSync(path)) return;
   const {values}=parseEnv(readFileSync(path,"utf8"));
   for(const [key,value] of Object.entries(values))if(value!==null)env[key]=value;
+}
+
+// ===== 外部访问开关（应用层）=====
+// 不用 ssh 到门机：门机只做纯反代，认证、用户表、开关全在 chates 自己这里。
+// 好处：改用户立即生效，不需要 nginx reload；也不依赖 NAS 到门机的免密通道。
+const externalAccess = createExternalAccess({ dataDir: DATA_DIR });
+// ===== 出站隧道：让面板自己连出去，用户零配置 =====
+const gwSettings = {};
+try { mergeEnvFile(gwSettings, join(DATA_DIR, '.env')); }
+catch (e) { log("[外部访问] 无法读取本机配置: " + e.message); }
+const gwSetting = (key) => process.env[key] || gwSettings[key] || "";
+const GW_PUBLIC_URL = gwSetting('CHATES_GW_URL') || "";
+const GW_HOST = gwSetting('CHATES_GW_HOST') || (() => {
+  try { return new URL(GW_PUBLIC_URL).hostname; } catch { return ""; }
+})();
+const GW_DEFAULT_IP = "";
+const GW_IP = gwSetting('CHATES_GW_IP') || GW_DEFAULT_IP || GW_HOST;
+const GW_HOST2 = gwSetting('CHATES_TUNNEL_HOST') || GW_HOST;
+const TUNNEL_CTL_PORT = Number(gwSetting('CHATES_TUNNEL_PORT') || 7008);
+let _tunnel = null;
+let _tunnelState = { state: "down", port: 0, since: "" };
+
+async function startTunnel() {
+  if (!GW_HOST2 || !GW_PUBLIC_URL) return;
+  const cred = externalAccess.readTunnelCred();
+  if (!cred || !cred.user || !cred.password) {
+    log("[隧道] 没有凭据，不启动");
+    return;
+  }
+  if (_tunnel) return;                       // 已在跑
+  // panel-tunnel.js 是 ESM（app/package.json type=module），必须动态 import
+  const { createTunnel } = await import("./panel-tunnel.js");
+  _tunnel = createTunnel({
+    user: cred.user,
+    password: cred.password,
+    host: GW_HOST2,
+    port: TUNNEL_CTL_PORT,
+    localPort: UI_PORT,
+    log: (m) => log("[隧道] " + m),
+    onChange: (st) => {
+      _tunnelState = { ...st, since: new Date().toISOString() };
+      const cur = externalAccess.readState();
+      if (st.state === "up") {
+        externalAccess.writeState({ ...cur, enabled: true, phase: "active", port: st.port || 0,
+          url: GW_PUBLIC_URL,
+          checkedAt: new Date().toISOString() });
+      } else if (st.state === "denied") {
+        // 还没审批：保持 pending，让用户知道在等
+        externalAccess.writeState({ ...cur, phase: "pending", checkedAt: new Date().toISOString() });
+      } else if (st.state === "down" && cur.phase === "active") {
+        externalAccess.writeState({ ...cur, phase: "pending", checkedAt: new Date().toISOString() });
+      }
+    },
+  });
+  _tunnel.start();
+  log("[隧道] 已启动 user=" + cred.user);
+}
+
+function stopTunnel() {
+  if (!_tunnel) return;
+  try { _tunnel.stop(); } catch (_) {}
+  _tunnel = null;
+  _tunnelState = { state: "down", port: 0, since: new Date().toISOString() };
+  log("[隧道] 已停止");
+}
+
+// 开机/重启后若之前是开着的，自动恢复
+setTimeout(() => {
+  try {
+    const st = externalAccess.readState();
+    if (st.enabled && externalAccess.readTunnelCred()) {
+      log("[隧道] 检测到上次开着，自动恢复");
+      startTunnel();
+    }
+  } catch (e) { log("[隧道] 自动恢复失败: " + e.message); }
+}, 4000);
+
+function gwRequest(path, { method = "GET", form = null, cookie = null } = {}) {
+  if (!GW_PUBLIC_URL || !GW_HOST || !GW_HOST2) {
+    return Promise.resolve({ status: 0, headers: {}, body: "", error: "未配置外部访问网关" });
+  }
+  // 走公网 IP + Host 头：NAS 上有 TUN，直连域名可能被劫持；证书 CN 是域名，用 servername 校验
+  return new Promise((resolve) => {
+    const payload = form ? new URLSearchParams(form).toString() : null;
+    const headers = { Host: GW_HOST, "User-Agent": "chates-panel" };
+    if (payload) {
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
+      headers["Content-Length"] = Buffer.byteLength(payload);
+    }
+    if (cookie) headers["Cookie"] = cookie;
+    const req = https.request({
+      host: GW_IP, port: 443, path, method, headers,
+      servername: GW_HOST, timeout: 12000,
+    }, (res) => {
+      let data = "";
+      res.on("data", (c) => { data += c; });
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
+    });
+    req.on("timeout", () => { req.destroy(); resolve({ status: 0, headers: {}, body: "", error: "timeout" }); });
+    req.on("error", (e) => resolve({ status: 0, headers: {}, body: "", error: String(e.message || e) }));
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+async function gwApply(user, pass) {
+  try {
+    // 必须打 /remote/apply：nginx 里 ^~ /chates/ 是 301 跳 /remote/，
+    // 面板跟不了重定向（且 301 会把 POST 变成 GET 丢 body），
+    // 之前写死 /chates/apply 就必然拿回 301，前端报「提交失败（HTTP 301）」。
+    // 2026-12-06 实锤：nginx snippets/chates-external.conf 的 location ^~ /chates/ → 301 /remote/
+    const r = await gwRequest("/remote/apply", { method: "POST", form: { user, password: pass, note: "面板提交" } });
+    if (r.status === 0) return { ok: false, error: "连不上网关：" + (r.error || "") };
+    if (r.status >= 500) return { ok: false, error: "网关返回 " + r.status };
+    // 网关现在返回 JSON（{ok,msg} / {ok,error}），兼容旧的 HTML 文案
+    let j = null;
+    try { j = JSON.parse(r.body); } catch (_) {}
+    if (j) {
+      if (j.ok === true) return { ok: true };
+      return { ok: false, error: String(j.error || "提交失败") };
+    }
+    if (/提交成功/.test(r.body)) return { ok: true };
+    if (/已经存在|提交过申请/.test(r.body)) return { ok: true, existing: true };
+    const m = r.body.match(/class="msg err">([^<]+)</);
+    return { ok: false, error: m ? m[1].trim() : ("提交失败（HTTP " + r.status + "）") };
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+}
+
+async function gwLogin(user, pass) {
+  try {
+    // 同 gwApply：/chates/login 会被 nginx 301 到 /remote/，必须直接打 /remote/login
+    const r = await gwRequest("/remote/login", { method: "POST", form: { user, password: pass } });
+    if (r.status === 0) return "error";
+    if (r.status === 302 || r.status === 303) return "ok";
+    if (r.status === 401 || r.status === 403) return "denied";
+    return "error";
+  } catch (_) {
+    return "error";
+  }
+}
+
+
+// 拦截 /chates 路径：开关打开时必须带正确凭据
+// 放在请求处理链最前面，比所有业务路由都早。
+// ⚠ 不能用 handleFetch 里的 jsonHeaders()——那是函数内 const，这里访问不到（TDZ），
+//   一调就 ReferenceError → 500。自己带 headers。
+function gateExternalAccess(req, url) {
+  if (!isExternalPath(url.pathname)) return null;
+  const jsonHdr = {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  };
+  if (!externalAccess.isEnabled()) {
+    return new Response(
+      JSON.stringify({ ok: false, error: "外部访问未开启" }),
+      { status: 403, headers: jsonHdr }
+    );
+  }
+  const user = externalAccess.authenticate(req);
+  if (!user) return externalAccess.unauthorized();
+  // 通过 Basic 认证的外来用户，视为已授权设备 —— 否则 chates 自己的
+  // 设备配对会把 ta 挡在 pairing_required（实测：认证过了仍回 401 JSON）。
+  // 标记挂在 req 上，checkToken() 认这个标记。
+  try { req.__externalUser = user; } catch (_) {}
+  return null;
 }
 
 function spawnHermes(name, pidPath, args) {
@@ -4758,7 +5719,7 @@ function serveFile(filePath, contentType, opts={}) {
   // ETag 带编码后缀：压缩与否是两种表现，不能共用一个 ETag
   const etag='W/"'+stat.size.toString(16)+'-'+Math.floor(stat.mtimeMs).toString(16)+(encoding?'-'+encoding:'')+'"';
   const headers={'Content-Type':contentType,'ETag':etag,'Last-Modified':stat.mtime.toUTCString(),
-    'Cache-Control':opts.privateMedia?'private, no-store':opts.cacheable?'public, max-age=3600':'no-cache',
+    'Cache-Control':opts.privateCache?'private, no-cache':opts.privateMedia?'private, no-store':opts.cacheable?'public, max-age=3600':'no-cache',
     'X-Content-Type-Options':'nosniff'};
   if (encoding) { headers['Content-Encoding'] = encoding; headers['Vary'] = 'Accept-Encoding'; }
   const match=opts.req?.headers.get('if-none-match');
@@ -4891,7 +5852,7 @@ const handleSpeechConfig = createSpeechConfigHandler({python: join(VENV_BIN, PY_
   lockRoot: join(VAR_DIR, 'panel-state'), checkToken});
 const handleConnectorTools = createConnectorToolsHandler({getConnector, readState: () => panelConnectorStore.all(), checkToken, call: callConnectorTool});
 const handleConnectorConfig = createConnectorHandler({catalog: CONNECTOR_CATALOG, store: panelConnectorStore, checkToken, probe: probeConnector});
-const handleMaintenance = createMaintenanceHandler({checkToken, repositories: [
+const handleMaintenance = createMaintenanceHandler({checkToken, envFile: join(DATA_DIR, '.env'), repositories: [
   {id: 'panel', name: 'CHATES 全量源码仓', path: GITEA_REPO_DIR},
 ], releases: {
   /* 直接读 Gitea 自己的仓库目录（本机 8418 那套 Gitea 的实体，gitea:AppUsers 755 只读可进）。
@@ -4944,6 +5905,24 @@ async function handleFetch(req) {
     if (path.startsWith(BASE_PATH + "/")) path = path.slice(BASE_PATH.length);
     else if (path === BASE_PATH) path = "/";
   }
+  // 经外部网关 /remote/ 进来时，网关整段透传，这里剥掉前缀，
+  // 否则 /remote/api/external-access/apply 匹配不上 /api/external-access/apply。
+  // 只动 path 变量，url.pathname 保持原样（认证逻辑要靠原值判断）。
+  if (path === "/remote") path = "/";
+  else if (path.startsWith("/remote/")) path = path.slice("/remote".length);
+
+  // 外部访问认证 —— 必须用**原始** pathname 判断，不能用剥离后的 path。
+  // 原因：反向代理可能在控制面板路径前加上外部访问前缀，
+  // 台3 反代过来时原始 path 是 /chates/xxx，而 BASE_PATH 剥离只认 /app/chates。
+  // 用剥离后的 path 会判成不匹配 → 认证被跳过 → 请求继续往下走 → 404/500。
+  {
+    const gateReply = gateExternalAccess(req, new URL(req.url));
+    if (gateReply) return gateReply;
+  }
+  // 外部入口进来的请求，把 /chates 前缀剥掉，让后面的业务路由按根路径处理
+  if (url.pathname === "/chates" || url.pathname.startsWith("/chates/")) {
+    path = url.pathname.slice("/chates".length) || "/";
+  }
 
   const recoveryResponse=await panelConfigRecovery.handle(req,path);if(recoveryResponse)return recoveryResponse;
   const typingResponse=await handlePanelTyping(req,path);if(typingResponse)return typingResponse;
@@ -4991,13 +5970,13 @@ async function handleFetch(req) {
   const roomResponse = await handlePanelRooms(req, path);
   if (roomResponse) return roomResponse;
   const stickerMatch = path.match(/^\/api\/workspace-ui\/session-sticker\/([a-zA-Z0-9_-]+)\/(?:stickers\/)?([^/]+)$/);
-  if (stickerMatch && req.method === "GET") {
+  if (stickerMatch && ['GET','HEAD'].includes(req.method)) {
     if (!checkToken(req)) return new Response("Unauthorized", {status:401});
     const [,id,name] = stickerMatch;
     try {
       const loc = await resolveSessionFileDir(id);
-      const {root,file,mime} = sessionSticker(DATA_DIR,loc,name);
-      return serveFile(file,mime,{root,req,stickerSource:true,privateMedia:true});
+      const {root,file,mime} = stickerVariant(loc,name,url.searchParams.get('preview') === '1');
+      return serveFile(file,mime,{root,req,stickerSource:true,privateCache:true});
     } catch (e) { return new Response("Not Found",{status:e.status || 404}); }
   }
   const workspaceResponse = await handleWorkspace(req, checkToken, path);
@@ -5894,6 +6873,111 @@ async function handleFetch(req) {
   }
 
   if(path==='/api/restart')return handleRestartIngress(req,path);
+
+  // ===== 外部访问开关（chates 远程入口）=====
+  // 后端是台3 上的 /opt/agent-site/chates-gate.sh，这里只做转发与校验。
+  // 为什么走 SSH 而不是本地脚本：门机是独立的云主机，chates 跑在 NAS 上。
+  // ===== 外部访问：申请 + 自建隧道 =====
+  // 用户只填用户名密码，剩下的全自动：
+  //   提交申请 → 本机连接已配置的出站隧道网关
+  //   → 管理员审批分配端口 → 隧道自己重试通过 → phase 变 active
+  // 用户不需要装 frpc、不需要填服务器地址、不需要复制任何配置。
+  if (path === "/api/external-access/status") {
+    const st = externalAccess.readState();
+    return new Response(JSON.stringify({
+      ok: true,
+      enabled: !!st.enabled,
+      user: st.user || "",
+      phase: st.phase || "none",       // none | pending | active | error | denied
+      // 对外只需一个统一地址。端口是服务端内部路由 key，绝不能出现在任何
+      // 用户可见的字符串里（2026-12-06 主人要求「端口号对用户完全不可见」）。
+      url: GW_PUBLIC_URL,
+      tunnel: { state: _tunnelState.state, since: _tunnelState.since },
+      checkedAt: st.checkedAt || "",
+    }), { headers: jsonHeaders() });
+  }
+
+  if (path === "/api/external-access/traffic") {
+    // 流量使用情况：数据在网关手里（usage.json），用户后端没有。
+    // 网关 /remote/api/traffic 要登录态，所以先用面板保存的隧道凭据登一次拿 cookie。
+    try {
+      const cred = externalAccess.readTunnelCred();
+      if (!cred || !cred.user || !cred.password) {
+        return new Response(JSON.stringify({ ok: false, error: "未设置账号" }), { headers: jsonHeaders() });
+      }
+      const lg = await gwRequest("/remote/login", { method: "POST", form: { user: cred.user, password: cred.password } });
+      const setCk = lg.headers && lg.headers["set-cookie"];
+      const cookie = Array.isArray(setCk)
+        ? setCk.map(c => String(c).split(";")[0]).join("; ")
+        : (setCk ? String(setCk).split(";")[0] : "");
+      if (!cookie) {
+        log(`[traffic] 登录没拿到 cookie status=${lg.status} body=${String(lg.body || "").slice(0, 100)}`);
+        return new Response(JSON.stringify({ ok: false, error: "登录网关失败 HTTP " + lg.status }), { headers: jsonHeaders() });
+      }
+      const r = await gwRequest("/remote/api/traffic", { method: "GET", cookie });
+      if (r.status !== 200) {
+        log(`[traffic] 取数失败 status=${r.status} cookieLen=${cookie.length} body=${String(r.body || "").slice(0, 120)}`);
+        return new Response(JSON.stringify({ ok: false, error: "HTTP " + r.status }), { headers: jsonHeaders() });
+      }
+      const j = JSON.parse(r.body || "{}");
+      if (j.ok === false) {
+        return new Response(JSON.stringify({ ok: false, error: j.error || "网关拒绝" }), { headers: jsonHeaders() });
+      }
+      return new Response(JSON.stringify({
+        ok: true,
+        user: cred.user,
+        used_gb: typeof j.used_gb === "number" ? j.used_gb : 0,
+        quota_gb: typeof j.quota_gb === "number" ? j.quota_gb : 20,
+      }), { headers: jsonHeaders() });
+    } catch (e) {
+      log(`[traffic] 异常 ${e.message}`);
+      return new Response(JSON.stringify({ ok: false, error: String(e.message || e) }), { headers: jsonHeaders() });
+    }
+  }
+
+  if (path === "/api/external-access/apply" && req.method === "POST") {
+    let body = {};
+    try { body = JSON.parse(await req.text() || "{}"); } catch (_) {}
+    const user = String(body.user || "").trim();
+    const pass = String(body.password || "");
+    if (!/^[a-zA-Z0-9_.-]{1,32}$/.test(user)) {
+      return new Response(JSON.stringify({ ok: false, error: "用户名只能用字母数字下划线点横线，1~32 位" }),
+        { status: 400, headers: jsonHeaders() });
+    }
+    if (pass.length < 6) {
+      return new Response(JSON.stringify({ ok: false, error: "密码至少 6 位" }),
+        { status: 400, headers: jsonHeaders() });
+    }
+    const r = await gwApply(user, pass);
+    if (!r.ok) {
+      // A rejected application must not overwrite the currently configured account.
+      return new Response(JSON.stringify({ ok: false, error: r.error || "提交失败" }),
+        { status: 400, headers: jsonHeaders() });
+    }
+    // 凭据落盘在应用数据目录（600），只有本机能建隧道
+    externalAccess.saveTunnelCred({ user, password: pass });
+    externalAccess.writeState({ enabled: true, user, phase: "pending", checkedAt: new Date().toISOString() });
+    startTunnel();
+    return new Response(JSON.stringify({ ok: true, phase: "pending", url: GW_PUBLIC_URL }),
+      { headers: jsonHeaders() });
+  }
+
+  if (path === "/api/external-access/toggle" && req.method === "POST") {
+    let body = {};
+    try { body = JSON.parse(await req.text() || "{}"); } catch (_) {}
+    const on = body.enabled === true;
+    const st = externalAccess.readState();
+    externalAccess.writeState({ ...st, enabled: on });
+    if (on) startTunnel(); else stopTunnel();
+    return new Response(JSON.stringify({ ok: true, enabled: on }), { headers: jsonHeaders() });
+  }
+
+  // 立刻重试一次（管理员刚审批完，不想等退避时间）
+  if (path === "/api/external-access/reconnect" && req.method === "POST") {
+    stopTunnel();
+    startTunnel();
+    return new Response(JSON.stringify({ ok: true }), { headers: jsonHeaders() });
+  }
 
   // Dashboard 独立启停
   if (path === "/api/dashboard/start" && req.method === "POST") {
@@ -9307,21 +10391,11 @@ function _saveChannelChanges(id, body){
     return new Response(JSON.stringify({ ok: true, session: newS, copied: kept.length, total: all.length }), { headers: jsonHeaders() });
   }
 
-  // ── POST /api/chat/compress —— 面板会话真压缩（2026-11-13）───────────────
-  // 面板上下文真身是 chat/sessions/<id>.json 的 messages，压缩由 python 脚本落地：
-  // 早段消息换成语义摘要、保留最近一批、写回同一 session（id 不变），原文件先备份。
-  // 之前 /compress 是假命令（只往对话里塞一句"帮我写摘要"），这里才是真入口。
+  // Preview, accept, and inspect detached manual compression jobs.
   if (path === "/api/chat/compress" && req.method === "POST") {
     let _cbody = {};
     try { _cbody = await req.json(); } catch (_) { _cbody = {}; }
-    const _csid = String(_cbody.session_id || "").trim();
-    if (_csid && activeChatStreams.has(_csid)) {
-      return new Response(JSON.stringify({ ok: false, error: "这个会话正在生成回复，等这一轮结束再压缩" }), { status: 409, headers: jsonHeaders() });
-    }
-    if (!_chatCompress) {
-      _chatCompress = createChatCompress({ sessionsDir: SESSIONS_DIR, dataDir: DATA_DIR, serverDir: dirname(fileURLToPath(import.meta.url)), log });
-    }
-    const _cres = await _chatCompress(_cbody);
+    const _cres = await _chatCompress.handle(_cbody || {});
     return new Response(JSON.stringify(_cres.json), { status: _cres.status, headers: jsonHeaders() });
   }
 
@@ -9331,43 +10405,14 @@ function _saveChannelChanges(id, body){
     const sid = decodeURIComponent(usageMatch[1]);
     const s = getSession(sid);
     if (!s) return new Response(JSON.stringify({ error: "not found" }), { status: 404, headers: jsonHeaders() });
-    const ext = _readExtensionsFile() || { toolsets: {}, skills_dirs: [], persona: "default", memory: { enabled: true, char_limit: 2200 } };
-    // 统计本地已安装技能数量
-    let localSkillCount = 0;
-    try {
-      const dirs = ext.skills_dirs || [];
-      for (const d of dirs) {
-        if (existsSync(d)) {
-          const files = readdirSync(d);
-          localSkillCount += files.filter(f => f.toLowerCase() === "skill.md").length;
-        }
-      }
-    } catch {}
-    // 读取长期记忆文本（如果 memory 启用）
-    let memoryText = "";
-    if (ext.memory && ext.memory.enabled) {
-      try {
-        const memPath = `${DATA_DIR}/memories/MEMORY.md`;
-        const userPath = `${DATA_DIR}/memories/USER.md`;
-        if (existsSync(memPath)) memoryText += readFileSync(memPath, "utf8");
-        if (existsSync(userPath)) memoryText += readFileSync(userPath, "utf8");
-      } catch {}
-    }
-    const persona = EXT_PERSONAS[ext.persona] || {};
-    // 窗口问模型自己：面板里填的上下文长度，取不到才回落 128k
-    let _win = DEFAULT_CONTEXT_WINDOW;
+    let capacity = contextWindowOf(null);
     try {
       const cfg = await getChatConfig();
-      _win = contextWindowOf(resolveChatProviders(cfg, s.model_override || s.modelOverride || undefined));
+      const model = url.searchParams.get('model');
+      const provider = url.searchParams.get('provider');
+      capacity = contextWindowOf(resolveChatProviders(cfg, model ? {model, provider} : undefined)[0]);
     } catch (_) {}
-    const usage = computeSessionUsage(s, {
-      extensions: ext,
-      persona,
-      systemPrompt: UI_CAPABILITIES_PROMPT,
-      memoryText,
-      localSkillCount,
-      contextWindow: _win,
-    });
+    const usage = computeSessionUsage(s, capacity);
     return new Response(JSON.stringify({ ok: true, usage }), { headers: jsonHeaders() });
   }
 
@@ -9404,7 +10449,11 @@ function _saveChannelChanges(id, body){
 
   // 压缩原文归档：跟「已归档会话」同一个弹窗、同一条彻底删除路径（先于 /api/sessions/:id）
   if (path === "/api/sessions/compressed" && req.method === "GET") {
-    return new Response(JSON.stringify({ ok: true, sessions: listCompressedArchives() }), { headers: jsonHeaders() });
+    try {
+      const sid = url.searchParams.get('id');
+      if (sid) return new Response(JSON.stringify({ok:true, batches:_scanCompressedDir(compressedSessionDir(sid))}), {headers:jsonHeaders()});
+      return new Response(JSON.stringify({ ok: true, sessions: listCompressedArchives() }), { headers: jsonHeaders() });
+    } catch (e) { return new Response(JSON.stringify({ok:false,error:e.message}), {status:e.status || 500,headers:jsonHeaders()}); }
   }
   if (path === "/api/sessions/compressed/batch" && req.method === "GET") {
     const q = new URL(req.url, "http://127.0.0.1").searchParams;
@@ -9495,9 +10544,9 @@ function _saveChannelChanges(id, body){
       else if (_from !== null) _start = Math.min(_from, _total);
       if (_limit !== null && _limit > 0) _end = Math.min(_total, _start + _limit);
       if (_start > 0 || _end < _total) {
-        return new Response(JSON.stringify({ ...s, messages: s.messages.slice(_start, _end), _win: { total: _total, from: _start, to: _end } }), { headers: jsonHeaders() });
+        return new Response(JSON.stringify({ ...s, messages: s.messages.slice(_start, _end).map(withTurn), _win: { total: _total, from: _start, to: _end } }), { headers: jsonHeaders() });
       }
-      return new Response(JSON.stringify(s), { headers: jsonHeaders() });
+      return new Response(JSON.stringify({...s, messages:s.messages.map(withTurn)}), { headers: jsonHeaders() });
     }
     if (req.method === "POST") {
       // resume：把未完成的 streaming checkpoint 消息标记为完成，便于用户继续对话
@@ -9889,6 +10938,9 @@ function _saveChannelChanges(id, body){
           const _last = _s.messages[_s.messages.length - 1];
           if (_last && _last.role === "assistant" && _last._streaming) {
             if (_last._streamId) _userStopped.add(_last._streamId);
+            /* 2026-12-06（主人：「停止后连状态胶囊都没有了」）：
+               点停止时的降级事实只能从会话级表里取 —— runChatWS 的 _wsDegraded
+               是那个函数的局部变量，这里根本读不到。取出来顺手清掉，避免粘下一轮。 */
             interruptAssistantMessage(_last, {phrase: '(已中断)' });
             saveSession(_s);
           }

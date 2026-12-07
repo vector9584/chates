@@ -3,6 +3,7 @@ import {spawn} from 'node:child_process';
 import {join,resolve,relative,sep,basename} from 'node:path';
 import {Readable} from 'node:stream';
 import {stateError} from './panel-state.js';
+import {previewTarget} from './preview_server.js';
 
 // Static assets are served from a pinned application tree, never user links.
 export function openStaticFile(root,path,{allowHardlinks=false}={}){
@@ -70,8 +71,10 @@ export function fileReference(input,{roots,data,varDir,basePath=''}){
  else if(path.startsWith('/data/'))path=join(data,decodeURIComponent(path.slice(6)));
  else if(path.startsWith('~/'))path=join(data,path.slice(2));
  else if(!path.startsWith('/'))path=join(data,path);
- const absolute=resolve(path);
- const source=roots().filter(root=>absolute===resolve(root.path)||absolute.startsWith(resolve(root.path)+sep)).sort((a,b)=>b.path.length-a.path.length)[0];
+ return rootedFile(resolve(path),roots());
+}
+function rootedFile(absolute,roots){
+ const source=roots.filter(root=>absolute===resolve(root.path)||absolute.startsWith(resolve(root.path)+sep)).sort((a,b)=>b.path.length-a.path.length)[0];
  if(!source)throw stateError('此文件不在可访问的工作目录中',403);
  const rel=relative(resolve(source.path),absolute);if(!rel||rel.split(sep).some(part=>part.startsWith('.')))throw stateError('请选择工作目录中的普通文件',403);
  return {root:source.id,path:rel.split(sep).join('/'),absolute};
@@ -178,6 +181,30 @@ const handler=async(req,path)=>{
    }
    if(preview||alias){if(req.method!=='GET')throw stateError('此入口仅支持读取',405);const ref=fileReference(alias?path:url.searchParams.get('path'),{roots,data,varDir,basePath}),ext=ref.path.split('.').pop().toLowerCase();if(path==='/api/preview'&&!types[ext])return reply(await call({action:'read',root:ref.root,path:ref.path}));return await stream(ref,{download:path==='/api/download',office:path==='/api/preview/office',signal:req.signal});}
    if(path==='/api/files/roots'&&req.method==='GET')return reply({ok:true,roots:roots().map(({path,...root})=>({...root,available:fs.existsSync(path)}))});
+   if(path==='/api/files/preview-source'&&req.method==='GET'){
+    const file=previewTarget(url.searchParams.get('pathname')||'',url.searchParams.get('dir')||'');
+    if(!file)throw stateError('预览服务已改变，请从工作区重新打开',409);
+    const locations=roots();
+    const ref=rootedFile(file,locations);
+    // Use the same ordinary-file checks as the static file service. On an
+    // unchanged poll only metadata is needed. A changed file is read via the
+    // workspace handler for its UTF-8 validation, size limit and write revision.
+    const root=locations.find(item=>item.id===ref.root);
+    let opened;
+    try{opened=openStaticFile(root.path,ref.absolute);}catch(error){
+     if(error.code==='ENOENT'||error.code==='ENOTDIR')throw stateError('文件不存在，请等待生成或重新打开',404);
+     throw error;
+    }
+    const stat=opened.stat;
+    fs.closeSync(opened.fd);
+    const sessionRegistry=ref.root==='sessions'?fs.statSync(join(varDir,'chat','sessions'),{throwIfNoEntry:false})?.mtimeMs:null;
+    const stamp=JSON.stringify([ref.root,ref.path,root.editable,sessionRegistry,stat.dev,stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs]);
+    if(stamp===url.searchParams.get('stamp'))return reply({ok:true,unchanged:true});
+    const doc=await call({action:'read',root:ref.root,path:ref.path});
+    if(previewTarget(url.searchParams.get('pathname')||'',url.searchParams.get('dir')||'')!==file)
+     throw stateError('预览服务已改变，请从工作区重新打开',409);
+    return reply({...doc,stamp});
+   }
    const params=Object.fromEntries(url.searchParams),body=req.method==='GET'?params:await req.json();
    const action=path==='/api/files'?'list':path.slice('/api/files/'.length);
    const allowed={list:'GET',read:'GET',history:'GET',version:'GET',write:'POST',mkdir:'POST',archive:'POST',restore:'POST',undo:'POST'};

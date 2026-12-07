@@ -520,10 +520,27 @@ body.theme-dark .models-page .overlay{background:rgba(0,0,0,.66)}
 /* 密钥行：名称 / 密钥 / ✕ 三格一行，不折行。之前只写了 .pcard .keyrow，
    弹层不在 .pcard 里，于是这里一直是裸 div，控件被挤成一串。 */
 .models-page .sheet .keylist{display:flex;flex-direction:column;gap:8px;margin:4px 0 12px}
-.models-page .sheet .keyrow{display:grid;grid-template-columns:minmax(0,.72fr) minmax(0,1.35fr) auto;align-items:center;gap:8px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--bg-soft)}
+/* 2026-12-04：密钥行从三格改成四格 —— 名称 / 密钥 / 倍率 / ✕。
+   倍率原本挂在服务商卡上（整组一个值），现在下放到每把 key（0.13x 和 0.4x
+   是不同的计费），所以它得占一列。不显式写这一列的话，grid 会把第四个控件
+   硬塞进 auto 列，把 ✕ 挤变形。
+   倍率列只放 "0.058x" 这种 5-6 字符，给 64px 够了；省下来的宽度留给名称和
+   密钥 —— 窄屏（334px 实测）下原来 .72fr/.35fr 只能分到 58px/108px，
+   名称被截成 "Gpt-"、密钥连占位符都放不下。 */
+.models-page .sheet .keyrow{display:grid;grid-template-columns:minmax(84px,1fr) minmax(120px,1.5fr) 64px auto;align-items:center;gap:8px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--bg-soft)}
 .models-page .sheet .keyrow .input{width:100%;min-width:0;margin:0}
+/* 倍率格：和输入框同高同边框，但字号收小、数字等宽 —— 它是个短标记不是正文输入 */
+.models-page .sheet .keyrow .keymult{font-variant-numeric:tabular-nums;text-align:center;padding-left:4px;padding-right:4px}
 .models-page .sheet .keyrow .kdel{padding:6px 9px;font-size:12px;line-height:1;color:var(--ink-3);border-color:transparent;background:transparent}
 .models-page .sheet .keyrow .kdel:hover{color:var(--err);border-color:var(--err);background:transparent}
+/* 2026-12-04：窄屏折两行。四列在 334px 里横向分配，名称只能拿到 84px，
+   "Gemini-稳定通道 0.23x" 被截成 "Gemini-…" —— 而密钥名恰恰是这行最该看清的东西。
+   折成「名称占满第一行，密钥+倍率+删除占第二行」，两个量都够了。
+   断点跟 .mrow 那条 640px 一致，保持同一套窄屏口径。 */
+@media (max-width: 640px){
+  .models-page .sheet .keyrow{grid-template-columns:minmax(0,1fr) 64px auto;row-gap:6px;}
+  .models-page .sheet .keyrow .input:first-child{grid-column:1 / -1;}
+}
 .models-page .sheet .khead{display:flex;align-items:center;margin:14px 0 7px}
 /* .lb 自带 7px 下边距（那是给 block 布局的标签留行距的），进了 flex 行它会被算进
    align-items:center 的对齐盒，文字整体比问号高 3.5px —— 实测 cy 差 -3.50。
@@ -602,6 +619,18 @@ body.theme-dark .models-page .overlay{background:rgba(0,0,0,.66)}
 .models-page .mid{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);}
 .models-page .mname{flex:0 1 auto;font-size:11.5px;color:var(--ink-3);max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .models-page .mctx{flex:0 0 auto;font-size:11px;color:var(--ink-3);font-variant-numeric:tabular-nums;}
+/* 2026-12-04：上下文窗口从只读小字改成可编辑。
+   复用的是这一行原有的排版语言（11px、等宽数字、--ink-3 灰），
+   只是把 span 换成 input —— 不新起一套输入框样式，免得同一行里
+   出现两个长得不一样的控件。宽度按最长的 7 位数字收，够显 1048576。 */
+.models-page .mctxin{flex:0 1 auto;width:92px;min-width:0;box-sizing:border-box;margin:0;padding:2px 5px;
+  font-size:11px;font-variant-numeric:tabular-nums;text-align:right;
+  color:var(--ink-3);background:transparent;border:1px solid transparent;border-radius:5px;
+  -moz-appearance:textfield;}
+.models-page .mctxin:hover{border-color:var(--line);}
+.models-page .mctxin:focus{outline:none;border-color:var(--primary);background:var(--surface);color:var(--ink);}
+.models-page .mctxin::-webkit-outer-spin-button,
+.models-page .mctxin::-webkit-inner-spin-button{-webkit-appearance:none;margin:0;}
 .models-page .macts{margin-left:auto;flex:0 0 auto;display:flex;align-items:center;gap:6px;}
 .models-page .mmin{padding:2px 7px;font-size:11.5px;white-space:nowrap;}
 .models-page .mempty{padding:22px 12px;text-align:center;font-size:12.5px;color:var(--ink-3);}

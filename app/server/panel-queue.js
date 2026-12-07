@@ -159,6 +159,7 @@ export class ChatQueue {
       if (emissionError) throw emissionError;
       if (packet.keepalive || packet.done) return;
       const r = job.result;
+      if (packet.turn) r.turn = packet.turn;
       if (packet.delta) r.reply += packet.delta;
       if (packet.reasoning) r.reasoning += packet.reasoning;
       if (packet.info) r.info = packet.info;
@@ -184,7 +185,7 @@ export class ChatQueue {
         }
       }
       packets.push(clone(packet));
-      if (packet.tool_progress || packet.error || packet.clarify) flush();
+      if (packet.turn || packet.tool_progress || packet.error || packet.clarify) flush();
       else if (!timer) timer = setTimeout(() => { try { flush(); } catch {} }, this.flushMs);
     };
     try {

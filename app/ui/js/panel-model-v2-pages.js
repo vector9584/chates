@@ -263,9 +263,9 @@
       var prow = el('div', 'fbretry');
       prow.append(el('span', 'fblb', '主模型超时'));
       var pinput = document.createElement('input');
-      pinput.type = 'number'; pinput.min = '10'; pinput.max = '3600'; pinput.step = '10';
+      pinput.type = 'number'; pinput.min = '10'; pinput.max = '600'; pinput.step = '10';
       pinput.className = 'fbtmo';
-      pinput.title = '主模型这么久不吐字节就切第一路备用，留空＝按 10 分钟';
+      pinput.title = '主模型这么久不吐字节就切第一路备用；留空＝按 2 分钟，最多 10 分钟';
       var pprov = null;
       ((S.catalog && S.catalog.providers) || []).forEach(function (p) {
         if (p.id === String(primary.provider || '').replace(/^custom:/, '')) pprov = p;
@@ -294,9 +294,9 @@
           /* 2026-12-01：主人在「备用顺序」里必须能直接改超时，别再让人去别处找。
              这一路连续这么久不吐字节就切下一路；存 providers.<id>.request_timeout_seconds。 */
           var tmo = document.createElement('input');
-          tmo.type = 'number'; tmo.min = '10'; tmo.max = '3600'; tmo.step = '10';
+          tmo.type = 'number'; tmo.min = '10'; tmo.max = '600'; tmo.step = '10';
           tmo.className = 'fbtmo';
-          tmo.title = '这一路的空闲超时（秒），留空＝按 10 分钟';
+          tmo.title = '这一路多久不吐字节就切下一路；留空＝按 2 分钟，最多 10 分钟';
           var pv = null;
           ((S.catalog && S.catalog.providers) || []).forEach(function (p) {
             if (p.id === String(f.provider || '').replace(/^custom:/, '')) pv = p;

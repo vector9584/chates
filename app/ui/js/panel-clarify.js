@@ -13,9 +13,31 @@
  */
 (function () {
   var SEQ = 0;
-  var answeredKey = 'panel-clarify-answered-v1';
-  function answeredSet() { try { return JSON.parse(localStorage.getItem(answeredKey) || '{}') || {}; } catch (e) { return {}; } }
-  function rememberAnswered(id) { try { var s = answeredSet(); s[id] = Date.now(); localStorage.setItem(answeredKey, JSON.stringify(s)); } catch (e) {} }
+  /* ── 2026-12-06 主人：「答完的卡片刷新之后还是出来，一数一源，别弄浏览器缓存」 ──
+     【唯一真源】服务端 panel-queue 的 answered_clarify_ids（落盘，panel-queue.js:54 随队列下发）。
+     一张卡「答没答完」只认这一份。前端不再自己拿 localStorage 判已答 ——
+     那份副本会丢、会串、会在换浏览器/清缓存后归零，正是反复复现的根因。
+
+     不保存浏览器草稿。 */
+  var serverAnswered = Object.create(null);   /* cid → 1，服务端已答清单的本地镜像 */
+
+  function answeredSet() {
+    /* 兼容旧调用点：返回服务端已答清单的镜像，不再是 localStorage 那份 */
+    return serverAnswered;
+  }
+  /* 把服务端下发的 answered_clarify_ids 灌进镜像。jobs 是 /api/chat/queue 的原始数组。 */
+  function syncAnsweredFromQueue(jobs) {
+    if (!Array.isArray(jobs)) return;
+    for (var i = 0; i < jobs.length; i++) {
+      var ids = jobs[i] && jobs[i].answered_clarify_ids;
+      if (!Array.isArray(ids)) continue;
+      for (var k = 0; k < ids.length; k++) if (ids[k]) serverAnswered[ids[k]] = 1;
+    }
+  }
+  window.pwClarifySyncAnswered = syncAnsweredFromQueue;
+  window.pwClarifyIsAnswered = function (id) { return !!(id && serverAnswered[id]); };
+
+  function rememberAnswered(id) { if (id) serverAnswered[id] = 1; }
   /* 2026-12-03：卡片物理上已经跟着自己会话走（存在各自会话的快照里），
      切换会话时 DOM 整片换掉，不需要再按 currentSession 去 hidden 别的卡片。
      残留的 hidden 一律解除，否则从旧缓存搬回来的卡会一直看不见。 */
@@ -25,20 +47,33 @@
     });
     /* 2026-12-04：切会话也扫一遍，孤儿题卡不该跟着会话留下来 */
     try { sweepOrphanCards(document); } catch (e) {}
-    /* 切回来时缓存搬运可能和屏幕残留叠成两份 —— 同 cid 收敛，只留一份 */
-    try { dedupeByCid(document); } catch (e) {}
-    setTimeout(function () {
-      try { sweepOrphanCards(document); dedupeByCid(document); } catch (e) {}
-    }, 60);
-    setTimeout(function () {
-      try { sweepOrphanCards(document); dedupeByCid(document); } catch (e) {}
-    }, 350);
   });
 
   function esc(s) { return DOM.escAttr(s); }  /* 唯一实现在 core/dom.js */
 
+  /* ── 卡片挂在「哪条消息」里（2026-12-06）───────────────────────────
+     主人：「放在气泡下面复制/fork 那排按钮的下一行」。
+     返回要挂进去的那条 .msg；返回 null 就退回老行为（挂在容器末尾）。
+
+     认法，按可信度从高到低：
+       1. clarify.msg_index（服务端下发的 0 基 .msg 下标）—— 有就是它
+       2. 容器里最后一条助手消息 —— clarify 总是紧跟在问它的那条回复后面
+       3. 实在找不到合格的助手消息，返回 null，由调用方退化处理 */
+  function pickMsgHost(host, clarify) {
+    if (!host) return null;
+    if (clarify?.request_id) return host.querySelector('.msg.assistant[data-request-id="' + CSS.escape(String(clarify.request_id)) + '"]');
+    var msgs = Array.prototype.slice.call(host.querySelectorAll('.msg'));
+    if (!msgs.length) return null;
+    var idx = clarify && clarify.msg_index;
+    if (typeof idx === 'number' && isFinite(idx) && idx >= 0 && idx < msgs.length) return msgs[idx];
+    for (var i = msgs.length - 1; i >= 0; i--) {
+      var m = msgs[i];
+      if (m.classList.contains('assistant') || /(^|\s)ai(\s|$)/.test(m.className)) return m;
+    }
+    return null;
+  }
+
   /* 2026-12-04 主人实测（选完点提交没反应 + 同一张卡反复生成）：
-     根源是「已答」只记在 localStorage，而它只在提交成功后写。
      提交一失败（网络抖动、HTTP 没发出去、网关 5xx），localStorage 永远是空的，
      ask() 的已答拦截就形同不存在，队列快照每 4 秒把同一张卡重建一次 —— 用户看到的
      就是「一模一样的新卡一直冒出来」。
@@ -125,8 +160,16 @@
       n.classList.toggle('is-expired', left <= 0);
     });
     if (left <= 0) {
-      /* 到点了：卡片已无意义，收掉它（服务端也会按超时回收） */
+      /* 到点了：卡片已无意义，收掉它（服务端也会按超时回收）。
+         2026-12-06 主人：「点了提交没有用」—— 实测抓到两张倒计时已经归零
+         （00:19 / 00:00）却还挂在页面三万像素以外的卡。根因就在这里：
+         只 remove 了 DOM 节点，缓存缓冲区（_clarifyBuffer）里那份没清，
+         下一次 _clarifyJoin 又把它搬回来；而且 COUNTDOWN 不删，每 4 秒快照
+         重建一次就再 remove 一次，永远在循环。
+         现在过期 = 终态：停表 + 清缓冲 + 记已处理，不给它再被搬回来的机会。 */
       stopCountdown(cid);
+      try { purgeFromBuffers(cid); } catch (e) {}
+      try { rememberAnswered(cid); } catch (e) {}
       try {
         var card = document.querySelector('.pw-clarify-group[data-clarify-id="' + cid + '"]');
         if (card) card.remove();
@@ -151,64 +194,6 @@
     paintCountdown(cid);
   }
 
-  /* 2026-12-04 主人实测：「我如果选了但是我没有提交，我切换别的会话，我再切换回去，
-     它那个卡片就会又新增一个一模一样的」。
-     复现数据：切走再切回一次 singles 1→2，再切一轮 →3，同一个 cid 4f9b82abd3 出现三份。
-
-     根因：切会话走「缓存容器」这条路 —— 卡片被 cloneNode 存进 _clarifyBuffers[sid]，
-     切回来时 _clarifyJoin 把缓冲区里的卡片全部克隆追加；如果屏幕上那一份还没被清掉
-     （组卡 .pw-clarify-group 压根没被 capture/join 处理过），就出现「屏幕一份 + 缓存一份」。
-     单题卡和组卡两种类名只要有一条路径漏了，就会翻倍。
-
-     治法：渲染完之后做一次「同 cid 只留一份」的收敛 —— 保留屏幕里最靠后的那个可交互节点，
-     其余（无论是缓存搬来的还是历史残留）全删。这是最后一道防线，比逐个路径打补丁可靠。 */
-  function dedupeByCid(root) {
-    var host = root || document;
-    var seen = Object.create(null);
-    var removed = 0;
-    try {
-      /* 组卡与单题卡都要管；按 DOM 顺序，保留最后一个（屏幕最新渲染的那份）。 */
-      var nodes = host.querySelectorAll('.pw-clarify-group[data-clarify-id], .pw-clarify[data-clarify-id]:not(.pwc-q)');
-      var byCid = Object.create(null);
-      Array.prototype.forEach.call(nodes, function (el) {
-        var cid = el.getAttribute('data-clarify-id');
-        if (!cid || cid === '__other__') return;
-        if (!byCid[cid]) byCid[cid] = [];
-        byCid[cid].push(el);
-      });
-      Object.keys(byCid).forEach(function (cid) {
-        var list = byCid[cid];
-        if (list.length <= 1) return;
-        /* 2026-12-04 主人：「刷新页面选择再提交，提交按钮就用不了了」。
-           真凶在这里：原来优先保留「内部有 .pwc-q 的那份」——
-           但组卡刚建出来时 .pwc-q 还在填充，被判成不可交互，于是**留下来的反而是
-           缓存容器里那份孤儿题卡**（高度 0、没有提交按钮）。
-           改成：**优先保留在文档里、且在可见会话容器内的那份**；
-           都不可见时，优先保留「本身是组容器」的，再退回 DOM 最后一个。 */
-        var pick = null;
-        for (var i = 0; i < list.length; i++) {
-          var el = list[i];
-          if (!document.contains(el)) continue;                 /* 缓存容器里的孤儿，不选 */
-          if (!el.closest('#chatBody')) continue;               /* 不在会话体里，不选 */
-          pick = el;
-        }
-        if (!pick) {
-          for (var j = list.length - 1; j >= 0; j--) {
-            if (list[j].classList.contains('pw-clarify-group')) { pick = list[j]; break; }
-          }
-        }
-        if (!pick) pick = list[list.length - 1];
-        list.forEach(function (el) {
-          if (el === pick) return;
-          try { el.remove(); removed++; } catch (e) {}
-        });
-      });
-    } catch (e) {}
-    if (removed) { try { console.warn('[clarify] 同 cid 去重，移除', removed, '份'); } catch (e) {} }
-    return removed;
-  }
-  window.pwClarifyDedupe = dedupeByCid;
-
   /* 2026-12-04 主人实测：「我都提交完问题了，那个问题卡片怎么又出来了？而且重复一直往多里加」
      —— 查真机 DOM 是 140 张 .pw-clarify.pwc-q 直接挂在 #chatBody 下，data-clarify-id 为空。
      这些是「组内单题卡」流落到会话体里的孤儿：组容器一旦被移除/重画，卡片就成了
@@ -220,10 +205,16 @@
     var host = root || document;
     var killed = 0;
     try {
+      /* 2026-12-06 修：原来这里无条件删「不在 group 里的 .pwc-q」，
+         但单卡渲染出的正常卡片本身就带 pwc-q 类名（见 :324 card.className），
+         挂进 .msg 后更是永远不在 group 里 —— 等于把正经卡当孤儿一起清掉。
+         真机那 140 张的特征是 **data-clarify-id 为空**（:251 注释），按这个判。
+         另外带 data-msg 的卡是「挂在某条气泡里」的正常卡，一律不碰。 */
       host.querySelectorAll('.pw-clarify.pwc-q').forEach(function (el) {
-        if (!el.closest('.pw-clarify-group')) {
-          try { el.remove(); killed++; } catch (e) {}
-        }
+        if (el.closest('.pw-clarify-group')) return;
+        if (el.getAttribute('data-clarify-id')) return;
+        if (el.getAttribute('data-msg') !== null) return;
+        try { el.remove(); killed++; } catch (e) {}
       });
       /* 另一类孤儿：有 is-done 且没有 cid 的旧卡（历史版本留下的），同样清掉 */
       host.querySelectorAll('.pw-clarify.is-done').forEach(function (el) {
@@ -486,9 +477,19 @@
     var target = shownBody || docCache;
     if (!target) return;
 
-    var box = buildGroupBox(sid, target, clarify.clarify_id);
+    var msgHost = pickMsgHost(target, clarify);
+    var box = buildGroupBox(sid, null, clarify.clarify_id);
+    if (msgHost) {
+      box.setAttribute('data-msg', String(Array.from(target.querySelectorAll('.msg')).indexOf(msgHost)));
+      msgHost.insertBefore(box, msgHost.querySelector(':scope > .msg-meta'));
+    } else if (docCache) {
+      docCache.appendChild(box);
+    } else {
+      return;
+    }
     box.setAttribute('data-clarify-id', clarify.clarify_id);
     box.setAttribute('data-session-id', sid);
+    if (clarify.request_id) box.dataset.clarifyRequestId = clarify.request_id;
 
     var stage = box.querySelector('.pwc-group-stage');
     var total = clarify.questions.length;
@@ -565,7 +566,6 @@
     /* 2026-12-04：按服务端给的绝对截止时刻起倒计时（不本地重设，刷新不跳回） */
     try { startCountdown(clarify.clarify_id, clarify.expires_at); } catch (e) {}
     /* 渲染完立刻收敛同 cid 副本（缓存搬运可能带来第二份） */
-    try { dedupeByCid(document); } catch (e) {}
     if (shownBody) {
       scrollToBottom();
       try { if (window.genBarShow) window.genBarShow('ask'); } catch (e) {}
@@ -579,7 +579,7 @@
      现在补回来，并加超时与可见的错误提示。 */
   function submitGroup(box, clarifyId, payload) {
     markSubmitted(clarifyId);
-    rememberAnswered(clarifyId);
+    /* 2026-12-06：发起只写草稿，不写「已答」（已答只认服务端） */
     var headers = { 'Content-Type': 'application/json' };
     try { if (typeof monitorToken !== 'undefined' && monitorToken) headers['X-Monitor-Token'] = monitorToken; } catch (e) {}
 
@@ -588,8 +588,6 @@
          又不会被队列快照补推（以为答过了），永远停在「重新提交」状态。
          和单卡 submit() 的 _unrecord 同一条道理。 */
       try {
-        var s = answeredSet();
-        if (s[clarifyId] !== undefined) { delete s[clarifyId]; localStorage.setItem(answeredKey, JSON.stringify(s)); }
         delete submittedMem[clarifyId];
       } catch (e) {}
       var btn = box.querySelector('.pwc-group-submit');
@@ -647,7 +645,11 @@
   function removeGroup(box) {
     var sid = box && box.getAttribute('data-session-id');
     var _cid = box && box.getAttribute('data-clarify-id');
-    if (_cid) { try { stopCountdown(_cid); } catch (e) {} }
+    if (_cid) {
+      try { stopCountdown(_cid); } catch (e) {}
+      /* 同 finishCard：缓存缓冲区那份也要清，否则切会话又被搬回来 */
+      try { purgeFromBuffers(_cid); } catch (e) {}
+    }
     try { box.remove(); } catch (e) {}
     try { window.pwClarifySnapshot && sid && window.pwClarifySnapshot(sid); } catch (e) {}
   }
@@ -675,6 +677,41 @@
     [30, 120, 320].forEach(function (ms) { setTimeout(forceBottom, ms); });
   }
 
+  /* 2026-12-04 主人：「选完确认面板，多会话标签切换回来，那个选项面板又出来了」。
+     现场证据：屏幕上一张卡都没有（screens: []），但 30dec410 的缓存缓冲区里
+     还躺着 ca71fea474 —— 答完只删了 DOM，**没删缓冲区那份**，
+     于是每次切回这个会话，_clarifyJoin 就把缓存里的旧卡搬回屏幕。
+
+     这个函数负责把「某个 cid 的所有缓存副本」清掉。
+     缓冲区在 tabs.js 里（_clarifyBuffers），通过公开入口拿到。 */
+  function purgeFromBuffers(cid) {
+    if (!cid) return 0;
+    var killed = 0;
+    try {
+      var tabs = (window._getOpenTabs && window._getOpenTabs()) || window._openTabs || [];
+      var sids = [].concat(Array.isArray(tabs) ? tabs : [], [window.currentSession || '']);
+      var seen = Object.create(null);
+      sids.forEach(function (sid) {
+        if (!sid || seen[sid]) return;
+        seen[sid] = 1;
+        var buf = null;
+        try {
+          buf = window.pwChatDomCacheEnsure ? window.pwChatDomCacheEnsure(sid)
+              : (window.pwChatDomCache ? window.pwChatDomCache(sid) : null);
+        } catch (e) {}
+        if (!buf) return;
+        var safe = String(cid).replace(/"/g, '\\"');
+        var hits = buf.querySelectorAll(
+          '.pw-clarify[data-clarify-id="' + safe + '"], .pw-clarify-group[data-clarify-id="' + safe + '"]');
+        Array.prototype.forEach.call(hits, function (el) {
+          try { el.remove(); killed++; } catch (e) {}
+        });
+      });
+    } catch (e) {}
+    return killed;
+  }
+  window.pwClarifyPurgeBuffer = purgeFromBuffers;
+
   function finishCard(card, summary) {
     /* 2026-12-04 主人第 2/3/5 条：「答完之后怎么还有这个元素」、
        「再回到会话就重复堆积开始写」。
@@ -684,8 +721,19 @@
     var box = card.closest ? card.closest('.pw-clarify-group') : null;
     var sid = card.getAttribute('data-session-id') || card.__sid || '';
     var _cid = card.getAttribute('data-clarify-id');
-    if (_cid) { try { stopCountdown(_cid); } catch (e) {} }
+    if (_cid) {
+      /* 2026-12-06：收卡即删本地草稿。已答由服务端 answered_clarify_ids 记账，
+         本地这份只剩「点了没提交」的用途，卡都没了就该清掉。 */
+      try { stopCountdown(_cid); } catch (e) {}
+    }
+    /* 2026-12-06 偶发「提交成功但卡片还挂着」的真凶（连跑 3 遍红 1 遍）。
+       原顺序是 purgeFromBuffers → card.remove()：两步之间只要插进一次
+       _clarifyCapture（滚动/流式重绘/切标签都会触发），它就把**还在 DOM 里**的
+       这张卡 clone 回缓冲区，remove 之后再也不会清，下一次 _clarifyJoin 又贴出来。
+       改成：先摘出 DOM（capture 从此看不见它）→ 再清缓冲区残留 → 最后补拍快照。
+       三处都不能省，缺一处就漏。 */
     try { card.remove(); } catch (e) {}
+    if (_cid) { try { purgeFromBuffers(_cid); } catch (e) {} }
     if (box) {
       try {
         if (!box.querySelectorAll('.pw-clarify').length) box.remove();
@@ -727,9 +775,10 @@
     var btn = card.querySelector('.pw-clarify-submit');
     if (btn) { btn.disabled = true; btn.textContent = '提交中…'; }
     /* 2026-12-04：**发起即登记**。以前只在成功回调里 rememberAnswered，
-       失败路径什么都不记 → 队列快照把同一张卡一遍遍重建。 */
+       失败路径什么都不记 → 队列快照把同一张卡一遍遍重建。
+       2026-12-06 改：发起时只标记「提交中」，不写「已答」——已答只有服务端说了算。
+       本页防重复提交靠 markSubmitted（内存），刷新后由服务端恢复。 */
     markSubmitted(body && body.clarify_id);
-    rememberAnswered(body && body.clarify_id);
     /* 2026-12-04 主人第三次反馈「选完之后选项面板还会出来」。
        真因：发起时就 rememberAnswered 了，但**成功回调才 finishCard 删卡**。
        一旦提交失败（网络抖动 / 网关超时 / 非 409 错误），
@@ -740,8 +789,6 @@
       try {
         var id = body && body.clarify_id;
         if (!id) return;
-        var s = answeredSet();
-        if (s[id] !== undefined) { delete s[id]; localStorage.setItem(answeredKey, JSON.stringify(s)); }
         delete submittedMem[id];
       } catch (e) {}
     };
@@ -813,12 +860,33 @@
         : (Array.isArray(window._openTabs) ? window._openTabs : []);
     } catch (e) {}
     var activeSid = (typeof window.currentSession === 'string') ? window.currentSession : '';
+    /* 2026-12-06 主人：「点了提交没有用」。第一道闸，必须在所有去重之前。
+       服务端 expires_at 早已过去的卡片不该再挂出来 —— 它点得动、也能发包，
+       但网关那边这张卡已经不在了，只会回 already，用户看到的就是「点了没反应」。
+       变异测试实测：放在 existsAnywhere 之后会被那张缓存残留卡挡住，
+       永远走不到这里，等于没写。所以它排第一。 */
+    try {
+      var _exp = Number(clarify.expires_at || 0);
+      if (_exp > 0 && _exp * 1000 <= Date.now()) {
+        try { purgeFromBuffers(clarify.clarify_id); } catch (e) {}
+        try { rememberAnswered(clarify.clarify_id); } catch (e) {}
+        return;
+      }
+    } catch (e) {}
     /* 2026-12-04：三道拦截，缺一道就会出现「一模一样的卡片反复生成」。
-       ① 已答（localStorage，跨刷新）
+       ① 已答（服务端，跨刷新）
        ② 本页已提交过（内存，提交发起即登记，不等成功）
        ③ 全文档范围内已存在这张卡（以前只查当前容器，挂到缓存里就查不到 → 又造一张） */
-    if (answeredSet()[clarify.clarify_id]) return;
-    if (isSubmitted(clarify.clarify_id)) return;
+    /* 2026-12-04：已答的卡如果还残留在缓存缓冲区里，顺手清掉再返回 ——
+       否则切会话时 _clarifyJoin 会把它从缓存搬回屏幕（主人报的「切回来又出现」）。 */
+    if (answeredSet()[clarify.clarify_id]) {
+      try { purgeFromBuffers(clarify.clarify_id); } catch (e) {}
+      return;
+    }
+    if (isSubmitted(clarify.clarify_id)) {
+      try { purgeFromBuffers(clarify.clarify_id); } catch (e) {}
+      return;
+    }
     if (existsAnywhere(clarify.clarify_id)) return;
     var body = document.getElementById('chatBody');
     if (!body) return;
@@ -961,8 +1029,17 @@
         });
         /* 2026-12-04：不再有独立的「补充说明」框，「其他」这一项自己就是自由填写。 */
         if (!picked.length) {
+          /* 2026-12-06 主人：「点了提交没有用」—— 这里原来只把 hint 文案改掉，
+             用户根本没注意到那行小字，主观上就是「按钮点了没反应」。
+             现在明确给出可感知反馈：hint 变红 + 卡片抖一下 + 3 秒后自动复位。 */
           var h1 = card.querySelector('.pw-clarify-hint');
-          if (h1) h1.textContent = multi ? '至少勾一项，或选「其他」自己填' : '先选一项，或选「其他」自己填';
+          if (h1) {
+            h1.textContent = multi ? '至少勾一项，或选「其他」自己填' : '先选一项，或选「其他」自己填';
+            h1.classList.add('is-error');
+            setTimeout(function () { if (h1) h1.classList.remove('is-error'); }, 2600);
+          }
+          card.classList.add('is-nudge');
+          setTimeout(function () { card.classList.remove('is-nudge'); }, 420);
           return;
         }
         submit(card, { clarify_id: clarify.clarify_id, response: multi ? picked : picked[0] });
@@ -997,12 +1074,55 @@
     var isShown = !!shownBody;
     var target = isShown ? body : docCache;
     try { window.__pwcT = (window.__pwcT || []).concat([{sid: clarify.clarify_id, shown: isShown, sameBody: body === document.getElementById('chatBody'), targetIsBody: target === document.getElementById('chatBody'), targetTag: target ? target.nodeName : 'null', tgtKids: target ? target.childNodes.length : -1}]); } catch (e) {}
+
+    /* ── 2026-12-06 主人：「放在气泡下面复制/fork 那排按钮的下一行，PC 居中，移动端适配」──
+       以前卡片一律 append 到聊天区末尾，刷新后谁也不挨着，飘在最底下。
+       现在挂进「它所属那条 .msg」里面（气泡 → .msg-actions → 卡片），
+       并在 data-msg 上记下这条消息的序号，刷新后能照着找回同一条。
+
+       怎么认「属于哪条」：
+         · 有 clarify.msg_index（服务端给的）→ 直接用
+         · 没有（历史记录）→ 取 clarify 消息在历史里的位置，退化成「最后一条助手消息」
+       序号口径与 tabs.js 的历史渲染一致：body 里 .msg 的 0 基下标。 */
+    if (clarify.request_id) card.dataset.clarifyRequestId = clarify.request_id;
+    var _msgHost = null, _msgIdx = null;
+    try { _msgHost = pickMsgHost(target, clarify); } catch (e) { _msgHost = null; }
+    if (_msgHost) {
+      var _all = Array.prototype.slice.call(target.querySelectorAll('.msg'));
+      _msgIdx = _all.indexOf(_msgHost);
+      if (_msgIdx >= 0) card.setAttribute('data-msg', String(_msgIdx));
+    }
     card.setAttribute('data-pos', fromHistory ? 'history' : 'flow');
     var _anchor = null;
     if (isShown && !fromHistory) {
       try {
         if (typeof window.pwClarifyAnchor === 'function') _anchor = window.pwClarifyAnchor(window.currentSession);
-      } catch (e) {}
+      } catch (e) { }
+    }
+    /* 首选：挂进「它所属那条 .msg」，位置在 .msg-actions 下一行（=气泡下方那排按钮的下一行）。
+       挂进去以后不再走 _anchor 那套 —— 那条路是「塞到流式气泡前面」，会跑到文案上面去。 */
+    if (_msgHost) {
+      try {
+        var _meta = _msgHost.querySelector('.msg-meta');
+        if (_meta) _msgHost.insertBefore(card, _meta);
+        else _msgHost.appendChild(card);
+        if (isShown) {
+          scrollToBottom();
+          try { if (window.genBarShow) window.genBarShow('ask'); } catch (e) { }
+          try {
+            if (window.matchMedia && window.matchMedia('(max-width: 760px)').matches && taEl) taEl.focus();
+          } catch (e) { }
+        }
+        try { startCountdown(clarify.clarify_id, clarify.expires_at); } catch (e) { }
+        try { window.pwClarifySnapshot && window.pwClarifySnapshot(sid); } catch (e) { }
+        _release();
+        return card;
+      } catch (e) { /* 挂不进去就走老路，不能因为定位失败把卡丢掉 */ }
+    }
+    if (clarify.request_id && docCache) {
+      docCache.appendChild(card);
+      startCountdown(clarify.clarify_id, clarify.expires_at);
+      return card;
     }
     if (!_anchor) {
       /* 拿不到锚点宁可自己造一个隐形插槽：insertBefore 需要参照节点，
@@ -1046,11 +1166,15 @@
     var n = 0;
     try {
       Array.prototype.forEach.call(host.querySelectorAll('.pw-clarify-group[data-clarify-id]'), function (g) {
-        rememberAnswered(g.getAttribute('data-clarify-id'));
+        var _c = g.getAttribute('data-clarify-id');
+        rememberAnswered(_c);
+        try { purgeFromBuffers(_c); } catch (e) {}
         try { g.remove(); n++; } catch (e) {}
       });
       Array.prototype.forEach.call(host.querySelectorAll('.pw-clarify[data-clarify-id]:not(.pwc-q)'), function (c) {
-        rememberAnswered(c.getAttribute('data-clarify-id'));
+        var _c2 = c.getAttribute('data-clarify-id');
+        rememberAnswered(_c2);
+        try { purgeFromBuffers(_c2); } catch (e) {}
         try { c.remove(); n++; } catch (e) {}
       });
     } catch (e) {}

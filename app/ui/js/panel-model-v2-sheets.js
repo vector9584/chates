@@ -73,7 +73,7 @@
           provider: p.id, name: p.name, label: p.key_label || '', model: id,
           base: p.base_url || '',
           api_mode: p.api_mode || '',
-          context_window: (m && typeof m === 'object' ? m.context_window : 0) || 0
+          context_length: (m && typeof m === 'object' ? (m.context_length || m.context_window) : 0) || 0
         });
       });
     });
@@ -153,7 +153,8 @@
      换主模型和加备用两个弹层都用，所以放模块级，别在各自作用域里抄一份。 */
   function subOf(row) {
     var bits = [];
-    if (fmtCtx(row.context_window)) bits.push(fmtCtx(row.context_window));
+    var _rc = row.context_length || row.context_window;
+    if (fmtCtx(_rc)) bits.push(fmtCtx(_rc));
     if (row.api_mode && row.api_mode !== 'chat_completions') bits.push(row.api_mode);
     return bits.join(' · ');
   }
@@ -825,7 +826,8 @@
     /* 2026-12-03：倍率原来靠前端从名字尾巴正则抠（「… 0.23x」），用户换个
        命名法就整批没了 —— 属于替用户规定命名。改成显式字段：填了就显示在
        卡片价格小标上，不填就不显示。内核完全不读它，纯备注。 */
-    var multI = input(editing ? String(self.multiplier || '') : '', '例如 0.23x（可留空）');
+    /* 2026-12-04：服务商级的倍率输入框已删（下放到每把密钥），
+       这里不再建控件，免得留个没人读的孤儿节点。 */
     /* 地址提示：以前只有一句「不含查询参数的 HTTP/HTTPS 地址」，用户对着
        「https://api.example.com/v1」这个占位符猜不透末尾那截要不要自己加
        （2026-11-29 原话：「这个还得我自己拼 /v1，选不同的模式真的有用吗」）。
@@ -898,7 +900,10 @@
 
     sheet.body.append(field('官方服务商', presetSel, '选官方厂商自动填好地址和协议并锁住地址；中转站 / 自建端点选「自定义」'));
     sheet.body.append(field('服务名称', nameI, '同一服务商的多把密钥共用这个名字', true));
-    sheet.body.append(field('倍率', multI, '填了就显示在卡片上，留空则不显示。内核不读它，纯给自己标价'));
+    /* 2026-12-04：原来这里有个服务商级的「倍率」输入框，现在删掉。
+       倍率下放到每把密钥之后，同一个服务商的 0.13x 和 0.4x 是两个值，
+       一处填一个数既表达不了、又和密钥行那个打架（两处都往配置写，
+       谁赢看提交顺序）。真正的输入框在下面每行密钥里。 */
     sheet.body.append(urlField);
     /* 协议不是摆设：它决定请求长什么样、用哪个鉴权头 ——
        chat_completions = POST /chat/completions + Authorization: Bearer
@@ -907,8 +912,10 @@
        三个后端都真实现（panel-models.js 的 apiEndpoint / testModel 按它分派）。
        用户原话「选不同的模式真的有用吗」—— 有用，但只在服务商不是 OpenAI 兼容时才需手动选。 */
     sheet.body.append(field('接口协议', modeSel,
-      '决定请求路径和鉴权方式（OpenAI 兼容 / Anthropic / Responses）。'
-      + '绝大多数服务选 OpenAI 兼容；不确定就留「由内核识别」，按地址自动判'));
+      '决定请求路径和鉴权方式。留「由内核识别」最省事 —— 它按地址自己判，'
+      + 'OpenAI 兼容（/chat/completions）、Anthropic（/messages + x-api-key）、'
+      + 'Codex Responses 三条路都真实现了。'
+      + '只有当这个服务在同一个地址上提供多种协议、内核判错时，才需要手动指定。'));
 
     /* ── 密钥：一行一把，两态同一套 ──
        新增态默认给一行空白，编辑态载入已有密钥。编辑时留空 = 保持原值；
@@ -917,8 +924,8 @@
        重建，值挂在元素上的话，加第三把就把第二把的明文抹了（2026-11-17 用户报的
        「添加第三个会丢失第二个密钥，不能临时存储」）。 */
     var keyRows = editing
-      ? members.map(function (m) { return { id: m.id, label: m.key_label || '', value: '' }; })
-      : [{ id: '', label: '', value: '' }];
+      ? members.map(function (m) { return { id: m.id, label: m.key_label || '', value: '', multiplier: m.multiplier || '' }; })
+      : [{ id: '', label: '', value: '', multiplier: '' }];
     var keyBox = el('div', 'keylist');
     var mp = null;   /* 编辑态下方的模型区 */
 
@@ -956,6 +963,9 @@
         var ins = row.querySelectorAll('input');
         if (ins[0]) r.label = ins[0].value;
         if (ins[1]) r.value = ins[1].value;
+        /* 输入框顺序：名称 / 密钥 / 倍率 / 删除按钮不在 input 里 */
+        var multIn = row.querySelector('input.keymult');
+        if (multIn) r.multiplier = multIn.value;
       });
       keyBox.replaceChildren();
       keyRows.forEach(function (r) {
@@ -964,6 +974,20 @@
         lab.oninput = function () { r.label = lab.value; if (mp) mp.refresh(); };
         var val = input(r.value || '', r.id ? '已配置 · 留空不改' : '填明文密钥', 'password');
         val.oninput = function () { r.value = val.value; };
+        /* 2026-12-04：倍率从「整个服务商一个」改成「每把密钥各一个」。
+           0.13x 和 0.4x 是两把不同的 key、两种计费，共用一个数值没意义。
+           填了这个 key 的倍率，对话面板那张来源卡片上显示的就是它自己的价签。 */
+        var multI2 = input(r.multiplier || '', '倍率 如 0.13x');
+        /* 追加而不是覆盖：input() 的 'input' class 是边框/高度那一套，冲掉就没形了 */
+        multI2.className = 'input keymult';
+        multI2.setAttribute('data-tip', '这把密钥的倍率，显示在对话面板的模型卡片上；留空不显示。内核不读它');
+        multI2.oninput = function () { r.multiplier = multI2.value; };
+        /* 2026-12-06 用户实测根因：只在 oninput 里回写，而「改完直接点保存」这条路
+           上没有任何东西强制触发 input —— 用 DevTools/自动化/输入法确认、或输入框
+           还没失焦就点保存时，草稿 r.multiplier 还是旧值，提交上去就是 ""，
+           后端语义比对判 unchanged，于是「保存了但没变化」。
+           回写必须在提交那一刻按 DOM 现值兜一次，不能只信任事件。 */
+        multI2.onchange = function () { r.multiplier = multI2.value; };
         var del = btn('✕', 'btn sm danger kdel', function () {
           keyRows = keyRows.filter(function (x) { return x !== r; });
           drawKeys();
@@ -972,7 +996,7 @@
         del.setAttribute('data-tip', r.id
           ? '从草稿里移除：下方模型区立刻只按剩下的密钥算，点「保存」才真正删除'
           : '移除这一行');
-        row.append(lab, val, del);
+        row.append(lab, val, multI2, del);
         row._r = r;   /* 行 → 草稿对象绑定，drawKeys() 按它回收，别按下标 */
         keyBox.append(row);
       });
@@ -981,7 +1005,10 @@
 
     var khead = el('div', 'khead');
     khead.append(el('span', 'lb', '密钥'));
-    khead.append(qhint('同一个服务的多把 key 都在这里，每把可以配自己的模型。改值时填明文就行，保存时自动写进 .env，config 里只留变量名。密钥值不会回显。'));
+    khead.append(qhint('同一个服务的多把 key 都在这里，每把有自己的模型清单和倍率。'
+      + '倍率是这个 key 的计费折扣（比如 0.13x），只用来在卡片上显示，内核不拿它做路由；'
+      + '同一家中转的不同 key 常常不是一个价，所以按 key 填、不按服务填。'
+      + '改密钥值时填明文就行，保存时自动写进 .env，config 里只留变量名；密钥不会回显，留空表示不改。'));
     sheet.body.append(khead);
     sheet.body.append(keyBox);
     sheet.body.append(btn('+ 添加一把密钥', 'btn', function () {
@@ -1025,6 +1052,7 @@
            原来全挤到 __draft_0 上，三把草稿只出一个来源。 */
         var rowSnap = keyRows.map(function (r, i) {
           return { id: r.id || '', label: String(r.label || '').trim(),
+                   multiplier: String(r.multiplier || '').trim(),
                    di: r.id ? -1 : draftIndexOf(i) };
         });
         return { key: fresh, base_url: urlI.value, api_mode: modeSel.value,
@@ -1041,13 +1069,25 @@
        编辑态「留空不改」。校验全挤在这一处：名字必填、不许重名、新明文不许撞。 */
     function collectKeys() {
       var out = [];
+      /* 2026-12-06：提交前先从当前 DOM 回收一遍草稿。oninput/onchange 只是加速，
+         不是真源 —— 真机抓到的失败提交里 "multiplier":"" 就是事件没派发留下的。
+         按下标回收在这里安全：drawKeys() 不重排，行序与 keyRows 一一对应。 */
+      var liveRows = keyBox.querySelectorAll('.keyrow');
+      Array.prototype.forEach.call(liveRows, function (row, idx) {
+        var r = keyRows[idx]; if (!r) return;
+        var ins = row.querySelectorAll('input');
+        if (ins[0]) r.label = ins[0].value;
+        if (ins[1]) r.value = ins[1].value;
+        var mi = row.querySelector('input.keymult');
+        if (mi) r.multiplier = mi.value;
+      });
       for (var i = 0; i < keyRows.length; i++) {
         var r = keyRows[i];
         var lb = String(r.label || '').trim();
         var v = String(r.value || '').trim();
         if (!lb) { warn('第 ' + (i + 1) + ' 把密钥还没起名字 —— 模型清单靠它标来源'); return null; }
-        if (v) out.push({ id: r.id || '', label: lb, value: v });
-        else if (r.id) out.push({ id: r.id, label: lb, value: '' });
+        if (v) out.push({ id: r.id || '', label: lb, value: v, multiplier: String(r.multiplier || '').trim() });
+        else if (r.id) out.push({ id: r.id, label: lb, value: '', multiplier: String(r.multiplier || '').trim() });
         else { warn('第 ' + (i + 1) + ' 把密钥还没填值'); return null; }
       }
       var seenLab = {}, seenVal = {};
@@ -1105,6 +1145,8 @@
           var it = list[i];
           var cred = it.value ? { action: 'replace', value: it.value } : { action: 'keep' };
           var item = { id: it.id, key_label: it.label, credential: cred };
+          /* 2026-12-04：倍率按密钥各存一份，跟着这把 key 一起提交。 */
+          item.multiplier = String(it.multiplier || '').trim();
           /* 新密钥只认它自己拉回来的那几行，绝不继承别的密钥的清单 */
           if (it.id && modelOf[it.id]) item.models = modelOf[it.id];
           else if (!it.id && pool.length) item.models = pool;
@@ -1114,7 +1156,10 @@
            后端 patch() 对 request_extra 在「整卡广播」之前就落进 shared，
            所以下面每一把密钥都会写进 providers.<id>.extra_body，不会漏。 */
         var dsEditExtra = mp && mp.deepseekExtra ? mp.deepseekExtra() : null;
-        var editChanges = { name: name, base_url: url, api_mode: modeSel.value, multiplier: String(multI.value || '').trim() };
+        /* 2026-12-04：shared 里不再带 multiplier —— 倍率是每把 key 各自的事，
+           跟着下面 keys[] 逐个提交。这里留着 multI 会是个空值，
+           反而把用户已经填好的倍率覆盖成空。 */
+        var editChanges = { name: name, base_url: url, api_mode: modeSel.value };
         if (dsEditExtra !== null && dsEditExtra !== undefined) editChanges.request_extra = dsEditExtra;
         try {
           var saved = await M.mutate({
@@ -1188,7 +1233,7 @@
         made = await M.mutate({
           action: 'create',
           changes: { name: name, base_url: url, api_mode: modeSel.value,
-                     multiplier: String(multI.value || '').trim(),
+                     multiplier: String((keyRows[0] && keyRows[0].multiplier) || '').trim(),
                      key_label: plan[0].label,
                      credential: { action: 'replace', value: plan[0].value },
                      models: plan[0].models },
@@ -1209,10 +1254,15 @@
         try {
           var more = await M.mutate({
             action: 'group_update', id: newId,
-            changes: { name: name, base_url: url, api_mode: modeSel.value,
-                       multiplier: String(multI.value || '').trim() },
+            changes: { name: name, base_url: url, api_mode: modeSel.value },
             keys: plan.map(function (x, idx) {
+              /* 2026-12-04：每把密钥带自己的倍率（倍率已从服务商级下放到密钥级）。 */
+              var _kr = null;
+              for (var _i = 0; _i < keyRows.length; _i++) {
+                if (String(keyRows[_i].label || '').trim() === String(x.label || '').trim()) { _kr = keyRows[_i]; break; }
+              }
               return { id: idx === 0 ? newId : '', key_label: x.label,
+                       multiplier: String((_kr && _kr.multiplier) || '').trim(),
                        credential: { action: 'replace', value: x.value }, models: x.models };
             }),
             revision: (M.S.catalog || {}).revision
@@ -1271,19 +1321,22 @@
           id: m.id || m.name || '',
           name: m.name || m.id || '',
           enabled: m.enabled !== false,
-          context_window: m.context_window || 0
+          context_length: m.context_length || m.context_window || 0
         };
       }
-      return { id: m, name: m, enabled: true, context_window: 0 };
+      return { id: m, name: m, enabled: true, context_length: 0 };
     }).filter(function (m) { return !!m.id; });
   }
 
-  /* 后端校验：context_window 要么不传，要么是正数。传 0 会以
-     「模型条目格式不正确」拒掉整次写入，所以只有真值才带上。 */
+  /* 后端校验：context_length 要么不传，要么 ≥1000 的正数。传 0 会以
+     「模型条目格式不正确」拒掉整次写入，所以只有真值才带上。
+     2026-12-04：字段名从 context_window 改成 context_length —— 后端白名单
+     只认后者，发前者等于没发，还会被当成非法字段拒掉整次写入。 */
   function modelPayload(list) {
     return list.map(function (m) {
       var o = { id: m.id, name: m.name || m.id, enabled: m.enabled !== false };
-      if (m.context_window > 0) o.context_window = m.context_window;
+      var _ctx = Number(m.context_length || m.context_window || 0);
+      if (_ctx >= 1000) o.context_length = _ctx;
       return o;
     });
   }
@@ -1328,7 +1381,21 @@
        超时/连不上/上游异常/被拒绝），前端只负责摆位置，不自己编判断。
        用户原话：「比如 200 404 之类的我不太懂」—— 所以 HTTP 码只进 title，不上脸。 */
     var listHost = null;   /* 行容器：paint() 建，paintRows() 填 */
+    /* 2026-12-05：测试状态按「哪把密钥 × 哪个模型」存，不是按模型 id。
+       同一把中转站下挂几把 key（不同账号/不同计费），同名模型会在每组里各
+       出现一行 —— 用 m.id 当键的话，点一行的「测试」两行一起变「测试中」，
+       测出来也共用一份结果。但那两行是两把不同的 key，A 能用不代表 B 能用。
+       后端 panel-state/model-kinds.json 本来就是 kid|model 存的，这里对齐。 */
     var probe = {};
+    function probeKey(kid, mid) { return String(kid || '') + '|' + String(mid || ''); }
+    /* 某行该显示什么状态：先看本行这把 key 的结果；没有就回落到这个模型
+       任意一把 key 测出来的「已落盘能力」（kind 是模型级属性，可以共享）。
+       但 busy/失败这类运行态绝不跨行借用 —— 那才是串的来源。 */
+    function probeOf(kid, mid) {
+      var own = probe[probeKey(kid, mid)];
+      if (own) return own;
+      return probe['*|' + mid] || null;
+    }
     /* 已落盘的实测能力（2026-11-16 加）。
        原来 kind 只活在 probe{} 内存里，刷新就没 —— 用户测完一轮，第二天打开
        又叫不出哪个模型是生图的。现在后端把每次 test_model 的 kind 写进
@@ -1337,17 +1404,17 @@
     var kindsLoaded = false;
     function applySavedKinds(models, list) {
       (list || []).forEach(function (m) {
-        if (probe[m.id]) return;
-        var kid = (m.keys || [])[0] || '';
-        var rec = models[kid + '|' + m.id];
-        if (!rec || !rec.kind) {
-          /* 首把密钥没记录时，挨个试它的其它来源，别因为排序不同就当没测过 */
-          for (var i = 0; i < (m.keys || []).length; i++) {
-            var alt = models[m.keys[i] + '|' + m.id];
-            if (alt && alt.kind) { rec = alt; break; }
+        /* 每把来源 key 各灌各的：后端就是 kid|model 存的，这里也按同一个键写。
+           以前只灌「首把密钥」，同名模型在别的组里就永远没标签。 */
+        (m.keys || []).forEach(function (kid) {
+          var pk = probeKey(kid, m.id);
+          if (probe[pk]) return;
+          var rec = models[pk];
+          if (rec && rec.kind) {
+            probe[pk] = { state: 'ok', label: '可用', kind: rec.kind,
+                          at: rec.at, saved: true, kid: kid };
           }
-        }
-        if (rec && rec.kind) probe[m.id] = { state: 'ok', label: '可用', kind: rec.kind, at: rec.at, saved: true };
+        });
       });
     }
     function loadSavedKinds(list) {
@@ -1429,12 +1496,15 @@
        也跟着写进去，用户的「两组 key 同名模型串了」就是这个。现在各勾各的。 */
     function absorb(id, name, ctxw, on, keyId) {
       var r = byId[id];
+      /* 2026-12-04：行上统一用 context_length 这个字段名（后端白名单、
+         提交、渲染、进度环都认它）。context_window 只作读旧数据的别名保留，
+         不再往新行上写 —— 以前两个名字并存，写一个读一个，值永远对不上。 */
       if (!r) {
-        r = { id: id, name: name || id, on: {}, context_window: ctxw || 0, keys: [] };
+        r = { id: id, name: name || id, on: {}, context_length: ctxw || 0, keys: [] };
         byId[id] = r; rows.push(r);
       } else {
         if ((!r.name || r.name === r.id) && name && name !== id) r.name = name;
-        if (!r.context_window && ctxw) r.context_window = ctxw;
+        if (!r.context_length && ctxw) r.context_length = ctxw;
       }
       if (r.keys.indexOf(keyId) < 0) r.keys.push(keyId);
       /* 直接赋值，不能写成 if (on) —— 取消勾选要靠它清掉 */
@@ -1474,7 +1544,7 @@
       rows = []; byId = {};
       cur.forEach(function (m) {
         normModels(m.models).forEach(function (x) {
-          absorb(x.id, x.name, x.context_window, x.enabled !== false, m.id);
+          absorb(x.id, x.name, x.context_length || x.context_window, x.enabled !== false, m.id);
         });
       });
       /* 草稿来源重放。cur 里没有这些虚拟 key，光铺 cur 的话，编辑页那边
@@ -1576,7 +1646,10 @@
       rows.forEach(function (r) {
         if (r.keys.indexOf(keyId) < 0) return;
         var o = { id: r.id, name: r.name || r.id, enabled: !!r.on[keyId] };
-        if (r.context_window > 0) o.context_window = r.context_window;
+        /* 2026-12-04：字段名必须是 context_length —— 后端白名单和校验都用这个名字，
+           原来写 context_window，前端存了后端也不认，等于没填。 */
+        var _cl = Number(r.context_length || r.context_window || 0);
+        if (_cl >= 1000) o.context_length = _cl;
         out.push(o);
       });
       return out;
@@ -1637,19 +1710,23 @@
       return S.authMark[providerId];
     };
 
-    async function probeOne(m, silent) {
-      var now = probe[m.id];
+    /* 2026-12-05：只测调用方点的那一个（key, 模型）组合。
+       原来这里把 m.keys 全循环一遍、结果写回 probe[m.id] —— 那正是
+       「点 A 组、B 组一起转」的根因：两行本来就是两把不同的 key，
+       该各测各的。kind（是不是生图模型）是模型级属性，测出来照样共享。 */
+    async function probeOne(m, kid, silent) {
+      var pk = probeKey(kid, m.id);
+      var now = probe[pk];
       if (now && now.busy) return;
-      probe[m.id] = { state: 'busy', label: '测试中', busy: true };
+      probe[pk] = { state: 'busy', label: '测试中', busy: true, kid: kid };
       if (!silent) paintRows();
-      var failed = null;
-      /* 先试勾上的密钥：这个模型在 A 组勾了、B 组没勾时，用户关心的是 A 组那把
-         能不能用。同一模型只留一份测试结果（它是不是可用模型属于模型级属性）。 */
-      var kids = m.keys.slice().sort(function (a, bid) { return (m.on[bid] ? 1 : 0) - (m.on[a] ? 1 : 0); });
-      for (var i = 0; i < kids.length; i++) {
-        var kid = kids[i], k = keyOf(kid), ctx = getCtxSafe(kid) || {};
-        var base = String(ctx.base_url || (k && k.base_url) || '').trim();
-        if (!base) { failed = failed || { state: 'network', label: '没地址', detail: '这把密钥没有服务地址' }; continue; }
+
+      var k = keyOf(kid), ctx = getCtxSafe(kid) || {};
+      var base = String(ctx.base_url || (k && k.base_url) || '').trim();
+      var fail = null;
+      if (!base) {
+        fail = { state: 'network', label: '没地址', detail: '这把密钥没有服务地址' };
+      } else {
         var payload = {
           action: 'test_model', provider_id: kid, base_url: base, model: m.id,
           api_mode: ctx.api_mode || (k && k.api_mode) || ''
@@ -1659,26 +1736,31 @@
         try {
           var res = await M.api(payload);
           var out = (res && res.probe) || null;
-          if (!out) { failed = failed || { state: 'unknown', label: '没结果', detail: '后端没返回探测结果' }; continue; }
-          if (out.state === 'ok') {
+          if (!out) fail = { state: 'unknown', label: '没结果', detail: '后端没返回探测结果' };
+          else if (out.state === 'ok') {
             /* kind 是后端测出来的模型类型（image / tools / chat），不是按名字猜的 */
-            probe[m.id] = { state: 'ok', label: '可用', code: out.code, ms: out.ms, kind: out.kind || '', at: Date.now() };
-            /* 测出来就落盘：下次打开面板、换设备、重启后都直接带能力标签，不用重测。
-               写失败不影响这一次的显示 —— 标签已经在 probe 里了。 */
-            if (out.kind) M.api({ action: 'save_kind', provider_id: kid, model: m.id, kind: out.kind, code: out.code, ms: out.ms }).catch(function () {});
+            probe[pk] = { state: 'ok', label: '可用', code: out.code, ms: out.ms,
+                          kind: out.kind || '', at: Date.now(), kid: kid };
+            /* 测出来就落盘：下次打开面板、换设备、重启后都直接带能力标签。
+               后端按 kid|model 存，和这里的 pk 同构。 */
+            if (out.kind) {
+              M.api({ action: 'save_kind', provider_id: kid, model: m.id,
+                      kind: out.kind, code: out.code, ms: out.ms }).catch(function () {});
+            }
             if (!silent) paintRows();
-            return probe[m.id];
-          }
-          failed = failed || out;
+            return probe[pk];
+          } else fail = out;
         } catch (err) {
-          failed = failed || { state: 'unknown', label: '测不了', detail: (err && err.message) || '' };
+          fail = { state: 'unknown', label: '测不了', detail: (err && err.message) || '' };
         }
       }
-      probe[m.id] = failed
-        ? { state: failed.state, label: failed.label, code: failed.code, ms: failed.ms, detail: failed.detail, at: Date.now() }
-        : { state: 'unknown', label: '没测成', at: Date.now() };
+
+      probe[pk] = fail
+        ? { state: fail.state, label: fail.label, code: fail.code, ms: fail.ms,
+            detail: fail.detail, at: Date.now(), kid: kid }
+        : { state: 'unknown', label: '没测成', at: Date.now(), kid: kid };
       if (!silent) paintRows();
-      return probe[m.id];
+      return probe[pk];
     }
 
     /* 只测勾选的模型 —— 勾选框就是「这个我要」的声明，没勾的连请求都不该发。
@@ -1687,7 +1769,14 @@
        视觉门（告诉人别再点了）。只做后者的话 paint() 重建一次工具条就把它洗掉。 */
     async function probeAll() {
       if (probingAll) return;
-      var live = visibleRows().filter(anyOn);
+      /* 展开成「哪一行」，不是「哪个模型」：同名模型挂在两把 key 下是两条命，
+         两把都勾了就各测各的，计数也照行数算才对。 */
+      var live = [];
+      visibleRows().forEach(function (m) {
+        (m.keys || []).forEach(function (kid) {
+          if (m.on[kid]) live.push({ m: m, kid: kid });
+        });
+      });
       if (!live.length) {
         setBar('bad', visibleRows().length ? '没有勾选的模型 —— 先勾上要测的' : '当前搜索里没有模型');
         return;
@@ -1698,8 +1787,8 @@
       try {
         var idx = 0, queue = function () {
           if (idx >= live.length) return Promise.resolve();
-          var m = live[idx++];
-          return probeOne(m, true).then(queue);
+          var it = live[idx++];
+          return probeOne(it.m, it.kid, true).then(queue);
         };
         var workers = [];
         for (var w = 0; w < 2; w++) workers.push(queue());
@@ -1709,7 +1798,7 @@
         paint();   /* 不管成没成都要还原，卡在「测试中」比测不完还难受 */
       }
       var tally = {};
-      live.forEach(function (m) { var s = probe[m.id]; if (s) tally[s.state] = (tally[s.state] || 0) + 1; });
+      live.forEach(function (it) { var s = probe[probeKey(it.kid, it.m.id)]; if (s) tally[s.state] = (tally[s.state] || 0) + 1; });
       var okN = tally.ok || 0, badN = live.length - okN;
       setBar(okN === live.length ? 'good' : 'idle',
         '测完 ' + live.length + ' 个已勾选：' + okN + ' 个可用' + (badN ? '，' + badN + ' 个有问题' : ''));
@@ -1732,10 +1821,18 @@
         if (typed) payload.api_key = typed;
         else payload.use_saved_credential = true;
         jobs.push(M.api(payload).then(function (res) {
-          var ids = ((res && res.models) || []).map(function (x) {
-            return typeof x === 'string' ? x : (x && x.id);
-          }).filter(Boolean);
-          return { id: m.id, ids: ids };
+          /* 2026-12-04：保留整个 model 对象，不再只抽 id。
+             后端 discover 现在会带回 context_length / max_output_tokens
+             （DeepSeek 官方就是 1048576），只抽 id 等于把窗口又扔了，
+             重建时只能沿用旧值 —— 用户点「从端点获取」永远看不到上下文。
+             ids 仍保留，老调用点不用改。 */
+          var list = ((res && res.models) || []).filter(function (x) {
+            return typeof x === 'string' ? !!x : !!(x && x.id);
+          });
+          var ids = list.map(function (x) {
+            return typeof x === 'string' ? x : x.id;
+          });
+          return { id: m.id, ids: ids, models: list };
         }, function (err) {
           return { id: m.id, error: (err && err.message) || '获取失败' };
         }));
@@ -1762,10 +1859,14 @@
             action: 'discover', provider_id: '', base_url: b,
             api_mode: dctx.api_mode || '', api_key: k, model: ''
           }).then(function (res) {
-            var ids = ((res && res.models) || []).map(function (x) {
-              return typeof x === 'string' ? x : (x && x.id);
-            }).filter(Boolean);
-            return { id: did, ids: ids, label: lab || dctx.label || '' };
+            /* 同上：草稿密钥这条路也必须把 context_length 带回来 */
+            var list = ((res && res.models) || []).filter(function (x) {
+              return typeof x === 'string' ? !!x : !!(x && x.id);
+            });
+            var ids = list.map(function (x) {
+              return typeof x === 'string' ? x : x.id;
+            });
+            return { id: did, ids: ids, models: list, label: lab || dctx.label || '' };
           }, function (err) {
             return { id: did, error: (err && err.message) || '获取失败', label: lab || dctx.label || '' };
           }));
@@ -1789,26 +1890,81 @@
         return;
       }
       /* 以端点为准重建：拉到的 key 用新清单，没拉到的保留原清单。
-         2026-11-16 用户明确：「我之前选了哪些你不需要记，只看最后状态」——
-         所以拉取就是重新开始，端点上有的全部默认启用，不把上次的停用带回来。
-         原来这里有一份 wasOff 快照把旧停用状态盖回去，已删除。 */
-      /* 端点只回模型 id，不回别名，也不回上下文窗口。清空重建前先把这两个留住，
-         否则拉一次「128K」全变成空，看着像模型退化 —— 这是实测出来的坑，不是猜的。 */
+         2026-12-05 改回「记住选择」—— 2026-11-16 那句「只看最后状态、全部
+         默认启用」是把两件事混了：他当时说的是「不要我手动告诉你哪些要」，
+         不是「每次拉取都清空我勾过的」。实测痛点：拉 20 个选 4 个，再拉一次
+         变 25 个，得在 25 个里重新找回那 4 个 —— 而拉取常只是为了查 key 还有
+         没有效、有没有上新。
+         现在：按下过勾的选择还原；新出现的模型默认勾上；上次勾的这次没了，
+         计数里报「已下架」。 */
+      /* 清空重建前把别名和旧窗口留住，否则拉一次全变空，看着像模型退化。
+         （2026-12-05 更正：原来这里写「端点不回上下文窗口」——那已是旧认知。
+         现在后端 discover 会带 context_length 回来，端点不给时还会按本地注册表
+         补一个并标 ctx_source:'local'。） */
       var prevInfo = {};
-      rows.forEach(function (r) { prevInfo[r.id] = { name: r.name, ctx: r.context_window }; });
+      rows.forEach(function (r) { prevInfo[r.id] = { name: r.name, ctx: r.context_length || r.context_window }; });
       function infoOf(id) { return prevInfo[id] || {}; }
+      /* 端点这次带回来的窗口，按 (来源, 模型) 建索引，同时记下它是端点报的还是
+         本地补的。重建时优先用端点值 —— 那是这个站此刻的真实额度；本地补的次之；
+         两者都没有才回落到上次存的值。 */
+      var freshInfo = {}, freshSrc = {};
+      results.forEach(function (r) {
+        (r.models || []).forEach(function (x) {
+          if (typeof x === 'string') return;
+          var cl = Number(x.context_length || 0);
+          if (cl >= 1000) {
+            var k = r.id + '\u0000' + x.id;
+            freshInfo[k] = cl;
+            freshSrc[k] = x.ctx_source || 'endpoint';
+          }
+        });
+      });
+      /* 这次从端点拿到的窗口有几个是本地补的 —— 状态栏要说清楚，不能让人
+         以为全是端点报的。 */
+      var localFilled = 0;
+      function ctxOf(srcId, id) {
+        var k = srcId + '\u0000' + id;
+        var f = freshInfo[k];
+        if (f) { if (freshSrc[k] === 'local') localFilled++; return f; }
+        var old = infoOf(id);
+        return old.ctx || 0;
+      }
 
+      /* 2026-12-05：重新拉取不能把人已经做过的选择抹掉。
+         场景（主人原话）：拉下来 20 个选了 4 个，再拉一次变成 25 个，还得
+         在那 25 个里把原来那 4 个重新找出来勾一遍 —— 而点「获取」本来只是
+         想看看这把 key 还有没有效、有没有上新。
+         做法：拉之前按 [key|model] 记一份「勾着的」快照，重建时照着还原。
+         新出现的模型才默认勾上（他没见过的东西，端点上在就等于可选）；
+         老模型如果这次还在、但上次是没勾的，保持不勾。 */
+      /* 快照必须从 rows 读，不能从 cur 读 —— cur 是配置里存的原值，用户在
+         面板上点掉的勾只活在 rows 里（r.on[kid]），读完 cur 再去重建，等于
+         把人刚改的选择整个忽略掉。 */
+      var prevOn = {}, prevSeen = {};
+      rows.forEach(function (r) {
+        (r.keys || []).forEach(function (kid) {
+          var pk2 = kid + '\u0000' + r.id;
+          prevSeen[pk2] = 1;
+          if (r.on[kid]) prevOn[pk2] = 1;
+        });
+      });
+      /* 一行该不该勾：上次见过就照上次；没见过就是新上架的，默认勾上。 */
+      function onOf(srcId, id) {
+        var pk2 = srcId + '\u0000' + id;
+        return prevSeen[pk2] ? !!prevOn[pk2] : true;
+      }
+      var keptSel = 0, droppedSel = 0;
       rows = []; byId = {};
       cur.forEach(function (m) {
         var ids = got[m.id];
         if (ids) {
           ids.forEach(function (id) {
             var old = infoOf(id);
-            absorb(id, old.name || id, old.ctx || 0, true, m.id);
+            absorb(id, old.name || id, ctxOf(m.id, id), onOf(m.id, id), m.id);
           });
         } else {
           normModels(m.models).forEach(function (x) {
-            absorb(x.id, x.name, x.context_window, x.enabled !== false, m.id);
+            absorb(x.id, x.name, x.context_length || x.context_window, x.enabled !== false, m.id);
           });
         }
       });
@@ -1820,18 +1976,34 @@
         /* 记一份给 rebuild 重放用，否则 setMembers 一来分组就没了 */
         draftModels[kid] = got[kid].map(function (id) {
           var old = infoOf(id);
-          return { id: id, name: old.name || id, ctx: old.ctx || 0 };
+          return { id: id, name: old.name || id, ctx: ctxOf(kid, id), on: onOf(kid, id) };
         });
         got[kid].forEach(function (id) {
           var old = infoOf(id);
-          absorb(id, old.name || id, old.ctx || 0, true, kid);
+          absorb(id, old.name || id, ctxOf(kid, id), onOf(kid, id), kid);
         });
       });
+      /* 三组差异，让「这次拉取改变了什么」一眼可见 ——
+         这正是点获取的目的（查 key 还有没有效、有没有上新）。 */
+      var nowSeen = {};
+      rows.forEach(function (r) { (r.keys || []).forEach(function (k) { nowSeen[k + '\u0000' + r.id] = r.on[k] ? 1 : 0; }); });
+      var nAdded = 0, nGone = 0, nKept = 0;
+      Object.keys(nowSeen).forEach(function (k) {
+        if (!prevSeen[k]) nAdded++;
+        else if (nowSeen[k]) nKept++;
+      });
+      Object.keys(prevOn).forEach(function (k) { if (!nowSeen[k]) nGone++; });
+
       hidden = {}; query = '';
       paint();
       var tail = [];
       if (bad) tail.push(bad + ' 把失败');
       if (empty) tail.push(empty + ' 把空清单');
+      if (nAdded) tail.push('新上架 ' + nAdded);
+      if (nGone) tail.push('已下架 ' + nGone + '（原本勾着）');
+      if (nKept) tail.push('原选中保留 ' + nKept);
+      /* 端点不给窗口时用本地注册表补的，明说 —— 别让人以为这数是这个站报的 */
+      if (localFilled) tail.push(localFilled + ' 个窗口本地查得');
       /* 拉回来只填草稿表，不写配置 —— 他是拿这个做「过程测试」的，点保存才算数。
          「都还在草稿里，点「保存」才写进配置」这句删了：状态行已经写着「改动还没
          保存」，再加一句只是把按钮上的字换成中文念一遍。 */
@@ -1958,15 +2130,43 @@
       row.append(box);
       row.append(el('span', 'mid mono', m.id));
       if (m.name && m.name !== m.id) row.append(el('span', 'mname', m.name));
-      if (m.context_window) row.append(el('span', 'mctx', fmtCtx(m.context_window)));
+      /* 2026-12-04：上下文窗口改成可编辑。原来这一行写的是
+         `if (m.context_window) ... fmtCtx(m.context_window)` —— 后端字段叫
+         context_length，名字对不上，从来就没显示过（等于死代码）。
+         现在：上游 /models 给了就自动带回来预填（DeepSeek 官方给 1048576），
+         不给的站（ZeroAPI、SeekAI）留空让人自己填。填了写进
+         models[].context_length，进度环的分母就用它，不再一律写死 128K。 */
+      var _ctxVal = (m.context_length != null ? m.context_length : (m.context_window || ''));
+      /* placeholder 只有空框时才露出来；92px 放不下「上下文 token」六个字，
+         裁成半截看着像坏了。缩成「窗口」两个字，标题里已经说清是 token 数。 */
+      var ctxIn = input(String(_ctxVal || ''), '窗口', 'number');
+      /* 追加而不是覆盖：input() 给的 'input' class 带着边框/高度/内边距，
+         className= 会把它冲掉，控件立刻变成裸的浏览器默认样式。
+         mctxin 只补这一行的排版语言（11px、等宽数字、右对齐）。 */
+      ctxIn.className = 'input mctxin';
+      ctxIn.min = '1000';
+      ctxIn.step = '1000';
+      ctxIn.title = '上下文窗口（token）。上游 /models 有就自动带回来，没有就自己填；留空按 128K 算。';
+      ctxIn.onchange = function () {
+        var v = String(ctxIn.value || '').trim();
+        if (!v) { delete m.context_length; }
+        else {
+          var n = Math.round(Number(v));
+          if (!isFinite(n) || n < 1000) { ctxIn.value = String(m.context_length || ''); return; }
+          m.context_length = n;
+        }
+        markDirty();
+      };
+      row.append(ctxIn);
       var macts = el('div', 'macts');
-      /* 「移出」换成「测试」：「这个模型现在到底能不能用」才是点保存之前真想知道的 */
-      var seen = probe[m.id];
+      /* 「移出」换成「测试」：「这个模型现在到底能不能用」才是点保存之前真想知道的。
+         状态按本行这把 key 取 —— 同名模型挂在两把 key 下就是两条独立的命。 */
+      var seen = probeOf(kid, m.id);
       if (seen && !seen.busy) macts.append(stateTag(seen));
       /* 类型标签紧挨着状态标签：一个说「能不能用」，一个说「它是个什么东西」 */
       if (seen && !seen.busy) { var kt = kindTag(seen.kind); if (kt) macts.append(kt); }
       macts.append(btn(seen && seen.busy ? '测试中' : '测试', 'btn sm mmin mprobe', function () {
-        probeOne(m);
+        probeOne(m, kid);
       }));
       row.append(macts);
       listHost.append(row);
@@ -1980,10 +2180,14 @@
       head.append(el('span', 'lb', '模型'));
       /* 解释一律收进问号。原来工具栏上还挂了一个，窄屏上问号跟四个按钮抢位置，
          索性并到这里 —— 一处能说清的事不该拆成两处。 */
-      head.append(qhint('勾上的模型才会写进配置。模型表按密钥分组，同一个模型在几把密钥下'
-        + '能看见就分几组、各勾各的 —— 在 A 组取消勾选不会动到 B 组。'
-        + '「测试」发的是真请求（画一张最小的图，生图模型会花十几秒）：欠费、并发超限、密钥失效、'
-        + '模型没开通都会标出来，绿色的能用，点开看原因。'));
+      /* 提示气泡是 textContent + white-space:normal 渲染的，\n 会被压成空格，
+         所以分段靠「。」和「·」，不靠换行符。 */
+      head.append(qhint('只有勾上的模型才写进配置。同名模型挂在几把密钥下就分几组、各勾各的，'
+        + '测试也各归各的，点哪行只测哪行。'
+        + '「从端点获取」只查这把密钥能看见什么、不写配置；重新拉取会保留你已有的勾选，'
+        + '状态栏报出变化：新上架 / 已下架 / 原选中保留。'
+        + '右边的数字是上下文窗口：端点报的、本地库查的、或你手填的，都没有就按 128K 算。'
+        + '「测试」发一次真请求，判能不能用、是对话/生图/工具 —— 欠费、限流、密钥失效、模型没开通都会标出来。'));
       head.append(el('span', 'mcount', countLine()));
       host.append(head);
 

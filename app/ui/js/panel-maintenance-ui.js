@@ -391,9 +391,11 @@
       }
       body.append(meta);
     }else{
-      /* 不该有 tag 走到这里：后端缺 tag_name 已按 available:false 返回。
-         留这行是防第三份旧后端，但至少别再说"暂无发布"——那是把
-         "没读到"说成"没有"，用户会以为发布被删了。 */
+      if(!data.available){
+        body.append(el('div',data.error||'暂时无法读取 GitHub 发布信息','maintenance-release-meta'));
+        card.append(body);
+        return card;
+      }
       body.append(el('strong',data.tag||'未读到发布','maintenance-release-version'));
       var meta2=el('div',undefined,'maintenance-release-meta');
       if(data.published)meta2.append(el('span',dayText(data.published)+' 发布'));
@@ -476,16 +478,22 @@
         });
         cards.push(card);
       });
-      box.replaceChildren();
-      cards.forEach(function(card){box.append(card);});
-      box.hidden=!cards.length;
+
       /* 选中的那一边拿不到了（比如 Gitea 挂了）就退回另一边，别留一块空内容。 */
       if(cards.length&&!cards.some(function(c){return c.dataset.source===source;})){
         source=cards[0].dataset.source;
         cards[0].classList.add('is-active');
         cards[0].setAttribute('aria-pressed','true');
       }
-    }catch(_){box.hidden=true;}
+      if(data.github&&!data.github.available){
+        cards.push(releaseCard({kind:'github',available:false,error:data.github.error}));
+      }
+      box.replaceChildren(...cards);
+      box.hidden=!cards.length;
+    }catch(_){
+      box.replaceChildren(releaseCard({kind:'github',available:false,error:'版本信息读取失败，请刷新重试'}));
+      box.hidden=false;
+    }
   }
 
   window.renderMaintenancePage=async function(){

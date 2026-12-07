@@ -17,8 +17,10 @@
 set -uo pipefail
 
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "[pre-push] 不在 git 仓库内，跳过"; exit 0; }
-DATA=$(cd "$ROOT/../.." && pwd)
-SYNC="$DATA/scripts/sync_full_to_pub.py"
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
+PRIMARY=$(dirname "$COMMON")
+DATA=$(cd "$PRIMARY/../.." && pwd)
+SYNC="$DATA/workspace/chates-gitea/release-tools/sync_full_to_pub.py"
 
 if [ "${ALLOW_STALE_PUB:-0}" = "1" ]; then
   echo "[pre-push] ALLOW_STALE_PUB=1，跳过一致性检查"
@@ -45,7 +47,7 @@ if [ -d "$ROOT/config/prompts" ]; then
   exit 0
 fi
 
-OUT=$(SYNC_PUB_INDEX=1 python3 "$SYNC" --check 2>&1)
+OUT=$(CHATES_PUB_CHECKOUT="$ROOT" SYNC_PUB_INDEX=1 python3 "$SYNC" --check 2>&1)
 RC=$?
 if [ $RC -ne 0 ]; then
   echo "[pre-push] 拒绝推送：脱敏仓落后于全量仓"

@@ -269,9 +269,13 @@
       /* padding 保住「滚到两端」的 6px 余量。滚到中间任意位置时，贴着边缘的标签
          仍会没有余量、焦点框被切 —— 交给 JS：按下标签时把它滚进安全区（见
          tabs.js ensureTabRingVisible）。scroll-padding 保证 scrollIntoView 也守这条边。 */
-      scroll-padding:0 6px}
+      scroll-padding:0 6px;
+      /* 触屏手势归属（2026-12-06）：横滑归标签拖拽排序，竖向 pan-y 仍归页面滚动。
+         不写这条，Chrome 会在横移的第一帧就接管滚动并发 pointercancel，
+         拖拽根本不触发（JS 里 preventDefault 救不回来，拦截发生在它之前）。 */
+      touch-action:pan-y}
     .tabs-scroll::-webkit-scrollbar{display:none}
-    .session-tab{display:inline-flex;align-items:center;gap:8px;min-width:104px;max-width:200px;width:auto;flex:0 0 auto;padding:8px 10px 8px 14px;border-radius:var(--radius-md);background:var(--bg1);border:1px solid var(--border);color:var(--text2);font-size:12px;cursor:pointer;white-space:nowrap;flex-shrink:0;transition:background .15s,color .15s,border-color .15s;position:relative;user-select:none}
+    .session-tab{display:inline-flex;align-items:center;gap:8px;min-width:104px;max-width:200px;width:auto;flex:0 0 auto;padding:8px 10px 8px 14px;border-radius:var(--radius-md);background:var(--bg1);border:1px solid var(--border);color:var(--text2);font-size:12px;cursor:pointer;white-space:nowrap;flex-shrink:0;transition:background .15s,color .15s,border-color .15s;position:relative;user-select:none;-webkit-touch-callout:none}
     .session-tab{padding:0;cursor:default}
     .session-tab .tab-select{display:inline-flex;align-items:center;gap:8px;min-width:0;flex:1;height:100%;padding:8px 0 8px 14px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;white-space:nowrap}
     .session-tab:focus-within,.session-tab .tab-action:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -289,6 +293,18 @@
     .session-tab.active .tab-dot{background:var(--accent)}
     .session-tab.streaming .tab-dot{background:var(--warning);animation:tabPulse 1s infinite}
     @keyframes tabPulse{0%,100%{opacity:1}50%{opacity:.3}}
+    /* 拖动排序（2026-12-05）：被拖的那只虚框 + 半透明；其余标签保持原位不动 */
+    .session-tab.tab-dragging{opacity:.62;border-style:dashed;box-shadow:var(--shadow-card);cursor:grabbing;z-index:2}
+    .tabs-scroll.tabs-dragging{cursor:grabbing}
+    .tabs-scroll.tabs-dragging .session-tab{transition:none}
+    body.tab-drag-active{cursor:grabbing;user-select:none}
+    /* 拖动期间只禁「文字选择」，不许碰任何其它样式。
+       失败教训（2026-12-06）：这里曾写成
+       `.tab-drag-active *{background-color:transparent}` —— 通用属性 + 全后代选择器，
+       把整站背景色全清了，暗色主题一拖就整页变白。选择高亮要压就用 ::selection，
+       绝不能碰 background 这种通用属性。 */
+    html.tab-drag-active *{-webkit-user-select:none!important;user-select:none!important;-webkit-touch-callout:none}
+    html.tab-drag-active ::selection,.tab-drag-active ::selection{background:transparent;color:inherit}
     .tab-new{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;padding:0;border-radius:var(--radius-md);border:1px dashed var(--border);background:transparent;color:var(--text3);cursor:pointer;flex-shrink:0;transition:all .15s}
     .tab-new:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-bg)}
     .tab-new svg{width:18px;height:18px;stroke-width:2;stroke-linecap:round;stroke:currentColor;fill:none;flex-shrink:0}
@@ -444,6 +460,74 @@
        也就是用户说的"消失又出现、气泡闪一下"。 */
     .msg-statusbar.sb-enter{animation:sbIn .18s ease-out}
     .msg-statusbar[hidden]{display:none}
+    /* 2026-12-06（主人：「做成和工具条一样的折叠卡片，最上面就是完成失败停止耗时，
+       展开可以看换路、换模型、报错等分条路径」）：
+       链路不再平铺在状态条里，改成 <details> 折叠区。
+       收起来只有一行（图标 · 结论 · 耗时 · N 路），和 .tool-calls .tool-summary 同高同圆角；
+       展开后每路一行，失败原因靠右。旧的 .sb-sw/.sb-chain 平铺样式整段删除。 */
+    /* 收起行与 .tool-calls .tool-summary 逐属性对齐：
+       display:flex / align-items:center / gap:8px / height:30px / padding:0 12px /
+       1px border(--border) / radius 10px / background var(--bg2) / font-size 12px /
+       color var(--text2) / transition background .15s。
+       行背景画在 summary 上，所以 hover 才是「整个 summary 行变色」而不是只变字。 */
+    .msg-statusbar>summary{display:flex;align-items:center;gap:8px;height:30px;padding:0 12px;
+      border:1px solid var(--border);border-radius:10px;background:var(--bg2);
+      cursor:pointer;font-size:12px;color:var(--text2);user-select:none;transition:background .15s}
+    /* 外层 details 不描边、不上色，外框只由 summary 提供，避免双边框 */
+    details.msg-statusbar{border:none;background:none;padding:0;margin-top:8px}
+    details.msg-statusbar[open]>summary{border-radius:10px 10px 0 0}
+    .msg-statusbar>summary::-webkit-details-marker{display:none}
+    /* Clicks belong to the stable native summary, even when its contents repaint. */
+    .msg-statusbar>summary *{pointer-events:none}
+    details.msg-statusbar{display:block;height:auto}
+    /* 2026-12-06（主人：「鼠标放上去的高亮是方的，明明本来是有圆角的」）：
+       hover 时 background 画在 summary 上，但 border-radius:inherit 继承的是外层
+       details —— 外层不描边、没设圆角，拿到浏览器默认的直角，于是高亮块是方的。
+       这里直接写死与 summary 相同的 10px，不再继承。 */
+    details.msg-statusbar>summary:hover{background:var(--bg3);border-radius:10px}
+    details.msg-statusbar[open]>summary:hover{border-radius:10px 10px 0 0}
+    /* 运行中也可能是 details（有换路时）—— 和结束态共用折叠骨架，只是配色走 live 档 */
+    .msg-statusbar.sb-tool>summary:hover,.msg-statusbar.sb-alert>summary:hover{background:rgba(0,0,0,.03)}
+    body.theme-dark .msg-statusbar.sb-tool>summary:hover,
+    body.theme-dark .msg-statusbar.sb-alert>summary:hover{background:rgba(255,255,255,.05)}
+    /* 展开标志 = 工具卡同款 SVG 描边箭头（.tc-chev 逐字同构）：
+       同一个 path、同样的 18x18 / stroke-width 2.6、收起 -90°、展开 0°。
+       主人明确：「箭头明明是 summary > svg，我都把元素发给你了」——
+       所以这里不许再出现任何字符三角（▾ ▴）。 */
+    .sb-chev{flex:0 0 auto;width:18px;height:18px;color:var(--text2);margin-left:auto;
+      transition:transform .18s ease,color .18s ease;transform:rotate(-90deg)}
+    details.msg-statusbar[open]>summary .sb-chev{transform:rotate(0deg)}
+    .msg-statusbar>summary:hover .sb-chev{color:var(--accent)}
+    details.msg-statusbar[open]{opacity:1}
+    .sb-detail{display:flex;flex-direction:column;gap:0;padding:2px 8px 8px 7px}
+    .sb-hop{display:flex;align-items:center;gap:7px;font-size:11px;line-height:1.7;color:var(--text3);
+      padding:2px 0;min-width:0}
+    .sb-hop b{font-weight:600;min-width:12px;opacity:.65;flex-shrink:0}
+    .sb-hop-n{color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+    .sb-hop i{font-style:normal;opacity:.72;margin-left:auto;padding-left:10px;
+      white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:52%;flex-shrink:0}
+    .sb-hop-last i{color:var(--green,#16a34a);opacity:.85}
+    .sb-hop-ok{color:var(--green,#16a34a);opacity:.85}
+    /* 2026-12-07：上下文压缩那几行。以前是气泡上一个 📦 胶囊，现在埋在展开区，
+       允许折行（要写清哪个模型、压前多少 token），颜色压到和其它行一致不抢眼。 */
+    .sb-hop-compaction{align-items:flex-start}
+    .sb-hop-compaction i{margin-left:auto;white-space:normal;word-break:break-word;max-width:62%}
+    /* 2026-12-06：失败/中断的原因原文（没有链路可画时用它填展开区），
+       与链路行同一个 11px 字号，但允许折行 —— 原因是一整句话，不是路名。 */
+    .sb-note{font-size:11px;line-height:1.6;color:var(--text2);white-space:normal;word-break:break-word}
+    .sb-hop:not(.sb-hop-last) .sb-hop-n{color:var(--text3)}
+    /* 2026-12-07（第 12 条第四轮）：同一路连续同种失败压成一行后带次数，
+       要能一眼看出「这条试了三次」。不是失败聚合就隐掉，不占位。 */
+    .sb-hop-cnt{font-style:normal;text-decoration:none;font-size:10px;line-height:1;
+      padding:1px 4px;border-radius:5px;background:rgba(148,163,184,.22);color:var(--text3);
+      flex-shrink:0;margin-left:-2px}
+    /* 链路行按原因分色：凭证/余额是最该被看见的两类，其余保持弱色不抢眼 */
+    .sb-hop.sb-k-auth i{color:#dc2626;opacity:.9}
+    .sb-hop.sb-k-billing i{color:#ca8a04;opacity:.9}
+    .sb-hop.sb-k-timeout i,.sb-hop.sb-k-overload i{color:#ea580c;opacity:.85}
+    .sb-hop.sb-k-empty i,.sb-hop.sb-k-errorpage i{color:var(--text3);opacity:.8}
+    body.theme-dark .sb-hop.sb-k-auth i{color:#f87171}
+    body.theme-dark .sb-hop.sb-k-billing i{color:#fbbf24}
     .msg-statusbar.sb-tool{border-color:rgba(113,219,192,.45);background:rgba(113,219,192,.08)}
     .msg-statusbar.sb-alert{border-color:rgba(245,158,11,.5);background:rgba(245,158,11,.10);color:#a16207}
     body.theme-dark .msg-statusbar.sb-alert{border-color:rgba(251,191,36,.45);color:#fbbf24}
@@ -455,9 +539,12 @@
     .msg-statusbar.sb-done .sb-time{color:var(--text3)}
     .msg-statusbar.sb-done.sb-alert{background:rgba(245,158,11,.10);border-color:rgba(245,158,11,.45);opacity:1}
     .msg-statusbar .sb-icon{font-size:13px;line-height:1;flex-shrink:0}
-    .msg-statusbar .sb-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+    .msg-statusbar .sb-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    /* 2026-12-07：收起行尾那句结论（谁接的 / 为什么没成）。跟正文同一个省略号，
+       颜色压一档 —— 它是记录，不是标题。 */
+    .msg-statusbar .sb-sub{font-style:normal;color:var(--text3);font-weight:400;opacity:.9}
     .msg-statusbar .sb-time{font-size:11px;font-variant-numeric:tabular-nums;color:var(--text3);
-      flex-shrink:0;margin-left:auto;padding-left:6px}
+      flex-shrink:0;padding-left:8px;white-space:nowrap}
     @keyframes sbIn{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:none}}
     @keyframes sbOut{from{opacity:1}to{opacity:0;transform:translateY(-2px)}}
     .msg-flags{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
@@ -823,6 +910,7 @@
     }
     /* 输入内容必须在两层伪元素之上 */
     .input-outer > *{position:relative;z-index:1}
+    #chatComposer .input-outer.composer-file-over{outline:2px dashed var(--accent,#7c86e8);outline-offset:-3px}
     /* 浏览器不支持模糊时退成近乎不透明，否则文字压在消息上会糊成一片 */
     @supports not (backdrop-filter:blur(2px)){.input-outer{background:var(--bg2)}}
     /* 聚焦反馈只留一处：外框描边变色 + 一圈极淡柔光。
@@ -1502,6 +1590,26 @@
     .learn-detail .mem-card{position:sticky;top:0}
     @media (max-width:900px){ .learn-layout{flex-direction:column} .learn-detail{width:100%} }
     /* 用量页 */
+    /* 2026-12-05：主角卡。整页最该被一眼看见的是「花了多少钱」。
+       原来费用和「总会话数」同字号同位置，要往下找；现在它独占一块、
+       数字大一号，下面一行副数据回答「花在哪、花在谁身上」。 */
+    .usage-hero{background:var(--bg1);border:1px solid var(--border);border-radius:var(--radius-lg);
+      padding:20px 22px;margin-bottom:14px}
+    .usage-hero-top{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+    .usage-hero-label{font-size:12px;color:var(--text2)}
+    .usage-hero-value{font-size:40px;font-weight:800;color:var(--text);line-height:1.1;
+      letter-spacing:-.5px;font-variant-numeric:tabular-nums}
+    .usage-hero-unit{font-size:15px;font-weight:700;color:var(--text2);margin-right:2px}
+    .usage-hero-sub{margin-top:6px;font-size:12.5px;color:var(--text2);display:flex;
+      flex-wrap:wrap;gap:4px 14px}
+    .usage-hero-sub b{color:var(--text);font-weight:700;font-variant-numeric:tabular-nums}
+    .usage-hero-top1{margin-top:10px;padding-top:10px;border-top:1px solid var(--border);
+      font-size:12.5px;color:var(--text2)}
+    .usage-hero-top1 b{color:var(--text);font-weight:700}
+    @media(max-width:640px){
+      .usage-hero{padding:16px}
+      .usage-hero-value{font-size:32px}
+    }
     .usage-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:20px}
     .usage-card{background:var(--bg1);border:1px solid var(--border);border-radius:var(--radius-lg);padding:16px}
     .usage-card-label{font-size:12px;color:var(--text2);margin-bottom:6px}
@@ -2073,8 +2181,7 @@ body.theme-dark .boot-panel{box-shadow:0 2px 8px rgba(0,0,0,.2)}
 .boot-panel.show,
 .boot-panel.ready,
 .boot-panel.warn,
-.boot-panel.stalled,
-.boot-panel.bp-busy{
+.boot-panel.stalled{
   min-height:0 !important;
 }
 /* 步骤行：不许撑破父级，但也不能把文字裁掉（12px 行高 + 圆点）
@@ -2104,9 +2211,7 @@ body.theme-dark .boot-panel{box-shadow:0 2px 8px rgba(0,0,0,.2)}
    两处触发：窄屏（手机）/ 矮屏（横屏手机、小窗），以及 JS 量出内容高于原输入框时加 .compact */
 /* 会话读取门（2026-11-20）：一行「转圈 + 正在读取会话…」，顶替输入区，
    读多快都只占一格高度，不推聊天区。 */
-.boot-panel.bp-busy{flex-direction:row;align-items:center;justify-content:flex-start;gap:9px;
-  padding:16px 18px;border-radius:18px;min-height:0}
-.boot-panel.bp-busy .bp-title{font-weight:500}
+
 /* 断网 / 正在重启：同一个蒙版换口气，别让「正在启动」一直转到底 */
 .boot-panel.warn{border-color:color-mix(in srgb,var(--warn,#e08a3c) 55%,var(--border))}
 .boot-panel.warn .bp-title{color:var(--warn,#e08a3c)}
@@ -2127,6 +2232,20 @@ body.theme-dark .boot-panel{box-shadow:0 2px 8px rgba(0,0,0,.2)}
   .boot-panel .bp-cur{display:flex}
 }
 @media (prefers-reduced-motion:reduce){.bp-spin,.bp-steps li.active i{animation:none}}
+.boot-panel[data-mode]:not([data-mode="runtime"]){gap:2px;padding:3px 10px;justify-content:center}
+.boot-panel[data-mode]:not([data-mode="runtime"]) .bp-steps{
+  display:flex;flex-wrap:nowrap;gap:7px;height:14px;align-items:center
+}
+.boot-panel[data-mode]:not([data-mode="runtime"]) .bp-steps li{font-size:10px;line-height:14px;white-space:nowrap;gap:3px}
+.boot-panel[data-mode]:not([data-mode="runtime"]) .bp-steps li i{width:9px;height:9px;min-width:9px;font-size:6px}
+.boot-panel[data-mode]:not([data-mode="runtime"]) .bp-cur{display:none}
+.boot-panel[data-mode="recover"] .bp-head{height:25px}
+.boot-panel[data-mode="recover"] .bp-spin{display:none}
+.bp-head > [data-queue-resolve]{
+  margin-left:auto;padding:2px 7px;min-height:24px;white-space:nowrap;
+  font:inherit;font-size:12px;border:1px solid var(--border);border-radius:8px;
+  color:var(--text);background:var(--bg1);cursor:pointer
+}
 
 /* 流式输出的打字光标：.cursor-blink 在 JS 里用了 3 处，但从来没定义过样式，
    现在是个静止的竖线，用户看不出"还在生成" */
@@ -2272,9 +2391,24 @@ details.tool-call[open]>.tool-body{animation:tcReveal .16s ease-out both}
    上下文压缩数据都加载出来了却一个气泡也看不见。
    现在只压暗输入区，会话内容照常可见可读。 */
 #chatBody{transition:opacity .18s ease}
-body.bp-restoring #chatComposer,
-body.bp-restoring .chat-composer,
-body.bp-restoring .input-outer{opacity:.45;pointer-events:none}
+/* 2026-12-04 主人：「这一块面板在橙色的时候怎么是透明的」。
+   原先这条是 `body.bp-restoring #chatComposer, .chat-composer, .input-outer{opacity:.45}`，
+   本意是压暗「被蒙版换掉的原输入区」，但蒙版本身插在 #chatComposer 里面 ——
+   父元素半透明，孩子跟着透明，断线时的橙色面板（warn/stalled）连同四步一起变淡。
+
+   现在的做法：**不再靠 opacity 压暗容器**。
+   原输入区在蒙版在位时已经被 .bp-swapped 整块藏掉，不需要再压暗；
+   容器保持不透明，蒙版才能是实心的。pointer-events 仍然禁掉，
+   防止点到底下的东西。 */
+body.bp-restoring .input-outer:not(.bp-swapped),
+body.bp-restoring .input-wrap:not(.bp-swapped){
+  pointer-events:none;
+}
+/* 兜底：万一还有半透明影响，蒙版自身和它的内容一律不透明 */
+body.bp-restoring .boot-panel,
+body.bp-restoring .boot-panel *{
+  opacity:1 !important;
+}
 
 /* ── 工具调用结构化排版（2026-11-30）─────────────────────────────────────
    主人原话：「现在都是 json 格式，我看着就是一排字」。
@@ -2442,4 +2576,16 @@ html.col-resizing .page-container>.pf-browser iframe{pointer-events:none!importa
   .session-item .dot[data-state="running"],
   .session-item .dot[data-state="needs_input"]{animation:none}
   #chatComposer .input-btns>.gen-send.stop{animation:none}
+}
+
+/* 2026-12-04 主人：「工具调用详情里面待办清单展开后也看不到内容了」。
+   历史数据里有些 todo 调用的 args 是 "{}"、result 是空串（落盘时就没了），
+   渲染不出来时要给一句明白话，不能留空白让人以为坏了。 */
+.tool-todo.todo-empty{
+  padding:8px 10px;
+  color:var(--text2,#888);
+  font-size:12px;
+  border-left:2px solid var(--border,rgba(0,0,0,.12));
+  background:color-mix(in srgb,var(--bg2,#fff) 60%,transparent);
+  border-radius:4px;
 }

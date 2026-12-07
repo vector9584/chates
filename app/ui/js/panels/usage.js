@@ -167,6 +167,36 @@ function renderUsageRecentSessions(list){
   wrap.style.display = '';
 }
 
+/* 主角卡：整页最该一眼看见的是「花了多少」，其次是「花在谁身上」。
+   原来费用是第三行的一张普通卡，和「总会话数 745」同字号 —— 要往下找才看得见。 */
+function renderUsageHero(u){
+  var host = document.getElementById('usageHero');
+  if(!host) return;
+  var totals = u.totals || {};
+  var channels = (u.by_channel || []).slice().sort(function(a,b){ return (b.cost_cny||0) - (a.cost_cny||0); });
+  var cost = Number(totals.cost_cny || 0);
+  var tk = usageShort(totals.total_tokens || 0);
+  var calls = Number(totals.api_call_count || 0);
+  var html = '<div class="usage-hero-top">' +
+      '<span class="usage-hero-value"><span class="usage-hero-unit">¥</span>' +
+        cost.toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:2}) + '</span>' +
+    '</div>' +
+    '<div class="usage-hero-sub">' +
+      '<span>估算花费 · ' + esc(u.period || '全部已记录') + '</span>' +
+      '<span><b>' + tk.v + tk.u + '</b> tokens</span>' +
+      '<span><b>' + calls.toLocaleString() + '</b> 次调用</span>' +
+      '<span><b>' + channels.length + '</b> 个渠道</span>' +
+    '</div>';
+  if(channels.length && cost > 0){
+    var top = channels[0];
+    var share = Math.round((top.cost_cny || 0) / cost * 100);
+    html += '<div class="usage-hero-top1">最贵的是 <b>' + esc(top.channel) + '</b>：¥' +
+      Number(top.cost_cny||0).toFixed(2) + '，占 <b>' + share + '%</b>' +
+      (channels.length > 1 ? '（' + channels.length + ' 个渠道里）' : '') + '</div>';
+  }
+  host.innerHTML = html;
+}
+
 function renderUsagePage(){
   var cardsEl = document.getElementById('usageSummaryCards');
   var modelSection = document.getElementById('usageByModelSection');
@@ -200,14 +230,16 @@ function renderUsagePage(){
     function money(value){return value==null?'未记录金额':'$'+Number(value).toFixed(4);}
     
     // 汇总卡片
-    cardsEl.innerHTML = 
-      usageCardHtml(usageQ('总会话数', '按会话去重，口径：'+(u.source||'')+' · '+(u.period||'')), totalSessions) +
-      usageCardHtml('总消息数', totalMessages) +
+    /* 2026-12-05：费用和调用次数已经搬进主角卡，这里只留「量」的明细。
+       排序按人真正会问的顺序：用在哪 → 多少次 → 会话/消息这类背景数。 */
+    renderUsageHero(u);
+    cardsEl.innerHTML =
       usageCardHtml(usageQ('输入 tokens', '含主对话与图像理解、压缩、标题等辅助调用；不重复相加会话汇总。'), totals.input_tokens || 0) +
       usageCardHtml('输出 tokens', totals.output_tokens || 0) +
-      usageCardHtml(usageQ('模型调用次数', '全部已记录调用，含辅助任务，与 tokens 同一份执行记录。'), totals.api_call_count || 0) +
-      usageRawCard(usageQ('估算费用', '按各家官方刊例价 × token 现算，再乘渠道倍率（config 里 provider 名称后缀的 0.4x 这类）。DeepSeek 另外按高峰倍率×2（周一至周五 9-12、14-18），其他厂商没有这条规则不翻倍。美元价按 7.1 折人民币，glm/qwen/kimi 本身就是人民币价。不含 Search/Fetch 独立计费，是估算值，不保证等于平台账单。'), '¥'+Number(totals.cost_cny||0).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})) +
-      usageRawCard(usageQ('不计价 tokens', '价目表里查不到官方价的模型，只记 token 不编金额。目前只剩 cugb-fast（学校自建模型，无公开报价）；grok/claude/gpt/gemini/glm/qwen/kimi 都已按官方价计入上方费用。'), Number(totals.unpriced_tokens||0).toLocaleString()) +
+      usageCardHtml(usageQ('缓存命中 tokens', '命中供应商提示缓存的输入量，单价通常远低于未缓存输入。这一项占比高说明缓存起作用了，是真省钱。'), totals.cache_read_tokens || 0) +
+      usageCardHtml(usageQ('不计价 tokens', '价目表里查不到官方价的模型，只记 token 不编金额。目前只剩 cugb-fast（学校自建模型，无公开报价）。'), Number(totals.unpriced_tokens||0).toLocaleString()) +
+      usageCardHtml(usageQ('总会话数', '按会话去重，口径：'+(u.source||'')+' · '+(u.period||'')), totalSessions) +
+      usageCardHtml(usageQ('总消息数', '按各会话的 message_count 累计求和。与逐条统计消息表相差约 0.8%（消息表只计 active=1）。这一项以前要扫 80 万行、23 秒，改成会话累计后整页从十几秒降到 1 秒内。'), totalMessages) +
       '';
     
     var extra=u.panel_requests;
@@ -217,13 +249,22 @@ function renderUsagePage(){
     var channels = u.by_channel || [];
     if(channels.length && channelsEl){
       var maxCost = Math.max.apply(null, channels.map(function(c){return c.cost_cny||0;})) || 1;
-      channelsEl.innerHTML = channels.map(function(c){
-        var pct = Math.max(0, Math.round((c.cost_cny||0)/maxCost*100));
+      /* 2026-12-05：加「占比」和「每百万 token 单价」。
+         绝对金额只告诉你谁贵，占比告诉你砍掉它能省多少 —— 后者才是决策依据。
+         单价则是「同样一亿 token，哪家划算」的唯一可比口径。 */
+      var sumCost = channels.reduce(function(n,c){ return n + (c.cost_cny||0); }, 0) || 1;
+      channelsEl.innerHTML = channels.map(function(c, i){
+        var cost = Number(c.cost_cny||0);
+        var pct = Math.max(0, Math.round(cost/maxCost*100));
+        var share = Math.round(cost/sumCost*100);
         var mult = c.multiplier && c.multiplier !== 1 ? ' · 倍率 '+c.multiplier+'x' : '';
+        var perM = c.tokens ? ('¥'+(cost/(c.tokens/1000000)).toFixed(2)+'/M') : '';
         return '<div class="usage-model-row">' +
-          '<div class="usage-model-name">'+esc(c.channel)+'<small style="display:block;color:var(--text3)">'+Number(c.tokens||0).toLocaleString()+' tokens'+esc(mult)+'</small></div>' +
+          '<div class="usage-model-name">'+esc(c.channel)+
+            '<small style="display:block;color:var(--text3)">'+Number(c.tokens||0).toLocaleString()+' tokens'+esc(mult)+'</small></div>' +
           '<div class="usage-model-bar"><div class="usage-model-bar-fill" style="width:'+pct+'%"></div></div>' +
-          '<div class="usage-model-stats">¥'+Number(c.cost_cny||0).toFixed(2)+'</div>' +
+          '<div class="usage-model-stats">¥'+cost.toFixed(2)+
+            '<small style="display:block;color:var(--text3);font-weight:400">占 '+share+'%'+(perM?' · '+perM:'')+'</small></div>' +
           '</div>';
       }).join('');
       channelsSection.style.display = '';

@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 import time
@@ -144,10 +145,25 @@ class Files:
             raise FileError('工作目录不存在', 404)
         return source
 
+    def editable_text(self, source, path):
+        if source.get('editable'):
+            return True
+        if source['id'] != 'sessions' or not isinstance(path, str):
+            return False
+        if not path.lower().endswith(('.html', '.htm', '.css', '.js', '.mjs', '.json')):
+            return False
+        # Only existing text in the output areas of an active session can be edited.
+        registry = os.path.join(os.path.dirname(self.state), 'chat', 'sessions')
+        parts = path.split('/')
+        for sid, kind in zip(parts[:-2], parts[1:-1]):
+            if re.fullmatch(r'[A-Za-z0-9_-]{1,100}', sid) and os.path.isfile(os.path.join(registry, sid + '.json')):
+                return kind in ('artifacts', 'code')
+        return False
+
     @contextlib.contextmanager
-    def location(self, root_id, path='', write=False):
+    def location(self, root_id, path='', write=False, existing_text=False):
         source = self.source(root_id)
-        if write and not source.get('editable'):
+        if write and not source.get('editable') and not (existing_text and self.editable_text(source, path)):
             raise FileError('此目录仅供查看和附加文件', 403)
         if not isinstance(path, str) or len(path) > 1600 or '\x00' in path or '\\' in path:
             raise FileError('文件路径不正确')
@@ -390,7 +406,7 @@ class Files:
             except (UnicodeError, ValueError):
                 raise FileError('此文件不是UTF-8文本，请下载或预览', 415)
             return {'root': body['root'], 'path': body['path'], 'content': text, 'revision': digest(content),
-                    'root_revision': revision, 'bytes': len(content), 'editable': bool(source.get('editable'))}
+                    'root_revision': revision, 'bytes': len(content), 'editable': self.editable_text(source, body['path'])}
 
     def record_path(self, identifier):
         if not isinstance(identifier, str) or not identifier or len(identifier)>128 or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_' for c in identifier):
@@ -439,7 +455,7 @@ class Files:
         record_path = self.record_path(body['request_id'])
         fingerprint = digest(encode(body))
         existing = read_json(record_path)
-        with self.location(body['root'], path, write=True) as (source, root, parent, name, revision):
+        with self.location(body['root'], path, write=True, existing_text=body.get('exists') is True) as (source, root, parent, name, revision):
             self.check_root(body, revision)
             if not name:
                 raise FileError('不能覆盖工作目录')

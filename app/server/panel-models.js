@@ -76,6 +76,53 @@ async function pinnedHttpsFetch(url,options){
   req.on('close',()=>options.signal.removeEventListener('abort',abort));req.on('error',reject);req.end(payload||undefined);
  });
 }
+/* 2026-12-05：端点不给上下文窗口时的本地兜底。
+   为什么需要：ZeroAPI / SeekAI 的 /models 只回 id 和别名，一个字都不提窗口。
+   面板于是回落到写死的 128K —— 而这些模型的真实值往往是 1M，进度环全错。
+   数据源按可信度排：
+     ① OpenRouter 元数据缓存（cache/openrouter_model_metadata.json）—— 线上
+        注册表快照，实打实爬下来的，不是拍的；
+     ② 内核那份 DEFAULT_CONTEXT_LENGTHS —— 代码里的静态表，最长键优先。
+   两条都查不到就返回 0（面板保持留空，让人自己填，绝不编一个数）。
+   查到的值带 ctx_source:'local' 出去，面板据此显示「本地查的」，不冒充端点报的。 */
+let _orCache = null;
+function _loadOpenRouterCache(){
+  if (_orCache !== null) return _orCache;
+  _orCache = {};
+  const roots = [];
+  if (process.env.HERMES_HOME) roots.push(join(process.env.HERMES_HOME, 'cache', 'openrouter_model_metadata.json'));
+  if (process.env.TRIM_PKGHOME) roots.push(join(process.env.TRIM_PKGHOME, 'data', 'cache', 'openrouter_model_metadata.json'));
+  roots.push('/vol3/@apphome/chates/data/cache/openrouter_model_metadata.json');
+  for (const f of roots) {
+    try {
+      const raw = JSON.parse(readFileSync(f, 'utf8'));
+      if (raw && typeof raw === 'object') { _orCache = raw; break; }
+    } catch {}
+  }
+  return _orCache;
+}
+function localContextLength(modelId){
+  const mid = String(modelId || '').trim();
+  if (!mid) return 0;
+  const cache = _loadOpenRouterCache();
+  const hit = cache[mid];
+  if (hit && typeof hit === 'object') {
+    const v = Number(hit.context_length || hit.context_window || 0);
+    if (v >= 1000) return v;
+  }
+  /* 模型名做归一化再查一次：端点可能报 deepseek-v4.1-flash-1017，
+     注册表里可能只有 deepseek/deepseek-v4.1-flash-1017。 */
+  const low = mid.toLowerCase();
+  for (const k of Object.keys(cache)) {
+    const kl = k.toLowerCase();
+    if (kl === low || kl.endsWith('/' + low)) {
+      const v = Number((cache[k] || {}).context_length || 0);
+      if (v >= 1000) return v;
+    }
+  }
+  return 0;
+}
+
 async function discoverModels(body,{fetcher=fetch,timeoutMs=12000,maxBytes=1024*1024}={}){
  const base=String(body.base_url||'').trim(),key=String(body.api_key||'').trim();
  if(!base)throw Error('请先填写服务地址');
@@ -113,7 +160,28 @@ async function discoverModels(body,{fetcher=fetch,timeoutMs=12000,maxBytes=1024*
    /* 显示名同样去掉 models/ 前缀，否则清单里 id 干净、名字还带前缀，看着像两条不同的东西。 */
    let label=typeof row==='object'&&typeof row.name==='string'&&row.name.trim()?row.name.trim().slice(0,200):value;
    if(googleNative&&label.startsWith('models/'))label=label.slice(7);
-   seen.add(value);models.push({id:value,name:label});if(models.length>=1000)break;}
+   seen.add(value);
+   /* 2026-12-04：上游给多少就带多少上下文窗口回来。
+      以前只 push {id,name}，把 DeepSeek 官方返回的 context_window(1048576)
+      和 max_output_tokens 全扔了 —— 面板只能回落写死的 128K，比真实值小 8 倍，
+      进度环的百分比全是假的。
+      2026-12-05 补：不是所有站都给（ZeroAPI / SeekAI 的 /models 就只有 id 和
+      名字）。这时候不能就此留空 —— 本地有 OpenRouter 注册表缓存和内置默认表，
+      按模型 id 查得到真值。查到就带上，并标 ctx_source:'local' 让面板能说清
+      「这是本地查的，不是端点报的」。
+      优先级仍是端点 > 本地：端点报的是这个站此刻的真实额度，本地表是通用值。 */
+   const _row = (typeof row === 'object' && row) ? row : {};
+   const _ctx = Number(_row.context_window || _row.context_length || _row.max_context_length || 0);
+   const _maxOut = Number(_row.max_output_tokens || _row.max_completion_tokens || 0);
+   const item = { id: value, name: label };
+   if (_ctx >= 1000) { item.context_length = _ctx; item.ctx_source = 'endpoint'; }
+   if (_maxOut >= 1) item.max_output_tokens = _maxOut;
+   if (!item.context_length) {
+     const local = localContextLength(value);
+     if (local && local >= 1000) { item.context_length = local; item.ctx_source = 'local'; }
+   }
+   models.push(item);
+   if(models.length>=1000)break;}
   return {ok:true,models};
  }catch(error){if(error.name==='AbortError')throw Error('获取模型超时（12 秒），请检查地址和服务状态');if(error.message==='fetch failed'||!error.message)throw Error('无法连接模型服务，请检查地址和网络');throw error;}finally{clearTimeout(timer);}
 }

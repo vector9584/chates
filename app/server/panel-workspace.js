@@ -14,13 +14,21 @@ import {planSystem} from './panel-plans.js';
 import {expertCatalog,getExpert,saveExpert,undoExpert} from './panel-experts.js';
 import {execFile} from 'child_process';
 import {promisify} from 'util';
-const run=promisify(execFile);
+const execFileAsync = promisify(execFile);
 const DATA=process.env.DATA_DIR||'/vol3/@apphome/chates/data';
 const VAR=process.env.VAR_DIR||'/vol1/@appdata/hermes-agent';
 const APP=process.env.APP_DIR||'/vol1/@appcenter/hermes-agent';
 // Python 路径不能写死 POSIX 布局：Windows 上 venv 在 Scripts\，独立桌面版
 // 根本没有 data/venv（runtime 在安装目录下）。统一走 python-runtime.js。
 const PYTHON=pythonPath();
+// The panel consumes UTF-8, including JSON printed by inline `python -c` on Windows.
+function runPython(args, options) {
+ return execFileAsync(PYTHON, args, {
+  ...options,
+  encoding: 'utf8',
+  env: {...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8'},
+ });
+}
 const SERVER_ROOT=process.env.PANEL_SERVER_ROOT||APP;
 const FILE=join(DATA,'panel-workspace.json');
 const ROOT=join(VAR,'panel-state');
@@ -136,7 +144,7 @@ async function validFileSession(sid){
      前端只能显示「获取会话目录失败」——用户完全看不出是库里根本没有表。
      分开两种情况：库不在 → 明确说库没建立（并给出可操作的一句话）；库在但查不动 → 保留 503。 */
   if(!existsSync(join(DATA,'state.db')))throw stateError('会话状态库还没建立，发一条消息或重启应用后会自动创建',503);
-  pending=run(PYTHON,['-B','-c',DB_SESSION_QUERY,join(DATA,'state.db'),sid],{timeout:2000,maxBuffer:4096})
+  pending=runPython(['-B','-c',DB_SESSION_QUERY,join(DATA,'state.db'),sid],{timeout:2000,maxBuffer:4096})
    .then(({stdout})=>stdout.trim()==='1',()=>{throw stateError('无法核实会话，暂不能访问会话文件',503);})
    .finally(()=>fileSessionLookups.delete(sid));
   fileSessionLookups.set(sid,pending);
@@ -180,7 +188,7 @@ function save(d){
 const DISPLAY_PROGRESS_SCRIPT=()=>join(SERVER_ROOT,'server/panel_display_progress.py');
 async function readDisplayProgress(){
  try{
-  const st=await run(PYTHON,[DISPLAY_PROGRESS_SCRIPT(),'get'],{timeout:15000,maxBuffer:1024*1024});
+  const st=await runPython([DISPLAY_PROGRESS_SCRIPT(),'get'],{timeout:15000,maxBuffer:1024*1024});
   const r=JSON.parse(st.stdout);
   if(!r.ok)throw stateError(r.error||'读取进度提示设置失败',500);
   return {ok:true,mode:r.mode};
@@ -190,7 +198,7 @@ async function saveDisplayProgress(mode){
  const m=String(mode||'').trim().toLowerCase();
  if(!['off','new','all','verbose'].includes(m))throw stateError('请选择有效的进度提示方式');
  try{
-  const st=await run(PYTHON,[DISPLAY_PROGRESS_SCRIPT(),'set',m],{timeout:20000,maxBuffer:1024*1024});
+  const st=await runPython([DISPLAY_PROGRESS_SCRIPT(),'set',m],{timeout:20000,maxBuffer:1024*1024});
   const r=JSON.parse(st.stdout);
   if(!r.ok)throw stateError(r.error||'进度提示设置未生效',500);
   return {ok:true,mode:r.mode};
@@ -326,7 +334,7 @@ export async function handleWorkspace(req,checkToken,routePath){ const u=new URL
   * 唯一真源是 config.yaml 的 image_gen 段 —— 实测 gpt-image-2 并不在 provider 的
   * models 列表里，它只借用该 provider 的 base_url/密钥，所以不能从 models 反推。 */
  if(p==='/api/workspace-ui/image-targets'&&method==='GET'){
-  const st=await run(PYTHON,[join(SERVER_ROOT,'server/panel_image_targets.py'),join(DATA,'config.yaml')],{timeout:15000,maxBuffer:2*1024*1024});
+  const st=await runPython([join(SERVER_ROOT,'server/panel_image_targets.py'),join(DATA,'config.yaml')],{timeout:15000,maxBuffer:2*1024*1024});
   return json(JSON.parse(st.stdout));
  }
  /* 生成图目录（2026-11-16）：画板里那个「目录」抽屉的数据源。
@@ -424,7 +432,7 @@ export async function handleWorkspace(req,checkToken,routePath){ const u=new URL
   }
   const script=join(DATA,'scripts','app_trash.py');
   if(!existsSync(script))throw stateError('应用回收站暂不可用，未删除图片',503);
-  const {stdout}=await run(PYTHON,['-B',script,'put',...paths,'--reason','面板删除会话图片','--force','--apply'],{timeout:30000,maxBuffer:8192});
+  const {stdout}=await runPython(['-B',script,'put',...paths,'--reason','面板删除会话图片','--force','--apply'],{timeout:30000,maxBuffer:8192});
   const batch=/已搬入批次 ([\d-]+)：/.exec(stdout)?.[1];
   if(!batch||paths.some(path=>existsSync(path)))throw stateError('删除未确认，请刷新并检查回收站',409);
   return json({ok:true,batch,names,kind:b.kind});
@@ -535,7 +543,7 @@ export async function handleWorkspace(req,checkToken,routePath){ const u=new URL
    const tmpOut=join(ROOT,'avatars','.out-'+stamp+'.gif');
    try{
      atomicWrite(tmpSrc,b);
-     await run(PYTHON,[join(SERVER_ROOT,'server','avatar_shrink.py'),tmpSrc,tmpOut,'80',String(cx),String(cy),String(cs),'--write-cropped'],{timeout:30000});
+     await runPython([join(SERVER_ROOT,'server','avatar_shrink.py'),tmpSrc,tmpOut,'80',String(cx),String(cy),String(cs),'--write-cropped'],{timeout:30000});
      b=readFileSync(tmpOut);
      cropped=true;
      safeLog(`[avatar-crop] 动图已裁方 ${cs}px @(${cx},${cy}) => ${b.length}B`);
@@ -548,7 +556,7 @@ export async function handleWorkspace(req,checkToken,routePath){ const u=new URL
  // 上传后立刻生成 <sha>-s.webp（80px，GIF 保留动效），失败不影响上传本身。
  try{
    const base=name.replace(/\.[a-z0-9]+$/i,'');
-   await run(PYTHON,[join(SERVER_ROOT,'server','avatar_shrink.py'),join(ROOT,'avatars',name),join(ROOT,'avatars',base+'-s.webp'),'80'],{timeout:20000});
+   await runPython([join(SERVER_ROOT,'server','avatar_shrink.py'),join(ROOT,'avatars',name),join(ROOT,'avatars',base+'-s.webp'),'80'],{timeout:20000});
  }catch(e){ safeLog(`[avatar-shrink] 缩略图生成失败（不影响上传）: ${e.message||e}`); }
  return json({ok:true,url:'/api/workspace-ui/avatars/'+name,cropped:cropped});
  }
@@ -614,7 +622,7 @@ export async function handleWorkspace(req,checkToken,routePath){ const u=new URL
   const q=clean(u.searchParams.get('q'),160),offset=Math.max(0,Number(u.searchParams.get('offset'))||0);if(!q)return json({results:[],total:0});
   const g=globalThis;if(!g.__wsSearchCache)g.__wsSearchCache=new Map();const ck=q+'|'+offset;const hit=g.__wsSearchCache.get(ck);
   if(hit&&Date.now()-hit.at<60000)return json(hit.data);
-  const {stdout}=await run(PYTHON,[join(SERVER_ROOT,'server/panel-search.py'),DATA,VAR,q,String(offset)],{timeout:15000,maxBuffer:4*1024*1024});
+  const {stdout}=await runPython([join(SERVER_ROOT,'server/panel-search.py'),DATA,VAR,q,String(offset)],{timeout:15000,maxBuffer:4*1024*1024});
   const data=JSON.parse(stdout);
   g.__wsSearchCache.set(ck,{at:Date.now(),data});if(g.__wsSearchCache.size>40)g.__wsSearchCache.delete(g.__wsSearchCache.keys().next().value);
   return json(data);
@@ -622,7 +630,7 @@ export async function handleWorkspace(req,checkToken,routePath){ const u=new URL
  if(p==='/api/workspace-ui/channel-context'&&method==='GET'){
   const id=u.searchParams.get('id')||'',mid=Number(u.searchParams.get('message'))||0;
   const script=`import sqlite3,json,sys\nc=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True);c.row_factory=sqlite3.Row\nrows=c.execute("SELECT id,role,content,timestamp FROM messages WHERE session_id=? AND active=1 AND role IN ('user','assistant') AND id>=COALESCE((SELECT id FROM messages WHERE session_id=? AND id<=? AND active=1 AND role IN ('user','assistant') ORDER BY id DESC LIMIT 1 OFFSET 12),0) ORDER BY id LIMIT 40",(sys.argv[2],sys.argv[2],int(sys.argv[3]))).fetchall()\nprint(json.dumps([dict(r) for r in rows],ensure_ascii=False))`;
-  const {stdout}=await run(PYTHON,['-c',script,join(DATA,'state.db'),id,String(mid)],{timeout:10000,maxBuffer:5*1024*1024});return json({messages:JSON.parse(stdout)});
+  const {stdout}=await runPython(['-c',script,join(DATA,'state.db'),id,String(mid)],{timeout:10000,maxBuffer:5*1024*1024});return json({messages:JSON.parse(stdout)});
  }
  if(p==='/api/workspace-ui/voice'){if(!checkToken(req))return json({error:'请重新登录后管理声音'},401);if(method==='GET')return json(await voiceSettings.inspect());if(method==='PUT')return json(await voiceSettings.update(await req.json()));}
  if(p==='/api/workspace-ui/speech-cancel'&&method==='POST')return json(speech.cancel((await req.json()).request_id));

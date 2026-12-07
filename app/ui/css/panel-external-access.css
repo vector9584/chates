@@ -1,0 +1,221 @@
+/* 外部访问 · 样式（齿轮按钮 + 设置弹窗） */
+
+/* 齿轮：跟着标题走，不抢眼 */
+.ov-gearbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-left: 6px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, .10);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .03);
+  color: #8a8f98;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: color .15s, border-color .15s, transform .3s;
+}
+.ov-gearbtn:hover {
+  color: #7c86e8;
+  border-color: rgba(124, 134, 232, .5);
+}
+.ov-gearbtn:focus-visible {
+  outline: 2px solid #5e6ad2;
+  outline-offset: 2px;
+}
+/* 跳转远程：和齿轮同尺寸的图标按钮。<a> 自带下划线/颜色，压掉。 */
+a.ov-gearbtn {
+  text-decoration: none;
+  box-sizing: border-box;
+  /* 在 service-meta 行内，紧跟状态字，不需要齿轮那种左间距 */
+  margin-left: 0;
+  margin-right: 4px;
+}
+a.ov-gearbtn svg { display: block; }
+#extAccessOpen[hidden] { display: none; }
+
+/* 外部访问的状态字：默认跟 Gateway 行一样继承 --text3 灰；
+   只有本行独有的「待审核/连不上」才染橙/红——这就是多出来的那一个状态 */
+#extAccessStateText.pending { color: #e2a03f; }
+#extAccessStateText.error { color: #e2555c; }
+#extAccessStateText.off { color: #8a8f98; }
+
+/* 开关：不覆盖 .toggle.on 的颜色（那和 Gateway/Dashboard 共用 --accent）。
+   本行只多一种「开着但没通过/连不上」的橙色状态。 */
+#extAccessToggle.warn.on { background: #e2a03f; }
+
+/* ---------- 设置弹窗 ---------- */
+.ea-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, .62);
+  backdrop-filter: blur(3px);
+  animation: ea-fade .14s ease-out;
+}
+@keyframes ea-fade { from { opacity: 0 } to { opacity: 1 } }
+
+.ea-dialog {
+  width: 100%;
+  max-width: 480px;
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  background: #0f1011;
+  border: 1px solid rgba(255, 255, 255, .10);
+  border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .6);
+  overflow: hidden;
+}
+
+.ea-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 18px 13px;
+  border-bottom: 1px solid rgba(255, 255, 255, .07);
+}
+.ea-head h3 {
+  margin: 0 0 4px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #f7f8f8;
+}
+.ea-sub {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #8a8f98;
+}
+.ea-sub code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: #22b8cf;
+  background: rgba(34, 184, 207, .10);
+  padding: 1px 5px;
+  border-radius: 4px;
+  word-break: break-all;
+}
+.ea-x {
+  margin-left: auto;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #5c6068;
+  font-size: 19px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ea-x:hover { color: #f7f8f8; background: rgba(255, 255, 255, .06); }
+
+.ea-body { padding: 14px 18px 18px; overflow: auto; }
+
+/* 账号列表 */
+.ea-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; }
+.ea-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid rgba(255, 255, 255, .07);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .02);
+}
+.ea-name {
+  font-size: 13px;
+  color: #f7f8f8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.ea-date {
+  margin-left: auto;
+  font-size: 11px;
+  color: #5c6068;
+}
+.ea-del {
+  padding: 3px 9px;
+  border: 1px solid rgba(239, 68, 68, .3);
+  border-radius: 6px;
+  background: transparent;
+  color: #ef4444;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.ea-del:hover { background: rgba(239, 68, 68, .1); }
+.ea-empty {
+  padding: 14px;
+  border: 1px dashed rgba(255, 255, 255, .10);
+  border-radius: 8px;
+  color: #5c6068;
+  font-size: 12.5px;
+  text-align: center;
+}
+
+/* 新增表单 */
+.ea-form {
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, .07);
+}
+.ea-form-title {
+  font-size: 12px;
+  color: #8a8f98;
+  margin-bottom: 9px;
+}
+.ea-fields {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ea-input {
+  flex: 1 1 130px;
+  min-width: 0;
+  padding: 8px 11px;
+  border: 1px solid rgba(255, 255, 255, .10);
+  border-radius: 7px;
+  background: #191a1b;
+  color: #f7f8f8;
+  font-size: 13px;
+  font-family: inherit;
+}
+.ea-input::placeholder { color: #5c6068; }
+.ea-input:focus {
+  outline: none;
+  border-color: #5e6ad2;
+  box-shadow: 0 0 0 3px rgba(94, 106, 210, .16);
+}
+.ea-btn {
+  flex: 0 0 auto;
+  padding: 8px 18px;
+  border: 0;
+  border-radius: 7px;
+  background: #5e6ad2;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.ea-btn:hover { background: #7c86e8; }
+.ea-btn:active { transform: translateY(1px); }
+.ea-msg {
+  min-height: 17px;
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 手机窄屏：表单单列 */
+@media (max-width: 520px) {
+  .ea-fields { flex-direction: column; }
+  .ea-input, .ea-btn { flex: 1 1 auto; width: 100%; }
+  .ea-dialog { max-height: 90vh; }
+}

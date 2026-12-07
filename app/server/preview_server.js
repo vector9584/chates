@@ -12,7 +12,7 @@
 // 刷新就看到新目录的内容，不会在浏览器里堆出第二个预览实例。
 import { existsSync, statSync, readFileSync, createReadStream } from "node:fs";
 import { Readable } from "node:stream";
-import { join, extname, normalize, resolve as pathResolve, sep } from "node:path";
+import { join, extname, resolve as pathResolve, sep } from "node:path";
 import { randomBytes } from "node:crypto";
 
 const MIME = {
@@ -69,33 +69,40 @@ export function stopPreview() {
   return token;
 }
 
-// 返回 Response 表示已处理；返回 null 表示不是预览路由，交回上游。
-export async function servePreview(pathname) {
+// Both the page and the authenticated editor resolve the same directory index.
+export function previewTarget(pathname, expectedDir) {
   if (!current) return null;
   /* 2026-12-01（主人第 5 条）：NAS 走 /app/chates/ 门户前缀时，路径可能带着前缀进来。
      不再要求 pathname 以 /pf/ 开头，而是就地定位 "<任意前缀>/pf/<token>/"，再切出相对路径。
      token 不匹配（别的实例/旧地址）直接交回上游。 */
   const m = new RegExp("/pf/" + current.token + "/").exec(pathname);
   if (!m) return null;
+  if (expectedDir !== undefined && expectedDir !== current.dir) return null;
   let rel = pathname.slice(m.index + m[0].length);
   try {
     rel = decodeURIComponent(rel);
   } catch {
-    return new Response("bad path", { status: 400 });
+    throw Object.assign(new Error("预览路径不正确"), {status: 400});
+  }
+  if (rel.includes('\\') || rel.includes('\0') || rel.split('/').some(part=>part.startsWith('.'))) {
+    throw Object.assign(new Error("预览路径不正确"), {status: 403});
   }
   if (!rel || rel.endsWith("/")) rel += "index.html";
   const base = pathResolve(current.dir);
-  const full = pathResolve(join(base, normalize("/" + rel)));
+  const full = pathResolve(base, rel);
   if (!(full === base || full.startsWith(base + sep))) {
-    return new Response("forbidden", { status: 403, headers: { "content-type": "text/plain; charset=utf-8" } });
+    throw Object.assign(new Error("预览路径越界"), {status: 403});
   }
-  let file = full;
+  return existsSync(full) && statSync(full).isDirectory() ? join(full, "index.html") : full;
+}
+
+// 返回 Response 表示已处理；返回 null 表示不是预览路由，交回上游。
+export async function servePreview(pathname) {
   try {
-    if (existsSync(file) && statSync(file).isDirectory()) file = join(file, "index.html");
-    if (!existsSync(file)) {
-      return new Response(`not found: ${rel}`, { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
-    }
+    const file = previewTarget(pathname);
+    if (!file) return null;
     const st = statSync(file);
+    if (!st.isFile()) return new Response('not found', {status: 404});
     /* 2026-12-01（主人第 6 条·内存）：以前一律 readFileSync 整份进内存再 new Response，
        视频/大图/几十 MB 的 HTML 一次就把 RSS 顶上去。>1MB 改成流式直出。 */
     const body = st.size > 1024 * 1024
@@ -114,6 +121,8 @@ export async function servePreview(pathname) {
       },
     });
   } catch (e) {
-    return new Response(`read error: ${e?.message || e}`, { status: 500, headers: { "content-type": "text/plain; charset=utf-8" } });
+    return new Response(e.status ? e.message : e.code === 'ENOENT' ? 'not found' : 'read error', {
+      status: e.status || (e.code === 'ENOENT' ? 404 : 500), headers: { "content-type": "text/plain; charset=utf-8" },
+    });
   }
 }

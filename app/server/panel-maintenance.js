@@ -1,8 +1,9 @@
 import {execFile} from 'node:child_process';
 import {readFileSync} from 'node:fs';
+import {githubApiBase} from './github-oauth.js';
 
 const frozen = /^\/api\/(?:hermes\/update(?:\/|$)|app\/(?:update(?:\/|$)|auto-update$|hot-patch$))/;
-export function createMaintenanceHandler({repositories, checkToken, run = execFile, releases = {}}) {
+export function createMaintenanceHandler({repositories, checkToken, run = execFile, releases = {}, envFile}) {
   const reply = (body, status = 200) => new Response(JSON.stringify(body), {status,
     headers: {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
   /* 版本来源：Gitea 全量仓（内网，可能不可达）+ GitHub 发布仓（外网，人人可见）。
@@ -103,22 +104,14 @@ export function createMaintenanceHandler({repositories, checkToken, run = execFi
         date: date.trim(), remoteHead: remoteHead.slice(0,12), synced, url};
     } catch (error) { return {available:false, error:error.message}; }
   }
-  /* 中转 host 解析：env 覆盖 → 打包注入的占位符。
-     占位符没被替换 = 这个包没配中转，返回空串，调用方显式报错（不静默退回直连）。 */
-  function relayBase(){
-    const host = process.env.GH_RELAY_BASE || '__CHATES_OAUTH_RELAY__';
-    if (host.indexOf('__') === 0) return '';
-    return host.replace(/\/+$/, '') + '/api/gh';
-  }
 
   async function githubRelease() {
     const cfg = releases.github;
     if (!cfg || !cfg.owner) return {available:false, error:'未配置发布仓'};
     // 走中转：那边每小时最多打一轮 GitHub 并缓存，
     // 这里每次刷新只是读它的缓存，不吃匿名配额（60/h 给三处共用根本不够）。
-    // host 在仓库里只放占位符，打包时由 release-tools 从 env CHATES_OAUTH_RELAY 注入。
-    const relay = relayBase();
-    if (!relay) return {available:false, error:'未配置 GitHub 中转地址'};
+    const relay = githubApiBase(envFile);
+    if (!relay) return {available:false, error:'GitHub 中转地址缺失或无效'};
     const api = `${relay}/releases/latest`;
     const got = await curlJson(api);
     if (!got.ok) return {available:false, error:got.error};
@@ -127,7 +120,7 @@ export function createMaintenanceHandler({repositories, checkToken, run = execFi
        {"message":"API rate limit exceeded ..."}，HTTP 200 但无 tag_name。
        以前这里把空 tag 当成功往下传，前端 releaseCard 拿 `data.tag||'暂无发布'`
        兜底，于是"被限流"被显示成"这个仓库没有发布"——用户看到的是一句谎话。
-       现在缺 tag_name 一律按失败返回，卡片不渲染，前端 catch 后隐藏整块。 */
+       缺 tag_name 按失败返回，供前端说明原因。 */
     if (!d.tag_name) {
       const limited = /rate limit/i.test(String(d.message || ''));
       return {available:false, error: limited ? 'GitHub 接口限流（匿名 60 次/小时）' : 'GitHub 未返回发布信息'};
@@ -143,9 +136,8 @@ export function createMaintenanceHandler({repositories, checkToken, run = execFi
   async function githubCommits(span) {
     const cfg = releases.github;
     if (!cfg || !cfg.owner) return {ok:false, error:'未配置发布仓'};
-    const repo = cfg.repo || 'chates';
-    const relay = relayBase();
-    if (!relay) return {ok:false, error:'未配置 GitHub 中转地址'};
+    const relay = githubApiBase(envFile);
+    if (!relay) return {ok:false, error:'GitHub 中转地址缺失或无效'};
     const since = new Date(Date.now() - span * 86400000).toISOString();
     const per = 100;
     let page = 1, all = [];
@@ -158,7 +150,11 @@ export function createMaintenanceHandler({repositories, checkToken, run = execFi
         if (page === 1) return {ok:false, error:got.error};
         break;
       }
-      const batch = Array.isArray(got.data) ? got.data : [];
+      if (!Array.isArray(got.data)) {
+        if (page === 1) return {ok:false, error:'GitHub 未返回提交记录'};
+        break;
+      }
+      const batch = got.data;
       all = all.concat(batch);
       if (batch.length < per) break;
       page++;

@@ -8,13 +8,16 @@ import * as fs from 'node:fs';
 import {join} from 'node:path';
 import {StateFile, safeId} from './panel-state.js';
 
-const LEVELS = new Set(['off', 'low', 'medium', 'high']);
+const LEVELS = new Set(['off', 'low', 'medium', 'high', 'xhigh']);
 const EFFORT2LV = {none: 'off', off: 'off'};
 
 export function normalizeReasoning(level) {
   if (level === null || level === undefined) return 'off';
   const v = String(level).trim().toLowerCase();
   if (v === '' || EFFORT2LV[v]) return 'off';
+  /* 2026-12-07（主人第 10 条）：第四档从 high 抬到 xhigh —— GPT 系只有 xhigh 真思考，
+     high 是空档。老记录（含别的客户端写进来的 high/max/ultra）读出来一律归一成 xhigh。 */
+  if (v === 'high' || v === 'max' || v === 'ultra') return 'xhigh';
   return LEVELS.has(v) ? v : null;
 }
 

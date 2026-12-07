@@ -26,13 +26,20 @@ const AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
    本机实例走 .env 的 GITHUB_OAUTH_RELAY_BASE（非机密，属应用配置）。
    取不到就当没开中转，退回本地换 token（那条路要 secret）。 */
 const RELAY_DEFAULT = '__CHATES_OAUTH_RELAY__'; // 打包时被 replace 成真实 host
-function relayBaseOf(raw) {
-  const h = String(raw || '').trim() || process.env.GITHUB_OAUTH_RELAY_BASE || RELAY_DEFAULT;
-  // 未被替换的占位符（本机源码直跑、或没给 CHATES_OAUTH_RELAY 的包）→ 视为没开中转。
-  if (!h || h.indexOf('__') === 0) return '';
-  return h.replace(/\/+$/, '') + '/oauth';
+const RELAY_SETTING = 'GITHUB_OAUTH_RELAY_BASE';
+
+function relayOrigin(configured, override) {
+  const raw = [override, configured, process.env[RELAY_SETTING], RELAY_DEFAULT]
+    .map(value => String(value || '').trim()).find(Boolean);
+  try {
+    const url = new URL(raw);
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password ||
+        url.search || url.hash || !/^\/+$/u.test(url.pathname)) return '';
+    return url.origin;
+  } catch {
+    return '';
+  }
 }
-const RELAY_BASE = relayBaseOf('');
 const TOKEN_URL = 'https://github.com/login/oauth/access_token';
 const API_BASE = 'https://api.github.com';
 
@@ -46,11 +53,18 @@ function readEnvFile(envPath, keys) {
     if (!existsSync(envPath)) return out;
     const text = readFileSync(envPath, 'utf8');
     for (const k of keys) {
-      const m = text.match(new RegExp('^' + k + '\\s*=\\s*(.+)$', 'm'));
+      const m = text.match(new RegExp('^' + k + '[ \\t]*=[ \\t]*([^\\r\\n]*)$', 'm'));
       if (m && m[1]) out[k] = m[1].trim().replace(/^["']|["']$/g, '');
     }
   } catch {}
   return out;
+}
+
+// 维护与更新检查复用登录的中转地址。保留已有的元数据专用环境变量覆盖。
+export function githubApiBase(envPath) {
+  const configured = envPath ? readEnvFile(envPath, [RELAY_SETTING])[RELAY_SETTING] : '';
+  const origin = relayOrigin(configured, process.env.GH_RELAY_BASE);
+  return origin ? `${origin}/api/gh` : '';
 }
 
 export function oauthConfig(envPath) {
@@ -59,9 +73,10 @@ export function oauthConfig(envPath) {
     'GITHUB_OAUTH_CLIENT_SECRET',
     'GITHUB_OAUTH_REDIRECT',
     'GITHUB_OAUTH_RELAY',
-    'GITHUB_OAUTH_RELAY_BASE',
+    RELAY_SETTING,
   ]);
-  const relayBase = relayBaseOf(c.GITHUB_OAUTH_RELAY_BASE) || RELAY_BASE;
+  const origin = relayOrigin(c[RELAY_SETTING]);
+  const relayBase = origin ? `${origin}/oauth` : '';
   return {
     clientId: c.GITHUB_OAUTH_CLIENT_ID,
     clientSecret: c.GITHUB_OAUTH_CLIENT_SECRET,
