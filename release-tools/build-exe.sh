@@ -50,6 +50,7 @@ fi
 export PYTHONIOENCODING=utf-8
 export PYTHONUTF8=1
 export PYTHONLEGACYWINDOWSSTDIO=0
+export PYTHONDONTWRITEBYTECODE=1
 # py_file <heredoc 脚本> [args...]  —— 用 python 跑 heredoc
 py_run() { $PYEXE "$@"; }
 

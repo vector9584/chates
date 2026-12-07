@@ -25,7 +25,11 @@ class PayloadContract(unittest.TestCase):
                 'runtime/python/python.exe': bytes(range(256)),
                 'runtime/node/node.exe': b'node-fixture',
             }
-            for rel, data in files.items():
+            generated_cache = {
+                'app/hermes-src/agent/__pycache__/loop.cpython-311.pyc': b'generated on builder',
+                'app/hermes-src/legacy.pyc': b'legacy bytecode',
+            }
+            for rel, data in (files | generated_cache).items():
                 p = source / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(data)

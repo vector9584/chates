@@ -338,6 +338,8 @@ jobs:
           bash ../release-tools/extract-pkg-app.sh "$FPK" /tmp/x-fpk
           echo "=== exe ==="; python3 ../release-tools/verify-build-freshness.py --pkg-dir /tmp/x-exe/app --expect-manifest /tmp/base.txt --head "$GITHUB_SHA"
           echo "=== fpk ==="; python3 ../release-tools/verify-build-freshness.py --pkg-dir /tmp/x-fpk/app --expect-manifest /tmp/base.txt --head "$GITHUB_SHA"
+          python3 ../release-tools/audit_kernel_tgz.py /tmp/x-exe/app/hermes-src
+          python3 ../release-tools/audit_kernel_tgz.py /tmp/x-fpk/app/hermes-src
 
       - name: 带上构建基准清单
         run: |

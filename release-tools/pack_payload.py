@@ -41,8 +41,12 @@ def walk_files(root, subdirs):
         base = os.path.join(root, sub)
         if not os.path.isdir(base):
             continue
-        for dirpath, _dirnames, filenames in os.walk(base):
+        for dirpath, dirnames, filenames in os.walk(base):
+            if sub == APP_GROUP:
+                dirnames[:] = [name for name in dirnames if name != "__pycache__"]
             for fn in filenames:
+                if sub == APP_GROUP and fn.lower().endswith((".pyc", ".pyo")):
+                    continue
                 full = os.path.join(dirpath, fn)
                 if os.path.islink(full) or not os.path.isfile(full):
                     continue
