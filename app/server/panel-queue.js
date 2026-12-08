@@ -41,6 +41,9 @@ export class ChatQueue {
           if (!job.result.error) job.result.error = '服务重启中断了这一轮。已保留回复和工具记录，请查看现场后继续。';
         }
         job.finished_at = Date.now(); job.updated_at = Date.now(); job.seq++;
+        for (const entry of Object.values(job.steering || {})) {
+          if (entry.status === 'pending') entry.status = 'undelivered';
+        }
         this.store(id).write(job);
       }
       this.jobs.set(id, job);
@@ -51,6 +54,8 @@ export class ChatQueue {
   public(job, withPayload = false) {
     const {payload, snapshot, input_hash, answered_clarify_ids, ...view} = job;
     if (withPayload) { view.message = payload.message; view.model = payload.model; view.provider = payload.provider; }
+    if (payload.goal) view.goal_action = payload.goal.action;
+    if (payload.plan) view.plan = true;
     if (answered_clarify_ids?.length) view.answered_clarify_ids = [...answered_clarify_ids];
     view.identity = snapshot.identity || null;
     view.user_identity = snapshot.user_identity || null;
@@ -65,6 +70,54 @@ export class ChatQueue {
     if (sid) safeId(sid);
     return [...this.jobs.values()].filter(j => (!sid || j.session_id === sid) && (all || live(j) || (j.status === 'interrupted' && !j.resolved_at)) && j.created_at < before)
       .sort((a,b) => b.created_at - a.created_at || b.id.localeCompare(a.id)).slice(0, Math.min(limit,200)).map(j => this.public(j, true));
+  }
+  activeTurn(sid) {
+    const worker = this.workers.get(safeId(sid));
+    const job = worker && this.jobs.get(worker.id);
+    return job?.status === 'running' && !job.cancel_requested_at ? job : null;
+  }
+  steeringTurn(sid) {
+    const active = this.activeTurn(sid);
+    if (active || this.workers.has(sid)) return active;
+    // Treat the first ordinary send as the target even before the worker ticks.
+    // Preserve ordering when the head of this session is an explicit queue job.
+    const first = [...this.jobs.values()].find(job => job.session_id === sid && job.status === 'pending');
+    return first?.payload.delivery === 'auto' ? first : null;
+  }
+  // Project the durable receipt into the corresponding historical bubble.
+  // Do not duplicate receipts in the session file or attach them to a fork.
+  withSteering(sid, message) {
+    if (message.role !== 'user' || !message.request_id) return message;
+    const job = this.jobs.get(message.request_id);
+    if (job?.session_id !== sid || !Object.keys(job.steering || {}).length) return message;
+    const steering = clone(job.steering);
+    if (TERMINAL.has(job.status)) {
+      for (const entry of Object.values(steering)) {
+        if (entry.status === 'pending') entry.status = 'undelivered';
+      }
+    }
+    return {...message, steering};
+  }
+  steeringReceipt(sid, id) {
+    for (const job of this.jobs.values()) {
+      if (job.session_id === sid && job.steering && Object.hasOwn(job.steering, id)) return {job, entry: job.steering[id]};
+    }
+    return null;
+  }
+  recordSteering(id, entry) {
+    const job = clone(this.jobs.get(id));
+    if (!job || job.steering?.[entry.id]?.status === 'applied') return;
+    job.steering = {...job.steering, [entry.id]: entry};
+    this.commit(job, {steering: entry});
+  }
+  settleSteering(id, applied, unapplied) {
+    const job = this.jobs.get(id);
+    for (const [ids, status] of [[applied, 'applied'], [unapplied, 'undelivered']]) {
+      for (const key of ids || []) {
+        const entry = job?.steering?.[key];
+        if (entry) this.recordSteering(id, {...entry, status});
+      }
+    }
   }
   enqueue(payload, snapshot = {}) {
     if (this.fault) throw stateError('队列存储异常，消息尚未接收：' + this.fault.message, 503, 'queue_storage');
@@ -104,6 +157,7 @@ export class ChatQueue {
     if (saved?.cancel_requested_at) job.cancel_requested_at = saved.cancel_requested_at;
     if (saved?.resolved_at) job.resolved_at = saved.resolved_at;
     if (saved?.answered_clarify_ids) job.answered_clarify_ids = [...saved.answered_clarify_ids];
+    if (saved?.steering && !packet.steering) job.steering = saved.steering;
     job.seq = Math.max(job.seq, saved?.seq || 0);
     const next = {...job, seq: job.seq + 1, updated_at: Date.now()};
     this.store(job.id).write(next);
@@ -133,7 +187,7 @@ export class ChatQueue {
       if (this.workers.has(job.session_id)) continue;
       const blocked = [...this.jobs.values()].some(j => j.session_id === job.session_id && j.status === 'interrupted' && !j.resolved_at);
       if (blocked || !this.available(job)) continue;
-      const worker = {controller: new AbortController(), promise: null};
+      const worker = {id: job.id, controller: new AbortController(), promise: null};
       this.workers.set(job.session_id, worker);
       worker.promise = this.run(clone(job), worker).finally(() => {
         this.workers.delete(job.session_id);
@@ -192,6 +246,9 @@ export class ChatQueue {
       job.status = 'running'; job.started_at = Date.now();
       this.commit(job);
       const result = await this.execute(clone(job), {signal: worker.controller.signal, emit});
+      for (const entry of Object.values(this.jobs.get(job.id)?.steering || {})) {
+        if (entry.status === 'pending') this.recordSteering(job.id, {...entry, status: 'undelivered'});
+      }
       flush();
       if (emissionError) throw emissionError;
       if (result?.result) Object.assign(job.result, result.result);
@@ -205,7 +262,12 @@ export class ChatQueue {
       job.status = worker.stopping ? 'interrupted' : worker.cancelled ? 'cancelled' : 'failed';
       job.result.error = worker.stopping ? '服务关闭时中断了这一轮，请查看现场后继续。' : worker.cancelled ? '' : String(e.message || e);
       job.pending_clarify = null; job.finished_at = Date.now();
-      try { this.commit(job, {done: true, error: job.result.error || undefined}); }
+      try {
+        for (const entry of Object.values(this.jobs.get(job.id)?.steering || {})) {
+          if (entry.status === 'pending') this.recordSteering(job.id, {...entry, status: 'undelivered'});
+        }
+        this.commit(job, {done: true, error: job.result.error || undefined});
+      }
       catch (writeError) { this.recordFault(writeError); }
     } finally { clearTimeout(timer); }
   }

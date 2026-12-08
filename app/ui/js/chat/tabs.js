@@ -1318,7 +1318,7 @@ function _domCacheTake(sid){
 function _msgKey(m){
   var c = String(m && m.content != null ? m.content : '');
   return (m && m.role || '') + '|' + ((m && (m.ts || m.timestamp || m.created_at)) || '') + '|' +
-         c.length + '|' + JSON.stringify(c.slice(0,80)).replace(/\|/g,'%7C') + '|' + JSON.stringify([c.slice(-40),m?.request_id,m?.turn,m?.queue_status,m?._streaming]).replace(/\|/g,'%7C');
+         c.length + '|' + JSON.stringify(c.slice(0,80)).replace(/\|/g,'%7C') + '|' + JSON.stringify([c.slice(-40),m?.request_id,m?.turn,m?.queue_status,m?._streaming,m?.steering]).replace(/\|/g,'%7C');
 }
 /* A saved checkpoint cannot replace an already received queue completion. */
 function _historyHasEnd(m){
@@ -1478,7 +1478,8 @@ function _loadSessionMessagesCore(sid, silent, keepScroll, appendOnly){
         });
         keepLive.forEach(function(el){
           var _id = el.getAttribute('data-request-id');
-          body.querySelectorAll('.msg[data-request-id="'+_id+'"]').forEach(function(n){ n.remove(); });
+          var role = el.classList.contains('user') ? 'user' : 'assistant';
+          body.querySelectorAll('.msg.'+role+'[data-request-id="'+CSS.escape(_id)+'"]').forEach(function(n){ n.remove(); });
           body.appendChild(el);
         });
       } finally { window._pwHistoryRendering = false; }
@@ -2283,6 +2284,22 @@ if(!window._sbTickTimer){
     for(var i=0;i<list.length;i++) _sbTickNow(list[i]);
   }, 1000);
 }
+// One list for both live steering and saved history. The first item uses the
+// already escaped original message; every follow-up is plain text.
+function turnSteeringHTML(originalHTML, steering){
+  const entries = Object.values(steering || {}).sort((a,b) => a.at - b.at);
+  if (!entries.length) return originalHTML;
+  return '<ul class="turn-steering" data-signature="'+DOM.escAttr(JSON.stringify(entries))+'">'
+    + '<li class="turn-steering-original">'+originalHTML+'</li>'
+    + entries.map(entry => {
+      const status = entry.status;
+      const text = escapeHtml(stripInjections(entry.text));
+      const note = status === 'applied' ? '' : '<small>'+(status === 'pending' ? '待本轮读取' : '本轮未收到')+'</small>';
+      const retry = status === 'undelivered'
+        ? '<button type="button" class="msg-act-btn turn-steering-retry" data-text="'+DOM.escAttr(entry.text)+'">排队重发</button>' : '';
+      return '<li class="turn-steering-item" data-status="'+DOM.escAttr(status)+'">'+text+note+retry+'</li>';
+    }).join('')+'</ul>';
+}
 function msgHTMLBase(m){
   if (window.ChatesTurnCompat) m = window.ChatesTurnCompat.withTurn(m);
   var parts = splitContent(m.content);
@@ -2335,7 +2352,7 @@ function msgHTMLBase(m){
        全部不再显示在气泡里。data-content 仍写 _uText 全量 —— 画板 extractImages 从它里面
        抠【画板生图】提示词重建父子关系，剥了画板就认不出谁接谁。 */
     var _uShow = stripInjections(_uText);
-    return '<div class="msg user"'+(m.request_id?' data-request-id="'+DOM.escAttr(m.request_id)+'"':'')+(m.ts?' data-ts="'+DOM.escAttr(String(m.ts))+'"':'')+' data-content="'+DOM.escAttr(_uText).replace(/\"/g,'&quot;').replace(/\n/g,'&#10;')+'"><div class="chat-sender">你</div><div class="msg-bubble">'+quoteHtmlHist+((_uShow||'').length?escapeHtml(_uShow).replace(/\n/g,'<br>'):'')+imgHtml+(fileHtml?'<div class="chat-file-list">'+fileHtml+'</div>':'')+flagsHTML(_umk.flags)+'</div><div class="msg-actions"><button class="msg-act-btn" onclick="copyMsg(this)" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 0-2-2V4a2 2 0 0 0 2-2h9a2 2 0 0 0 2 2v1"/></svg>复制</button><button class="msg-act-btn" onclick="quoteMsg(this)" title="引用回复"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>引用</button></div><div class="msg-meta">你 · '+fmtDateTime(m.ts||m.created_at||Date.now())+'</div></div>';
+    return '<div class="msg user"'+(m.request_id?' data-request-id="'+DOM.escAttr(m.request_id)+'"':'')+(m.ts?' data-ts="'+DOM.escAttr(String(m.ts))+'"':'')+' data-content="'+DOM.escAttr(_uText).replace(/\"/g,'&quot;').replace(/\n/g,'&#10;')+'"><div class="chat-sender">你</div><div class="msg-bubble">'+quoteHtmlHist+turnSteeringHTML(escapeHtml(_uShow||'').replace(/\n/g,'<br>'),m.steering)+imgHtml+(fileHtml?'<div class="chat-file-list">'+fileHtml+'</div>':'')+flagsHTML(_umk.flags)+'</div><div class="msg-actions"><button class="msg-act-btn" onclick="copyMsg(this)" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 0-2-2V4a2 2 0 0 0 2-2h9a2 2 0 0 0 2 2v1"/></svg>复制</button><button class="msg-act-btn" onclick="quoteMsg(this)" title="引用回复"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>引用</button></div><div class="msg-meta">你 · '+fmtDateTime(m.ts||m.created_at||Date.now())+'</div></div>';
   }
   var aFileHtml = fileChipsHTML(parts.files, parts.fileUrls);
   /* 历史渲染走三层：标记抽成 chip，正文只剩真正的内容。

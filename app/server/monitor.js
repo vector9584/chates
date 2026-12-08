@@ -1289,6 +1289,7 @@ function _applyToolEvent(parts, ev){
     if (ev.toolZh) ex.toolZh = ev.toolZh;
     if (ev.args && !ex.args) ex.args = ev.args;
   }
+  if (ev.tool === 'todo' && Array.isArray(ev.todo_snapshot)) ex.todo_snapshot = ev.todo_snapshot;
   if (!ex.duration_ms && _toolTerminal(ex.status)) {
     const fromRes = _toolDurFromResult(ev.result);
     if (fromRes != null) ex.duration_ms = fromRes;
@@ -1580,7 +1581,7 @@ function stickerPublicationForSession(sessionId) {
   }});
 }
 
-function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReasoning, onClarify, onDegraded, publication, onCompaction) {
+function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReasoning, onClarify, onDegraded, publication, onCompaction, onGoal) {
   let buffer = "";
   let currentEvent = "";
   let toolData = {};
@@ -1589,7 +1590,7 @@ function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReaso
     const text = publication ? publication.push(delta,end) : delta;
     if (text) onDelta(text);
   }
-  function finish() { received('',true); onDone(); }
+  function finish(explicit = false) { received('',true); onDone(explicit); }
 
   // 工具中文名：唯一一份在 app/ui/js/shared/tool-names.js（2026-12-01）
   // 这里以前内联 7 条，前端 50 条，落盘的 toolZh 只有 7 个工具能翻。
@@ -1610,6 +1611,7 @@ function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReaso
           summary: toolData.summary || "",
           args: toolData.args || "",
           result: toolData.result || "",
+          ...(Array.isArray(toolData.todo_snapshot) ? {todo_snapshot: toolData.todo_snapshot} : {}),
         });
       }
     }
@@ -1647,6 +1649,7 @@ function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReaso
               if (tj.summary) toolData.summary = tj.summary;
               if (tj.args) toolData.args = tj.args;
               if (tj.result) toolData.result = tj.result;
+              if (Array.isArray(tj.todo_snapshot)) toolData.todo_snapshot = tj.todo_snapshot;
             } catch {}
             eventData = ""; // 不再走普通 delta 路径
           }
@@ -1669,12 +1672,13 @@ function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReaso
           continue;
         }
         if (!eventData) continue;
-        if (eventData === "[DONE]") { finish(); return; }
+        if (eventData === "[DONE]") { finish(true); return; }
         try {
           const json = JSON.parse(eventData);
           // 降级事实（2026-12-06）：网关在内核切路后把 _fallback_hit 挂在收尾
           // chunk 上。这是「必然经过」的结构化字段，不是文案嗅探。
           if (json.degraded && onDegraded) { log(`[DEGRADED-TRACE] monitor 收到 degraded=${JSON.stringify(json.degraded)}`); onDegraded(json.degraded); }
+          if (onGoal && (json.chates_goal_progress || json.chates_goal_terminal || json.chates_steering)) onGoal(json);
           if (json.usage && onUsage) onUsage(json.usage);
           if (json.error) { onError(typeof json.error === 'string' ? json.error : (json.error.message || JSON.stringify(json.error))); return; }
           const delta = json.choices?.[0]?.delta?.content || "";
@@ -1730,12 +1734,14 @@ function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReaso
                 if (tj.label) toolData.label = tj.label;
                 if (tj.args) toolData.args = tj.args;
                 if (tj.result) toolData.result = tj.result;
+                if (Array.isArray(tj.todo_snapshot)) toolData.todo_snapshot = tj.todo_snapshot;
               } catch {}
               continue;
             }
-            if (data === "[DONE]") { tryToolEvent(); finish(); return; }
+            if (data === "[DONE]") { tryToolEvent(); finish(true); return; }
             try {
               const json = JSON.parse(data);
+              if (onGoal && (json.chates_goal_progress || json.chates_goal_terminal || json.chates_steering)) onGoal(json);
               if (json.usage && onUsage) onUsage(json.usage);
               if (json.error) { onError(typeof json.error === 'string' ? json.error : (json.error.message || JSON.stringify(json.error))); return; }
               const delta = json.choices?.[0]?.delta?.content || "";
@@ -1923,7 +1929,7 @@ function isRejectedByProvider(e) {
   return /content[_ ]?filter|moderation|safety|rejected by ai provider|不合规|审核未通过/i.test(msg);
 }
 
-async function chatRequest(provider, message, history, reqSignal, sessionId) {
+async function chatRequest(provider, message, history, reqSignal, sessionId, execution = {}) {
   const providerBase = resolveProviderBase(provider);
   const isGateway = providerBase === GATEWAY_API.replace(/\/$/, "");
   const apiKey = MONITOR_TOKEN;
@@ -1943,7 +1949,7 @@ async function chatRequest(provider, message, history, reqSignal, sessionId) {
     const generation = getSession(sessionId)?.compression?.task_id;
     if (generation) headers["X-Hermes-Context-Generation"] = generation;
   }
-  const upstream = await fetch(`${providerBase}/chat/completions`, {
+  const upstream = await fetch(execution.plan ? providerBase.replace(/\/v1\/?$/, '') + '/api/panel-plan' : `${providerBase}/chat/completions`, {
       method: "POST",
       headers,
       body: JSON.stringify((() => {
@@ -1965,6 +1971,9 @@ async function chatRequest(provider, message, history, reqSignal, sessionId) {
            只有走网关才有意义 —— 直连上游供应商时 model_options 是网关私有字段。 */
         const _rmo = sessionId ? sessionReasoningOpts.get(String(sessionId)) : null;
         if (isGateway && _rmo) payload.model_options = _rmo;
+        if (isGateway && execution.goal) payload.chates_goal = execution.goal;
+        if (isGateway && execution.requestId) payload.chates_turn = execution.requestId;
+        if (isGateway && execution.plan) payload.chates_plan = true;
         return payload;
       })()),
       signal: reqSignal,
@@ -3294,7 +3303,9 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
     }
 
     const cfg = await getChatConfig();
-    const allProviders = resolveChatProviders(cfg, modelOverride);
+    const routes = resolveChatProviders(cfg, modelOverride);
+    // A disconnected goal must never replay its kickoff or completed tools.
+    const allProviders = execution.goal ? routes.slice(0, 1) : routes;
     /* 2026-12-01：链长必须留痕。这一晚上查"为什么没有备选"全靠猜，
        加这行以后 hermes.log 直接看得到本次是几条候选、都是谁。 */
     log(`[Chat] 候选链 ${allProviders.length} 条: ${allProviders.map((p,ix)=>`${ix}:${p.name}/${p.model}`).join(' → ')}${modelOverride?' (会话已选模型)':''}`);
@@ -3521,7 +3532,9 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
 
         ledger.start(provider.name || provider.model, i);
 
-        const upstream = await chatRequest(provider, normalizedMessage, history, signal, sessionId);
+        let goalTerminal = false;
+        let goalDoneFrame = false;
+        const upstream = await chatRequest(provider, normalizedMessage, history, signal, sessionId, execution);
             {const linked=getSession(sessionId);if(linked&&recordGatewaySession(linked,upstream,{streamId}))saveSession(linked);}
 
         const localParser = createSSEParser(
@@ -3600,7 +3613,8 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
             }
             sendJSON({ delta }); cacheEntry.reply = fullReply;
           },
-          () => {
+          (explicit) => {
+            goalDoneFrame ||= explicit === true;
             /* 2026-12-06：短回答（不足 360 字）永远不会攒够闸门阈值，
                不收尾放行的话前端一个字都收不到。流结束时把头部剩下的放出去。
                但已认出是错误页时绝不放 —— 那口气就是主人看到的泄漏。 */
@@ -3710,6 +3724,14 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
           },
           stickerPublicationForSession(sessionId),
           (info) => ledger.compact(info),
+          packet => {
+            if (packet.chates_goal_terminal) goalTerminal = true;
+            if (packet.chates_goal_progress) sendJSON({ info: packet.chates_goal_progress });
+            if (packet.chates_steering && execution.requestId) {
+              const {applied, unapplied} = packet.chates_steering;
+              panelChatQueue.settleSteering(execution.requestId, applied, unapplied);
+            }
+          },
         );
 
         const reader = upstream.body.getReader();
@@ -3718,7 +3740,11 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
-            localParser.feed(localDecoder.decode(value, { stream: true }));
+            const chunk = localDecoder.decode(value, { stream: true });
+            if (execution.goal) {
+              _markByte(); armTimeoutToolAware(); armIdle();
+            }
+            localParser.feed(chunk);
           }
         } catch (e) {
           if (e.name !== "AbortError" || !stopCtrl.signal.aborted) throw e;
@@ -3728,6 +3754,10 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
           if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
         }
 
+        if (execution.goal && (!goalTerminal || !goalDoneFrame)) {
+          requestError ||= '目标执行连接结束，尚未确认完成。请查看 /goal status，再用 /goal resume 继续。';
+          break;
+        }
         if (!requestError) requestError = null;
         /* 2026-12-06（补主人「莫名其妙就自己停了」另一半根因）：
            正文已经被确认是上游错误页时，这一路就是彻底没成 —— 绝不能继续往下走。
@@ -3767,7 +3797,7 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
             if (_keep.length > _prevBest.length) _bestPartial.set(i, _keep);
             const _tries = _routeTries.get(i) || 1;
             const _cap = 1 + Math.max(0, apiMaxRetries());
-            if (_tries < _cap && !hadToolCalls && !stopCtrl.signal.aborted) {
+            if (!execution.goal && _tries < _cap && !hadToolCalls && !stopCtrl.signal.aborted) {
               _routeTries.set(i, _tries + 1);
               ledger.problem(`第 ${_tries} 次返回错误页`);
               log(`[Chat] "${provider.name}" 返回错误页（保留 ${_keep.length} 字），原路重试第 ${_tries} 次 / 上限 ${_cap - 1} session=${sessionId}`);
@@ -3898,7 +3928,7 @@ async function runChatWS(ws, sessionId, message, systemOverride, modelOverride, 
           const _hasNext = i + 1 < allProviders.length;
           const _tries = _routeTries.get(i) || 1;
           const _cap = 1 + Math.max(0, apiMaxRetries());
-          if (_tries < _cap) {
+          if (!execution.goal && _tries < _cap) {
             _routeTries.set(i, _tries + 1);
             ledger.problem(`第 ${_tries} 次返回空内容`);
             log(`[Chat] "${provider.name}" 返回空内容，原路重试第 ${_tries} 次 / 上限 ${_cap - 1} session=${sessionId}`);
@@ -4140,7 +4170,7 @@ const panelChatQueue = new ChatQueue({
     noteSessionReasoning(sid, p.model_options);
     _streamResultCache.delete(sid); _bumpGen(sid);
     const sink={data:{},send:raw=>emit(JSON.parse(raw)),ping(){},close(){}};
-    await runChatWS(sink,sid,p.message,p.system,{model:p.model||'',provider:p.provider||''},{signal,requestId:job.id,snapshot:job.snapshot});
+    await runChatWS(sink,sid,p.message,p.system,{model:p.model||'',provider:p.provider||''},{signal,requestId:job.id,snapshot:job.snapshot,goal:p.goal,plan:p.plan});
     const saved=getSession(sid)?.messages?.find(m=>m.role==='assistant'&&m.request_id===job.id&&!m._streaming&&m.queue_status);
     if(!saved){
       // Queue already has the stream checkpoint; preserve that result and flag the failed transcript save.
@@ -4235,6 +4265,14 @@ const handlePanelPlans=createPlanHandler({store:panelPlanStore,checkToken,launch
  attachPlan:bindSessionPlan,capture:id=>sessionSnapshot(id),guard:toolGuardCheckAndRespond})});
 const handlePanelQueue=createQueueHandler({queue:panelChatQueue,checkToken,sessionExists:id=>!!getSession(id),
   capture:body=>sessionSnapshot(body.session_id,body.system||''),guard:toolGuardCheckAndRespond,
+  forwardSteering:async (sid, turn, id, text) => {
+    const target = GATEWAY_API.replace(/\/v1\/?$/, '') + '/api/panel-steer/' + encodeURIComponent(sid) + '/' + encodeURIComponent(turn);
+    try {
+      const response = await fetch(target, {method:'POST', headers:{Authorization:`Bearer ${MONITOR_TOKEN}`, 'Content-Type':'application/json'},
+        body:JSON.stringify({message_id:id, text}), signal:AbortSignal.timeout(5000)});
+      return response.status;
+    } catch { return 502; }
+  },
   noteReasoning:noteSessionReasoning});
 
 // Dashboard WS 反代：带自动重连的 upstream 连接管理
@@ -5991,6 +6029,27 @@ async function handleFetch(req) {
   if (echoResponse) return echoResponse;
   const queueResponse = await handlePanelQueue(req, path);
   if (queueResponse) return queueResponse;
+  const goalMatch = path.match(/^\/api\/chat\/goal\/([A-Za-z0-9_-]{1,128})$/);
+  if (goalMatch && ['GET', 'DELETE'].includes(req.method)) {
+    if (!checkToken(req)) return Response.json({error: '请重新连接面板'}, {status: 401});
+    const sid = goalMatch[1];
+    if (!getSession(sid)) return Response.json({error: '会话不存在'}, {status: 404});
+    if (req.method === 'DELETE' && panelChatQueue.workers.has(sid)) {
+      return Response.json({error: '请先停止当前执行，再清除目标'}, {status: 409});
+    }
+    try {
+      const target = GATEWAY_API.replace(/\/v1\/?$/, '') + '/api/panel-goal/' + encodeURIComponent(sid);
+      const upstream = await fetch(target, {
+        method: req.method, headers: {Authorization: `Bearer ${MONITOR_TOKEN}`},
+        signal: AbortSignal.timeout(10000),
+      });
+      const data = await upstream.json();
+      const error = data.error?.message || data.error;
+      return Response.json(error ? {error} : data, {status: upstream.status, headers: {'Cache-Control': 'no-store'}});
+    } catch {
+      return Response.json({error: '目标状态暂时不可用'}, {status: 502});
+    }
+  }
 
   const corsOrigin = ""; // Responses are same-origin; no wildcard or reflected CORS grants.
   const jsonHeaders = (extra = {}) => ({
@@ -10415,7 +10474,7 @@ function _saveChannelChanges(id, body){
       capacity = contextWindowOf(resolveChatProviders(cfg, model ? {model, provider} : undefined)[0]);
     } catch (_) {}
     const usage = computeSessionUsage(s, capacity);
-    return new Response(JSON.stringify({ ok: true, usage }), { headers: jsonHeaders() });
+    return new Response(JSON.stringify({ ok: true, usage, last_usage: s.lastUsage || null }), { headers: jsonHeaders() });
   }
 
   // 匹配 /api/sessions/:id/sync —— 多端同步签名（几十字节，前端轮询检测变化）
@@ -10545,10 +10604,11 @@ function _saveChannelChanges(id, body){
       if (_tail !== null && _tail > 0 && _from === null) _start = Math.max(0, _total - _tail);
       else if (_from !== null) _start = Math.min(_from, _total);
       if (_limit !== null && _limit > 0) _end = Math.min(_total, _start + _limit);
+      const historyMessage = message => panelChatQueue.withSteering(sid, withTurn(message));
       if (_start > 0 || _end < _total) {
-        return new Response(JSON.stringify({ ...s, messages: s.messages.slice(_start, _end).map(withTurn), _win: { total: _total, from: _start, to: _end } }), { headers: jsonHeaders() });
+        return new Response(JSON.stringify({ ...s, messages: s.messages.slice(_start, _end).map(historyMessage), _win: { total: _total, from: _start, to: _end } }), { headers: jsonHeaders() });
       }
-      return new Response(JSON.stringify({...s, messages:s.messages.map(withTurn)}), { headers: jsonHeaders() });
+      return new Response(JSON.stringify({...s, messages:s.messages.map(historyMessage)}), { headers: jsonHeaders() });
     }
     if (req.method === "POST") {
       // resume：把未完成的 streaming checkpoint 消息标记为完成，便于用户继续对话
@@ -11112,7 +11172,8 @@ function _saveChannelChanges(id, body){
     try {
       const _baseHref = `${BASE_PATH}/`;
       const _html = readFileSync(`${STATIC_DIR}/index.html`, "utf8")
-        .replace(/<base\s+href="[^"]*"\s*\/?>/i, `<base href="${_baseHref}">`);
+        .replace(/<base\s+href="[^"]*"\s*\/?>/i, `<base href="${_baseHref}">`)
+        .replace(/href="(?:\.\/|\/)?manifest\.webmanifest"/i, `href="${_baseHref}manifest.webmanifest"`);
       return new Response(_html, {
         status: 200,
         headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" },

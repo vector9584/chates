@@ -21,7 +21,7 @@ function _setSendBtnMode(btn, mode){
   if(!btn) return;
   if(mode==='send'){
     btn.classList.remove('stop');
-    btn.title='发送（回复中会排队，等这轮跑完自动接上）';
+    btn.title='发送（回复中补充当前回合）';
     btn.disabled=false;
     btn.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22 11 13 2 9z"/></svg>';
   } else {
@@ -80,7 +80,7 @@ function onSendOrStop(){
     return;
   }
   if(_msgState.streaming){
-    // 流式回复中：已输入内容 = 发出去（后端入队，这轮跑完接上）；未输入 = 停止生成
+    // 流式回复中：已输入内容 = 发送本轮补充；未输入 = 停止生成
     var ta=document.getElementById('chatInput');
     if(ta && ta.value.trim()){ sendChat(); return; }
     chatStop();
@@ -100,11 +100,11 @@ function setSendState(streaming){
   if(streaming){
     if(btn.classList.contains('stop') && !(ta && ta.value.trim())) return;
     if(ta && ta.value.trim()){
-      _setSendBtnMode(btn, 'send');   // 已有输入 → 发送（会入队）
+      _setSendBtnMode(btn, 'send');   // 已有输入 → 发送本轮补充
     } else {
       _setSendBtnMode(btn, 'stop');   // 未输入 → 停止
     }
-    if(ta && !ta.getAttribute('data-ph')){ ta.setAttribute('data-ph', ta.placeholder); ta.placeholder='回复中，可继续输入，发出去会排队'; }
+    if(ta && !ta.getAttribute('data-ph')){ ta.setAttribute('data-ph', ta.placeholder); ta.placeholder='回复中，发送补充当前回合；/queue 排到下一轮'; }
   } else {
     btn.classList.remove('stop');
     btn.title='发送';
@@ -294,7 +294,7 @@ function autoResize(t){
   if(typeof _syncInputHasText==='function') _syncInputHasText();
   var btn=document.getElementById('sendBtn'); if(!btn) return;
   if(_msgState.streaming){
-    _setSendBtnMode(btn, t.value.trim() ? 'send' : 'stop');   // 流式：有输入=发送（入队），无输入=停止
+    _setSendBtnMode(btn, t.value.trim() ? 'send' : 'stop');   // 流式：有输入=发送本轮补充，无输入=停止
   } else {
     btn.disabled=!t.value.trim() && _pendingAttachments.length===0;
   }
@@ -412,14 +412,13 @@ function sendChat(){
     if(window.slashClearChip) window.slashClearChip();
   }
   if(!text && _pendingAttachments.length===0) return;
-  genBarReset(currentSession);   // 新的一轮：清掉上一轮 done 终态，状态条重新可用
+  if (!_msgState.streaming) genBarReset(currentSession);
   ta.value=''; ta.style.height='auto'; if(typeof _syncInputHasText==='function') _syncInputHasText();   // 清空后麦必须立刻回来（这条路径不走 autoResize）
   var btn=document.getElementById('sendBtn'); if(btn && !_msgState.streaming) btn.disabled=true;
   if(text.charAt(0)==='/'){ handleSlashCommand(text); return; }
   // 圆桌讨论模式
   if(_rtState.active && currentSession===_rtState.sessionId){ rtSend(text); window.panelClearSentDraft?.(currentSession); return; }
-  // The durable queue accepts follow-up turns; only its persisted response confirms receipt.
-  sendRaw(text, {fromComposer:true});
+  sendRaw(text, {fromComposer:true, delivery:'auto'});
 }
 
 /* 真实发送：流式对话（SSE / XHR 降级） */

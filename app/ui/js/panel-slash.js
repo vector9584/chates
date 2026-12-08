@@ -17,24 +17,35 @@
    *       opt =参数可选，选中后也进 chip，但 chip 里直接回车就是只发命令本身
    *       pick=就地选单
    * 注意 opt 也会进 chip（历史如此）。要「选了就跑、不问参数」只能用 none。 */
-  var CMDS = [
-    { n: 'new',         d: '新建会话',                 a: '[标题]',    k: 'opt'  },
-    { n: 'title',       d: '重命名当前会话',            a: '新标题',     k: 'chip' },
-    { n: 'model',       d: '切换模型（就地选）',         a: '',          k: 'pick' },
-    { n: 'personality', d: '换表达风格（就地选）',       a: '',          k: 'pick' },
-    { n: 'plan',        d: '让 AI 先出计划',            a: '要规划什么',  k: 'chip' },
-    { n: 'queue',       d: '排一条消息进队列',           a: '消息内容',    k: 'chip' },
-    { n: 'steer',       d: '补充要求，插到队首',          a: '补充要求',    k: 'chip' },
-    { n: 'goal',        d: '设定跨回合目标',            a: '目标',       k: 'chip' },
-    { n: 'compress',    d: '压缩上下文（点会话头 % 出预览·压掉的原文留档可翻）', a: '', k: 'none' },
-    { n: 'stop',        d: '停止当前回合',              a: '',          k: 'none' },
-    { n: 'interrupt',   d: '同 /stop',                 a: '',          k: 'none' },
-    { n: 'usage',       d: '用量与花费',                a: '',          k: 'none' },
-    { n: 'status',      d: '总览',                     a: '',          k: 'none' },
-    { n: 'help',        d: '命令帮助',                  a: '',          k: 'none' }
+  var groups = [
+    {title: '当前任务', entries: [
+      ['goal', '长期目标', '设定跨回合目标，可查看、暂停和继续', '目标', 'chip', '◎'],
+      ['plan', '只做计划', '生成待审阅的方案，本轮禁用执行工具', '要规划什么', 'chip', '☷'],
+      ['steer', '补充当前回合', '合并到当前气泡，下一次模型请求读取补充', '补充要求', 'chip', '↪'],
+      ['queue', '排队发送', '等当前回合结束，单独排队执行', '下一条消息', 'chip', '≡'],
+      ['stop', '停止当前回合', '取消正在执行的这一轮', '', 'none', '■', ['interrupt']]
+    ]},
+    {title: '会话与设置', entries: [
+      ['new', '新建会话', '设置会话名称与归类', '', 'none', '＋'],
+      ['title', '名称与归类', '编辑当前会话，也可输入 /title 新名称', '', 'none', '✎'],
+      ['compress', '压缩上下文', '早段以摘要替换，保留近期消息及归档原文', '', 'none', '⇲', ['compact']],
+      ['model', '切换模型', '为当前会话选择模型', '', 'none', '◈', ['provider']],
+      ['personality', '表达风格', '设置当前会话的表达方式', '', 'none', '◌']
+    ]},
+    {title: '查看与帮助', entries: [
+      ['usage', '会话用量', '查看模型返回的用量与上下文估算', '', 'none', '↗', ['insights']],
+      ['status', '运行状态', '查看服务与当前任务状态', '', 'none', '◉'],
+      ['help', '命令帮助', '查看命令与参数', '', 'none', '?']
+    ]}
   ];
+  var CMDS = groups.flatMap(function (g) {
+    return g.entries.map(function ([n, title, d, a, k, ico, aliases]) {
+      return {n, title, d, a, k, ico, aliases: aliases || [], group: g.title};
+    });
+  });
   window.SLASH_COMMANDS = CMDS;
-  function byName(n) { for (var i = 0; i < CMDS.length; i++) if (CMDS[i].n === n) return CMDS[i]; return null; }
+  function byName(n) { return CMDS.find(function(c) { return c.n === n || c.aliases.includes(n); }); }
+  window.panelSlashName = function(n) { return byName(n)?.n || n; };
 
   var pop = null, items = [], sel = 0, chipBar = null, chipEl = null;
   window.__slashPending = null;
@@ -148,27 +159,7 @@
   function pick(i) {
     var c = items[i]; if (!c) return;
     hidePop();
-    var t = ta();
-
-    if (c.k === 'pick') {
-      if (t) { t.value = ''; t.style.height = 'auto'; }
-      if (c.n === 'model') { window.openMini && window.openMini(document.getElementById('btnModel'), 'model'); return; }
-      window.handleSlashCommand('/' + c.n);
-      return;
-    }
-    if (c.k === 'none') {
-      if (t) { t.value = ''; t.style.height = 'auto'; }
-      window.handleSlashCommand('/' + c.n);
-      return;
-    }
-    if (c.k === 'chip') {
-      if (t) { t.value = ''; t.style.height = 'auto'; }
-      setChip(c.n);
-      return;
-    }
-    /* opt：选中后进 chip，参数可留空（chip 里直接回车 = 只发命令本身） */
-    if (t) { t.value = ''; t.style.height = 'auto'; }
-    setChip(c.n);
+    window.slashInsert(c.n, true);
   }
 
   /* ── 输入联动 ───────────────────────────────────────────── */
@@ -176,6 +167,7 @@
     var t = ta(); if (!t) return;
     var v = t.value;
     if (window.__slashPending) { hidePop(); return; }     // chip 模式不再弹候选
+    if (/^\/\S+\s/.test(v)) { hidePop(); return; }
     /* 只要行首是 /，就弹候选。
        旧版正则 /^\/([a-z]*)$/ 要求整框只有一个 /词，用户「先打了一堆字、再把光标
        挪到最前面补 /」时 value 变成 "/一堆中文"，正则不匹配 → 浮层不弹（2026-11-11 报的）。
@@ -221,63 +213,27 @@
     });
   }
 
-  /* ── 快捷指令面板（喂给 index.html 的 buildMiniPopupBody('quick')）─────
-   * 结构必须是 {title, commands:[{ico,title,sub,cmd}]}：
-   * 消费方 6181 行写的是 g.title + g.commands.forEach + c.title/c.cmd/c.ico。
-   * 旧版这里返回的是 {name, items:[{label,desc,run}]}，g.commands 为 undefined，
-   * forEach 直接抛 TypeError → 弹窗根本不渲染 → 用户看到的就是「快捷指令按钮点不动」
-   * （2026-11-11 报的）。cmd 里存 '/'+名字，pickQuick 会转给 slashInsert。 */
-  function quickGroups() {
-    return [{
-      title: '斜杠命令',
-      commands: CMDS.map(function (c) {
-        return {
-          ico: c.k === 'pick' ? '◧' : (c.k === 'none' ? '⚡' : '⌘'),
-          title: '/' + c.n + (c.a ? ' ' + c.a : ''),
-          sub: c.d,
-          cmd: '/' + c.n
-        };
-      })
-    }];
-  }
-
-  /* 供 index.html 的 pickQuick() 调用：按命令种类走和候选浮层完全一样的分支，
-     不再直接 handleSlashCommand('/model')（那条会跳模型配置页）。 */
-  window.slashInsert = function (name) {
-    name = String(name || '').replace(/^\//, '').split(/\s/)[0];
-    var c = byName(name);
+  window.slashInsert = function (name, fromCompletion) {
+    var c = byName(String(name || '').replace(/^\//, '').toLowerCase());
     if (!c) return false;
     var t = ta();
-    if (c.k === 'pick') {
-      if (t) { t.value = ''; t.style.height = 'auto'; }
-      if (c.n === 'model') { window.openMini && window.openMini(document.getElementById('btnModel'), 'model'); return true; }
-      window.handleSlashCommand('/' + c.n);
-      return true;
-    }
+    if (fromCompletion && t) { t.value = ''; t.style.height = 'auto'; }
     if (c.k === 'none') {
-      if (t) { t.value = ''; t.style.height = 'auto'; }
-      window.handleSlashCommand('/' + c.n);
-      return true;
+      window.handleSlashCommand('/' + c.n, {keepDraft: !fromCompletion});
+    } else {
+      setChip(c.n);
     }
-    if (t) { t.value = ''; t.style.height = 'auto'; }
-    setChip(c.n);
     return true;
   };
 
-  function boot() {
-    bind();
-    if (!window.PV || !Array.isArray(window.PV.quickGroups)) return;
-    /* 幂等：boot 会被调用两次（DOMContentLoaded + 1500ms 兜底），
-       旧版每次都 concat 一份，组数越滚越多。现在先剔掉旧的那组再放新的。 */
-    var rest = window.PV.quickGroups.filter(function (x) {
-      return x && x.title !== '斜杠命令' && x.name !== '斜杠命令';
-    });
-    window.PV.quickGroups = quickGroups().concat(rest);
-  }
-  window.slashBoot = boot;
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { setTimeout(boot, 300); });
-  else setTimeout(boot, 300);
-  setTimeout(boot, 1500);   // PV.quickGroups 由 panel-workspace-ui.js 后置填充，补一次
+  if (window.PV) window.PV.quickGroups = groups.map(function(g) {
+    return {title:g.title, commands:CMDS.filter(c => c.group === g.title).map(c => ({
+      ico:c.ico, title:c.title, sub:c.d, cmd:'/' + c.n,
+    }))};
+  });
+  window.slashBoot = bind;
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
+  else bind();
 })();
 
 
@@ -296,7 +252,6 @@
     if (typeof window.toast === 'function') return window.toast(msg);
     console.log('[slash]', msg);
   }
-  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
   function api(path, method, body) {
     if (typeof window.api === 'function') return window.api(path, method || 'GET', body);
@@ -346,7 +301,6 @@
       });
       html += '</div>';
       html += '<div class="stt-actions">'
-            + '<button type="button" class="btn sm" onclick="slashRun.queue()">查看队列</button>'
             + '<button type="button" class="btn sm" onclick="slashRun.modelPick()">切换模型</button></div>';
       if (window.ui && ui.modal) ui.modal({ title: '运行状态', body: html, width: 460 });
       else toast(html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
@@ -356,75 +310,9 @@
   }
 
   /* ─────────────── /queue：真队列，可取消/重试/标已阅 ─────────────── */
-  var Q_STATUS = {
-    pending: ['等待', '#c99a2e'], running: ['执行中', '#3b82f6'],
-    done: ['完成', '#2ea36b'], failed: ['失败', '#d94a4a'],
-    interrupted: ['被打断', '#c9722e'], cancelled: ['已取消', '#8a8a8a']
-  };
-
   function queue(arg) {
-    var all = arg === 'all' || arg === '全部';
-    var q = '/api/chat/queue?limit=20' + (all ? '&all=1' : '&session_id=' + encodeURIComponent(sid()));
-    api(q).then(function (r) {
-      var jobs = (r && r.jobs) || [];
-      if (!jobs.length) {
-        toast(all ? '队列是空的' : '当前会话没有排队消息');
-        return;
-      }
-      jobs.sort(function (a, b) { return (b.created_at || 0) - (a.created_at || 0); });
-      var html = '<div class="q-list">';
-      jobs.forEach(function (j) {
-        var s = Q_STATUS[j.status] || [j.status, '#888'];
-        var head = '';
-        try { head = (j.payload && j.payload.message) || ''; } catch (e) {}
-        head = String(head).replace(/\s+/g, ' ').slice(0, 70);
-        var when = j.created_at ? new Date(j.created_at).toLocaleTimeString('zh-CN', { hour12: false }) : '';
-        var acts = '';
-        if (j.status === 'pending' || j.status === 'running') {
-          acts += '<button type="button" class="q-btn" onclick="slashRun.queueAct(\'' + esc(j.id) + '\',\'cancel\')">取消</button>';
-        }
-        if (j.status === 'failed' || j.status === 'interrupted') {
-          acts += '<button type="button" class="q-btn" onclick="slashRun.queueAct(\'' + esc(j.id) + '\',\'retry\')">重试</button>';
-          acts += '<button type="button" class="q-btn" onclick="slashRun.queueAct(\'' + esc(j.id) + '\',\'resolve\')">已阅</button>';
-        }
-        if (j.status === 'done') {
-          acts += '<button type="button" class="q-btn" onclick="slashRun.queueAct(\'' + esc(j.id) + '\',\'retry\')">再发一次</button>';
-        }
-        html += '<div class="q-row">'
-              + '<span class="q-dot" style="background:' + s[1] + '"></span>'
-              + '<div class="q-main"><div class="q-t">' + esc(head || '(空)') + '</div>'
-              + '<div class="q-m">' + esc(s[0]) + (when ? ' · ' + when : '')
-              + (all && j.session_id ? ' · ' + esc(String(j.session_id).slice(0, 8)) : '') + '</div></div>'
-              + '<div class="q-acts">' + acts + '</div></div>';
-      });
-      html += '</div>';
-      html += '<div class="q-foot">'
-            + '<button type="button" class="btn sm" onclick="slashRun.queue(\'' + (all ? '' : 'all') + '\')">'
-            + (all ? '只看当前会话' : '看全部会话') + '</button></div>';
-      if (window.ui && ui.modal) ui.modal({ title: '消息队列（' + jobs.length + '）', body: html, width: 560 });
-    }).catch(function (e) {
-      toast('取队列失败：' + (e && e.message ? e.message : e));
-    });
-  }
-
-  function queueAct(id, action) {
-    var p;
-    if (action === 'retry') {
-      api('/api/chat/queue/' + id).then(function (j) {
-        if (!j || !j.payload) throw new Error('取不到原消息');
-        return api('/api/chat/queue', 'POST', {
-          session_id: j.session_id, request_id: 'r-' + Date.now().toString(36),
-          message: j.payload.message
-        });
-      }).then(function () { toast('已重新入队'); closeModal(); queue(); })
-        .catch(function (e) { toast('重试失败：' + (e && e.message ? e.message : e)); });
-      return;
-    }
-    p = api('/api/chat/queue/' + id + '/' + action, 'POST', {});
-    p.then(function () {
-      toast(action === 'cancel' ? '已取消' : '已标记已阅');
-      closeModal(); queue();
-    }).catch(function (e) { toast('操作失败：' + (e && e.message ? e.message : e)); });
+    if (!arg) return window.slashInsert('/queue');
+    return window.sendRaw(arg, {fromComposer:true, command:'/queue'});
   }
 
   function closeModal() {
@@ -438,50 +326,77 @@
     if (m && !m.hidden && typeof window.closeMini === 'function') window.closeMini();
   }
 
-  /* ─────────────── /steer：能做的极限，说清楚 ─────────────── */
   function steer(arg) {
-    if (!arg) throw new Error('用法：/steer <补充要求>（中止当前回合并按这条重来）');
-    var streaming = !!(window._msgState && window._msgState.streaming);
-    var lastQ = '';
-    var nodes = document.querySelectorAll('#chatBody .msg.user .msg-bubble');
-    if (nodes.length) lastQ = (nodes[nodes.length - 1].innerText || '').replace(/^你\s*/, '').trim();
-    if (streaming && typeof window.chatStop === 'function') {
-      window.chatStop();
-      sleep(200).then(function () {
-        window.sendRaw(lastQ ? (lastQ + '\n\n【中途补充】' + arg) : arg);
-        toast('已中止并用补充要求重发');
-      });
-    } else {
-      window.sendRaw(lastQ ? (lastQ + '\n\n【中途补充】' + arg) : arg);
-      toast('当前没有在跑的回合，已按补充要求直接发送');
-    }
+    if (!arg) return window.slashInsert('/steer');
+    return window.sendRaw(arg, {fromComposer: true, delivery: 'steer', command: '/steer'});
   }
 
-  /* ─────────────── /goal：持久目标，气泡不脏 ─────────────── */
-  var GKEY = 'panel_goal';
-  function goalGet() { try { return localStorage.getItem(GKEY) || ''; } catch (e) { return ''; } }
-  function goalSet(v) { try { localStorage.setItem(GKEY, v); } catch (e) {} }
+  async function usage(arg) {
+    if (arg && !['all', '全部'].includes(arg)) throw Error('用法：/usage [all]');
+    if (!sid() || arg) { window.switchPage('usage'); return; }
+    var session = sid();
+    var r = await api('/api/sessions/' + encodeURIComponent(session) + '/usage');
+    if (!r?.ok) throw Error(r?.error || '会话用量暂不可用');
+    if (sid() !== session) return;
+    var last = r.last_usage || {};
+    var number = n => Number.isFinite(n) ? n.toLocaleString('zh-CN') : '未报告';
+    var row = (label, value) => '<p>' + esc(label) + '　<b>' + esc(value) + '</b></p>';
+    var body = row('上次请求输入', number(last.prompt_tokens))
+      + row('上次请求输出', number(last.completion_tokens))
+      + row('上次请求总量', number(last.total_tokens))
+      + row('会话上下文估算', number(r.usage.conversation ?? r.usage.total))
+      + '<p>单位为 Token。请求用量来自网关回执，上下文估算不用于计费。</p>'
+      + '<button type="button" class="btn sm" data-all-usage>查看全局用量与费用</button>';
+    ui.modal({title:'会话用量', body, width:460});
+    document.querySelector('.uikit-backdrop [data-all-usage]').onclick = function () { closeModal(); window.switchPage('usage'); };
+  }
 
-  function goal(arg) {
-    var a = (arg || '').trim();
-    if (!a || a === 'status' || a === '查看') {
-      var g = goalGet();
-      var html = g
-        ? '<div class="goal-box"><div class="goal-lab">当前长期目标</div><div class="goal-txt">' + esc(g) + '</div>'
-          + '<div class="goal-hint">之后的每条消息都会自动带上这个目标（气泡里不显示）。</div></div>'
-          + '<div class="stt-actions"><button type="button" class="btn sm danger" onclick="slashRun.goal(\'clear\')">清除目标</button></div>'
-        : '<div class="goal-box empty">还没有设目标。<br>用法：<code>/goal 三周内把面板命令体系做完</code></div>';
-      if (window.ui && ui.modal) ui.modal({ title: '长期目标', body: html, width: 440 });
-      return;
-    }
-    if (a === 'clear' || a === '清除') {
-      goalSet('');
+  function help() {
+    var sections = [...new Set(window.SLASH_COMMANDS.map(c => c.group))];
+    var body = sections.map(group => '<p><b>' + esc(group) + '</b></p><dl>' + window.SLASH_COMMANDS.filter(c => c.group === group)
+      .map(c => '<dt><b>/' + esc(c.n) + '</b> ' + esc(c.a) + '</dt><dd>' + esc(c.d) + '</dd>').join('') + '</dl>').join('');
+    ui.modal({title:'快捷指令帮助', body, width:520});
+  }
+
+  async function goal(arg) {
+    var text = (arg || '').trim();
+    var action = text.toLowerCase();
+    if (action === 'resume' || action === '继续') {
       closeModal();
-      toast('已清除长期目标');
+      return window.sendRaw('/goal resume', {fromComposer: true, goal: {action: 'resume'}});
+    }
+    if (action === 'pause' || action === '暂停') {
+      closeModal();
+      return window.chatStop({goalOnly: true});
+    }
+    if (!text || ['status', '查看', 'clear', '清除'].includes(action)) {
+      var sessionId = sid();
+      var clearing = action === 'clear' || action === '清除';
+      if (clearing && !sessionId) throw Error('当前会话没有目标');
+      var state = sessionId ? await window.panelGoalState(sessionId, clearing) : {status: 'none'};
+      if (sid() !== sessionId) return;
+      if (clearing) { closeModal(); toast('已清除当前会话的目标'); return; }
+      var label = {active: state.running ? '进行中' : '待恢复', paused: '已暂停', done: '已完成'}[state.status];
+      var html = label
+        ? '<div class="goal-box"><div class="goal-lab">' + esc(label) + ' · ' + esc(String(state.turns_used)) + '/' + esc(String(state.max_turns)) + ' 轮</div>'
+          + '<div class="goal-txt">' + esc(state.goal) + '</div>'
+          + (state.reason ? '<div class="goal-hint">' + esc(state.reason) + '</div>' : '') + '</div>'
+          + '<div class="stt-actions">' + (state.running
+            ? '<button type="button" class="btn sm" data-goal="pause">暂停</button>'
+            : (state.status !== 'done' ? '<button type="button" class="btn sm" data-goal="resume">继续</button>' : '')
+              + '<button type="button" class="btn sm danger" data-goal="clear">清除目标</button>') + '</div>'
+        : '<div class="goal-box empty">当前会话没有目标。输入 /goal 和目标内容即可开始。</div>';
+      if (window.ui && ui.modal) {
+        ui.modal({title: '长期目标', body: html, width: 440});
+        document.querySelectorAll('.uikit-backdrop [data-goal]').forEach(function (button) {
+          button.onclick = function () { if (sid() === sessionId) goal(button.dataset.goal).catch(function(e) { toast(e.message); }); };
+        });
+      }
       return;
     }
-    goalSet(a);
-    toast('目标已设定，后续每轮自动带上');
+    if (text.startsWith('-- ')) text = text.slice(3).trim();
+    if (!text || text.length > 16000) throw Error('目标需填写且最多 16000 字');
+    return window.sendRaw(text, {fromComposer: true, goal: {action: 'start', text: text}});
   }
 
   function modelPick() {
@@ -491,8 +406,7 @@
   }
 
   window.slashRun = {
-    status: status, queue: queue, queueAct: queueAct,
-    steer: steer, goal: goal, modelPick: modelPick,
-    goalGet: goalGet
+    status: status, queue: queue,
+    steer: steer, goal: goal, usage: usage, help: help, modelPick: modelPick
   };
 })();

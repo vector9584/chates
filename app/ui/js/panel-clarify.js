@@ -81,8 +81,12 @@
      代价是万一提交真失败，这张卡在本页不再自动冒出（用户点「重新提交」仍然能发），
      这比无限刷屏正确 —— 刷屏会让用户以为程序坏了，而且真的点不中。 */
   var submittedMem = Object.create(null);
-  function markSubmitted(id) { try { if (id) submittedMem[id] = 1; } catch (e) {} }
   function isSubmitted(id) { return !!(id && submittedMem[id]); }
+  function claimSubmission(id) {
+    if (!id || isSubmitted(id) || serverAnswered[id]) return false;
+    submittedMem[id] = 1;
+    return true;
+  }
 
   /* 2026-12-04 主人：「如果没选，来回切换会话或刷新页面，那个询问卡片又出现重复的了」。
      并发渲染锁：刷新/切会话时 ask() 可能几乎同时被调多次（队列快照 + 事件流 + 快照恢复），
@@ -554,8 +558,6 @@
           if (hint) { hint.textContent = '还有 ' + missing + ' 题没答'; hint.classList.add('is-error'); }
           return;
         }
-        btn.disabled = true;
-        if (hint) { hint.textContent = '提交中…'; hint.classList.remove('is-error'); }
         var vals = [];
         for (var k = 0; k < total; k++) vals.push(st.answers[k]);
         submitGroup(box, clarify.clarify_id, JSON.stringify({ answers: vals }));
@@ -578,8 +580,11 @@
      第 252 行调用它时抛 ReferenceError，按钮就永远停在「提交中…」。
      现在补回来，并加超时与可见的错误提示。 */
   function submitGroup(box, clarifyId, payload) {
-    markSubmitted(clarifyId);
-    /* 2026-12-06：发起只写草稿，不写「已答」（已答只认服务端） */
+    if (!claimSubmission(clarifyId)) return;
+    var button = box.querySelector('.pwc-group-submit');
+    var status = box.querySelector('.pwc-group-hint');
+    if (button) button.disabled = true;
+    if (status) { status.textContent = '提交中…'; status.classList.remove('is-error'); }
     var headers = { 'Content-Type': 'application/json' };
     try { if (typeof monitorToken !== 'undefined' && monitorToken) headers['X-Monitor-Token'] = monitorToken; } catch (e) {}
 
@@ -597,11 +602,10 @@
     };
 
     /* 25 秒没回来就当失败，不让按钮永远转着 */
-    var ctl = null, timedOut = false;
+    var ctl = null, timer = null, timedOut = false;
     try {
       ctl = new AbortController();
-      setTimeout(function () {
-        if (!box.isConnected) return;
+      timer = setTimeout(function () {
         timedOut = true;
         try { ctl.abort(); } catch (e) {}
         fail('超时');
@@ -639,6 +643,8 @@
     }).catch(function (e) {
       if (timedOut) return;
       fail((e && e.message) ? e.message : String(e));
+    }).finally(function () {
+      clearTimeout(timer);
     });
   }
 
@@ -772,19 +778,10 @@
   }
 
   function submit(card, body) {
+    if (!claimSubmission(body && body.clarify_id)) return;
     var btn = card.querySelector('.pw-clarify-submit');
     if (btn) { btn.disabled = true; btn.textContent = '提交中…'; }
-    /* 2026-12-04：**发起即登记**。以前只在成功回调里 rememberAnswered，
-       失败路径什么都不记 → 队列快照把同一张卡一遍遍重建。
-       2026-12-06 改：发起时只标记「提交中」，不写「已答」——已答只有服务端说了算。
-       本页防重复提交靠 markSubmitted（内存），刷新后由服务端恢复。 */
-    markSubmitted(body && body.clarify_id);
-    /* 2026-12-04 主人第三次反馈「选完之后选项面板还会出来」。
-       真因：发起时就 rememberAnswered 了，但**成功回调才 finishCard 删卡**。
-       一旦提交失败（网络抖动 / 网关超时 / 非 409 错误），
-       卡片就停在「重新提交」状态留在屏幕上 —— 而记账已经写了，
-       队列快照认为这卡答过了不再补推，这张卡就永远删不掉、永远挂在那儿。
-       修：失败路径把记账撤回，让状态回到「未答」，卡片要么能重试成功、要么被快照正常处理。 */
+    // Release the submission lock on failure so the user can retry.
     var _unrecord = function () {
       try {
         var id = body && body.clarify_id;
@@ -803,12 +800,14 @@
       return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, body: j }; });
     }).then(function (res) {
       if (res.ok && res.body && res.body.ok !== false) {
+        rememberAnswered(body.clarify_id);
         var shown = Array.isArray(body.response) ? body.response.join('、') : String(body.response || '');
         finishCard(card, shown);
         scrollToBottom();
       } else if (res.status === 409 || (res.body && res.body.already)) {
         /* 2026-12-03：网关说这张卡已经不存在（重复提交 / 超时 / 网关重启），
            再点也不会有结果 —— 就地收掉，否则快照每 4 秒把它补回来，看起来永远去不掉。 */
+        rememberAnswered(body.clarify_id);
         finishCard(card, '已处理');
         scrollToBottom();
       } else {
@@ -904,10 +903,11 @@
     if (!shownBody && !docCache) return;
     // 同一个 clarify 重复推送（重连/回放/队列每 4 秒扫描）只渲染一次。
     // 2026-12-04：单题卡和组卡片两种节点都要查，少查一种就会无限叠加。
-    var _dup = '.pw-clarify[data-clarify-id="' + clarify.clarify_id + '"],' +
-               '.pw-clarify-group[data-clarify-id="' + clarify.clarify_id + '"]';
-    if ((shownBody || docCache).querySelector(_dup)) { return; }
-    if (existsAnywhere(clarify.clarify_id)) return;
+    var cardId = CSS.escape(String(clarify.clarify_id));
+    var duplicate = '.pw-clarify[data-clarify-id="' + cardId + '"],' +
+                    '.pw-clarify-group[data-clarify-id="' + cardId + '"]';
+    // The current session can also have a card waiting off DOM for its bubble.
+    if (docCache?.querySelector(duplicate)) return;
 
     /* 2026-12-04 第四道拦截：并发渲染锁。
        刷新/切会话时队列快照 + 事件流 + 快照恢复可能几乎同时触发 ask()，

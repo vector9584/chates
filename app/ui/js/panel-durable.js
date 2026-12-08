@@ -91,6 +91,7 @@
       updateSend();return;
     }
     if(packet.status)state.status=packet.status;
+    if (packet.steering) state.cb.onSteering?.(packet.steering);
     for(const p of packet.events||[]){
       if(p.delta){state.text+=p.delta;state.cb.onDelta?.(p.delta);}
       if(p.reasoning){state.reasoning+=p.reasoning;state.cb.onReasoning?.(p.reasoning);}
@@ -148,17 +149,32 @@
     }
   }
   async function submit(payload, cb) {
-    // 2026-11-12：前面那条还挂着一张没人答的确认卡时，新消息会排在它后面一直发不出去。
-    // 用户既然发了新消息，就把卡片按「跳过」结掉，让阻塞的线程先收尾。
-    try{if(typeof window.pwClarifyDismissPending==='function')window.pwClarifyDismissPending(undefined,payload.session_id);}catch(e){}
     const id=payload.request_id,existing=subscriptions.get(id);
     if(existing)return;
     const state={id,sid:payload.session_id,cb,text:'',reasoning:'',seq:0,status:'pending',finished:false,failures:0};
     subscriptions.set(id,state);
-    try{window.genBarReset?.(state.sid);}catch{}
+    if (!payload.delivery && !sessionBusy(state.sid)) {try{window.genBarReset?.(state.sid);}catch{}}
     try{
       const result=await request('/api/chat/queue','POST',payload);
-      forgetAccepted(id);state.status=result.job.status;
+      forgetAccepted(id);
+      if (result.steered) {
+        subscriptions.delete(id);
+        views.delete(id);
+        const entry = result.steering;
+        const target = views.get(result.turn_id);
+        if (target) {
+          mergeSteering(target, entry);
+          renderSteering(target);
+        } else if (entry.status === 'undelivered') {
+          restoreUnsent(payload);
+          toast('本轮未收到补充，可用 /queue 重发');
+        }
+        refreshQueue(); updateSend();
+        return;
+      }
+      const view = views.get(id);
+      if (view) view.awaitingDelivery = false;
+      state.status=result.job.status;
       cb.onAccepted?.(result.job);
       refreshQueue();subscribe(state);
       /* 2026-11-18（用户手机实测「一直在排队」）：POST 返回 202 只代表服务端接下了这条，
@@ -184,16 +200,31 @@
       }, 20000);
     }catch(e){
       subscriptions.delete(id);
-      _tabStreaming[state.sid]=false;renderSessionTabs();updateSend();
+      _tabStreaming[state.sid]=[...subscriptions.values()].some(s=>s.sid===state.sid&&!s.finished);renderSessionTabs();updateSend();
       // Uncertain network result stays in the browser outbox and is retried with the same ID.
-      if(!e.status||e.status>=500){cb.onInfo?.('暂时无法确认接收，消息已保存在本机，连接恢复后会继续核对。');pendingCallbacks.set(id,cb);}
-      else{try{forget(id);}catch{}cb.onError?.(e.message);cb.onDone?.(false);restoreUnsent(payload);}
+      if(!e.status||e.status>=500){
+        if (payload.delivery) toast('暂时无法确认接收，连接恢复后会核对这条消息');
+        else cb.onInfo?.('暂时无法确认接收，消息已保存在本机，连接恢复后会继续核对。');
+        pendingCallbacks.set(id,cb);
+      } else {
+        try{forget(id);}catch{}
+        if (payload.delivery) {views.delete(id);toast(e.message);}
+        else {cb.onError?.(e.message);cb.onDone?.(false);}
+        restoreUnsent(payload);
+      }
       refreshQueue();
     }
   }
   function restoreUnsent(payload){
-    const sid=payload.session_id,text=typeof payload.message==='string'?payload.message:payload.message?.text||'';
-    const draft=getDraft(sid);if(!draft.text&&!(draft.attachments||[]).length){markDraftEdit(sid);saveLocal(sid,{...draft,text,dirty:true,sentClear:false,local_updated_at:Date.now()});if(sid===currentSession)restoreDraft(sid);else syncDraft(sid);}
+    const sid=payload.session_id;
+    const original=typeof payload.message==='string'?payload.message:payload.message?.text||'';
+    const text=payload.goal?.action==='start'?'/goal -- '+payload.goal.text:payload.plan?'/plan '+original:payload.delivery==='steer'?'/steer '+original:original;
+    const message=payload.message;
+    const attachments=[
+      ...(message?.images||[]).map(url=>({url,type:'image/*',name:'图片'})),
+      ...(message?.files||[]).map((url,i)=>({url,type:'application/octet-stream',name:message.file_names?.[i]||'附件'})),
+    ];
+    const draft=getDraft(sid);if(!draft.text&&!(draft.attachments||[]).length){markDraftEdit(sid);saveLocal(sid,{...draft,text,attachments,dirty:true,sentClear:false,local_updated_at:Date.now()});if(sid===currentSession)restoreDraft(sid);else syncDraft(sid);}
   }
   window.streamChat=function(payload,cb){
     /* 思考强度兜底（2026-11-21）：本函数覆盖了 compose.js 的同名实现，是所有发送的
@@ -213,11 +244,17 @@
   };
   // Legacy fallback functions used by older integrations now enter the same queue.
   window.streamChatSSE=window.streamChat;window.streamChatXhr=window.streamChat;
-  window.chatStop=async function(){
+  window.chatStop=async function(opts){
     try{
-      const running=jobs.find(j=>j.session_id===currentSession&&j.status==='running')||[...subscriptions.values()].find(s=>s.sid===currentSession&&s.status==='running');
+      const sid = currentSession;
+      const matches = job => job.session_id === sid && (!opts?.goalOnly || job.goal_action);
+      const running = opts?.goalOnly
+        ? (await request('/api/chat/queue?session_id=' + encodeURIComponent(sid))).jobs.find(matches)
+        : jobs.find(j=>matches(j)&&j.status==='running')||[...subscriptions.values()].find(s=>s.sid===sid&&s.status==='running');
+      if (opts?.goalOnly && !running) { toast('当前没有正在执行或排队的目标'); return; }
       if(running)await request('/api/chat/queue/'+running.id+'/cancel','POST',{});
       else await request('/api/chat/stop','POST',{session_id:currentSession});
+      if (opts?.goalOnly) toast('已请求暂停当前目标');
       refreshQueue();
     }catch(e){toast('停止未确认：'+e.message);}
     /* 2026-12-04 主人：「会话中断的时候，那个卡片就不会消失」。
@@ -368,7 +405,7 @@
     const runJob=mine.find(j=>j.status==='running');
     const pend=mine.filter(j=>j.status==='pending');
     const known=new Set(jobs.map(j=>j.id));
-    const _locals=[...views.values()].filter(v=>v.sid===currentSession&&!terminal.has(v.status)&&!known.has(v.id));
+    const _locals=[...views.values()].filter(v=>v.sid===currentSession&&!v.awaitingDelivery&&!terminal.has(v.status)&&!known.has(v.id));
     const localRun=_locals.find(v=>v.status==='running');
     const localPend=_locals.filter(v=>v.status!=='running');
     const runId=runJob?runJob.id:(localRun?localRun.id:null);
@@ -382,7 +419,7 @@
     const runObj=runJob||(localRun?{id:localRun.id,session_id:localRun.sid,message:localRun.message,status:'running'}:null);
     /* 先补订阅气泡，再补占位：顺序反了 renderTurn 只补助手侧，用户侧会停在占位壳上 */
     for(const st of subscriptions.values()){
-      if(st.finished||st.sid!==currentSession)continue;
+      if(st.finished||st.sid!==currentSession||views.get(st.id)?.awaitingDelivery)continue;
       const v=views.get(st.id);if(!v)continue;
       const node=document.querySelector('.msg.assistant[data-request-id="'+v.id+'"]');
       const unode=document.querySelector('.msg.user[data-request-id="'+v.id+'"]');
@@ -509,7 +546,7 @@
       if(acceptedOutbox.has(p.request_id)){forgetAccepted(p.request_id);continue;}
       if(subscriptions.has(p.request_id))continue;
       // After reload, the normal session sync renders the authoritative messages.
-      let view=views.get(p.request_id);if(!view){view={id:p.request_id,sid:p.session_id,message:p.message,created_at:Date.now(),text:'',reasoning:'',tools:[],status:'pending'};views.set(view.id,view);}
+      let view=views.get(p.request_id);if(!view){view={id:p.request_id,sid:p.session_id,message:p.message,created_at:Date.now(),text:'',reasoning:'',tools:[],status:'pending',awaitingDelivery:!!p.delivery};views.set(view.id,view);}
       const cb=pendingCallbacks.get(p.request_id)||callbacks(view);
       pendingCallbacks.delete(p.request_id);await submit(p,cb);
     }
@@ -577,7 +614,7 @@
            顺序必须是「先补画、再补占位」：反过来的话 renderTurn 看见占位气泡已经占了
            user 这一侧，就只补助手气泡，用户侧永远停在没有复制/引用按钮的占位壳上。 */
         for(const st of subscriptions.values()){
-          if(st.finished||st.sid!==currentSession)continue;
+          if(st.finished||st.sid!==currentSession||views.get(st.id)?.awaitingDelivery)continue;
           const v=views.get(st.id);if(!v)continue;
           const node=document.querySelector('.msg.assistant[data-request-id="'+v.id+'"]');
           const sb=node&&node.querySelector('.msg-statusbar');
@@ -818,6 +855,42 @@
   }
   // 兼容旧调用点：折叠状态已由 ToolUI 自己维护，这里不再收集第二份。
   window.__durableToolState={save(){}};
+  function mergeSteering(view, entry) {
+    view.steering ||= {};
+    const previous = view.steering[entry.id];
+    if (previous?.status === 'applied' || (previous?.status === 'undelivered' && entry.status === 'pending')) return;
+    view.steering[entry.id] = entry;
+  }
+
+  function renderSteering(view) {
+    if (view.sid !== currentSession || _channelViewActive) return;
+    const entries = Object.values(view.steering || {}).sort((a,b) => a.at - b.at);
+    if (!entries.length) return;
+    const bubble = document.querySelector('#chatBody .msg.user[data-request-id="' + CSS.escape(view.id) + '"] .msg-bubble');
+    if (!bubble) return;
+    const signature = JSON.stringify(entries);
+    const previous = bubble.querySelector('.turn-steering');
+    if (previous?.dataset.signature === signature && previous.querySelector(':scope > .turn-steering-original')) return;
+    const original = document.createElement('div');
+    const originalItem = previous?.querySelector('.turn-steering-original') || bubble.querySelector(':scope > .turn-steering-original');
+    if (originalItem) {
+      original.innerHTML = originalItem.innerHTML;
+    } else {
+      for (const child of [...bubble.childNodes]) {
+        if (child.nodeType === Node.TEXT_NODE || child.nodeName === 'BR') original.append(child);
+      }
+    }
+    const html = turnSteeringHTML(original.innerHTML, view.steering);
+    if (previous && previous.contains(originalItem)) previous.outerHTML = html;
+    else {
+      previous?.remove();
+      originalItem?.remove();
+      const quote = bubble.querySelector(':scope > .quote-block');
+      if (quote) quote.insertAdjacentHTML('afterend', html);
+      else bubble.insertAdjacentHTML('afterbegin', html);
+    }
+  }
+
   function renderTurn(view){
     if(view.sid!==currentSession||_channelViewActive)return;
     const body=document.getElementById('chatBody');if(!body)return;
@@ -837,6 +910,7 @@
       body.insertAdjacentHTML('beforeend',msgHTML({role:'assistant',content:'',ts:view.created_at,request_id:view.id,...view.identity}));
       node=body.querySelector('.msg.assistant[data-request-id="'+view.id+'"]');
     }
+    renderSteering(view);
     window.pwClarifyMountPending?.(body, view.sid);
     const bubble=node.querySelector('.msg-bubble');let text=bubble.querySelector('.durable-reply');
     // History reloads replace the DOM without changing the tool data.
@@ -956,8 +1030,10 @@
     const finishBar=(mode,text)=>{try{genBarDone(mode,text,2200,view.sid);}catch{}try{refreshQueue();}catch{}};
     _tabStreaming[view.sid]=true;try{renderSessionTabs();}catch{}
     return {
+    onSteering:entry=>{mergeSteering(view, entry);renderSteering(view);},
     onAccepted:j=>{Object.assign(view,{identity:j.identity,user_identity:j.user_identity,status:j.status});say(j.status==='pending'?'queued':'thinking');paint();try{resyncQueueFx();}catch(e){}},
     onSnapshot:j=>{const was=view.status;Object.assign(view,{identity:j.identity,user_identity:j.user_identity,status:j.status});
+      Object.values(j.steering || {}).forEach(entry => mergeSteering(view, entry));
       if(j.started_at)view.started_at=j.started_at;
       if(terminal.has(j.status) && j.finished_at)view.finishedAt=j.finished_at;
       /* 快照就是「服务端现在到底在干嘛」：状态从 pending 翻到 running 时顶栏必须跟着翻。
@@ -1010,19 +1086,19 @@
     },
   };}
   function watchJob(job){
-    let view=views.get(job.id);if(!view){view={id:job.id,sid:job.session_id,message:job.message,created_at:job.created_at,started_at:job.started_at,identity:job.identity,user_identity:job.user_identity,turn:job.result?.turn,text:String(job.result?.reply||''),reasoning:String(job.result?.reasoning||''),tools:Array.isArray(job.result?.tools)?job.result.tools.slice():[],status:job.status};views.set(job.id,view);}
+    let view=views.get(job.id);if(!view){view={id:job.id,sid:job.session_id,message:job.message,created_at:job.created_at,started_at:job.started_at,identity:job.identity,user_identity:job.user_identity,turn:job.result?.turn,text:String(job.result?.reply||''),reasoning:String(job.result?.reasoning||''),tools:Array.isArray(job.result?.tools)?job.result.tools.slice():[],status:job.status,steering:job.steering};views.set(job.id,view);}
     const state={id:job.id,sid:job.session_id,cb:callbacks(view),text:view.text,reasoning:view.reasoning,seq:0,status:job.status,finished:false,failures:0,startedAt:Date.now()};subscriptions.set(job.id,state);subscribe(state);
   }
+  window.panelGoalState = (sid, clear) => request('/api/chat/goal/' + encodeURIComponent(sid), clear ? 'DELETE' : 'GET');
   window.sendRaw=async function(text,opts){
     if(_channelViewActive){toast('当前是渠道记录预览，请先返回面板会话');return;}
-    const attachments=JSON.parse(JSON.stringify(_pendingAttachments||[])),selectedSkills=_activeSkills.slice(),selectedConnector=_selectedConnector,selectedModel=_getSessionModel(currentSession);
+    const attachments=JSON.parse(JSON.stringify(opts?.textOnly ? [] : _pendingAttachments||[])),selectedSkills=_activeSkills.slice(),selectedConnector=_selectedConnector,selectedModel=_getSessionModel(currentSession);
     // 引用：带【引用上下文】的那份只发给模型；气泡显示用户自己打的话 + 一条 quote-block
     const askText=text;let quoteForView=null;
-    if(_currentQuote){quoteForView=_currentQuote;text='【引用上下文】\n'+_currentQuote+'\n\n【用户追问】\n'+text;clearQuote();}
-    // 长期目标：追加给模型，气泡仍显示 askText（不脏）
-    try{const _g=localStorage.getItem('panel_goal')||'';if(_g&&text.indexOf('【长期目标】')<0)text=text+'\n\n【长期目标】'+_g;}catch(e){}
+    if(_currentQuote&&!opts?.textOnly){quoteForView=_currentQuote;text='【引用上下文】\n'+_currentQuote+'\n\n【用户追问】\n'+text;clearQuote();}
     // Keep a recovery copy before any asynchronous session creation or network request.
-    const recovery={text:askText,attachments,at:Date.now()};
+    const recoverable = opts?.goal?.action === 'start' ? '/goal -- '+opts.goal.text : opts?.command ? opts.command + ' ' + askText : askText;
+    const recovery={text:recoverable,attachments,at:Date.now()};
     let sid=currentSession;
     const source=sid||'new';
     if(opts?.fromComposer){
@@ -1040,15 +1116,29 @@
         localDrafts.set(source,{...getDraft(source),text:'',attachments:[],options:draftOptions(source),dirty:false});
       }
       if(!sid){const s=await request('/api/sessions','POST',{});if(!s.id)throw Error('创建会话失败');sid=s.id;if(!currentSession)currentSession=sid;_sessions.unshift(s);_openTabs.push(sid);persistTabs();renderRail();renderSessionTabs();updateHeader();}
+      if (opts?.goal) {
+        const state = await window.panelGoalState(sid, false);
+        if (!['none', 'active', 'paused', 'done'].includes(state.status) || typeof state.running !== 'boolean') {
+          throw Error('当前服务尚未加载长期目标功能');
+        }
+        if (state.running) throw Error('当前会话已有目标在执行');
+        if (opts.goal.action === 'resume' && !['active', 'paused'].includes(state.status)) {
+          throw Error('当前会话没有可继续的目标');
+        }
+      }
       const context=await pwSessionContext(sid),turn=[];
-      if(selectedSkills.length)turn.push('本轮希望参考的已安装技能：'+selectedSkills.join('、')+'。请先确认实际可用。');
-      if(selectedConnector){const c=await panelConnectorContext(selectedConnector);turn.push('本轮涉及已配置的连接器：'+c.name+'。只使用实际工具定义中存在的对应能力。');}
+      if(!opts?.textOnly&&selectedSkills.length)turn.push('本轮希望参考的已安装技能：'+selectedSkills.join('、')+'。请先确认实际可用。');
+      if(!opts?.textOnly&&selectedConnector){const c=await panelConnectorContext(selectedConnector);turn.push('本轮涉及已配置的连接器：'+c.name+'。只使用实际工具定义中存在的对应能力。');}
       /* 2026-11-16：这条 sendRaw 是「真的发出去」的那一条 —— 它覆盖了 compose.js 里
          同名的 sendRaw，所以 compose.js 的 doStream 整段都不会跑到，在那儿拼 system
          是白拼（第一次实测就是这样：system 抓到的是空串）。要注入就注入这里。 */
-      if(typeof window.capabilityTurnContext==='function'){const _cc=window.capabilityTurnContext();if(_cc)turn.push(_cc);}
+      if(!opts?.textOnly&&typeof window.capabilityTurnContext==='function'){const _cc=window.capabilityTurnContext();if(_cc)turn.push(_cc);}
       const _sysOverride=(typeof webNetOn==='function'&&!webNetOn()&&typeof WEB_OFF_RULE!=='undefined')?WEB_OFF_RULE:'';
       const model=selectedModel,payload={session_id:sid,request_id:uuid(),message:buildMessageContent(text+(turn.length?'\n\n【本轮参考上下文】\n'+turn.join('\n'):''),attachments),system:_sysOverride};
+      if(opts?.goal) payload.goal=opts.goal;
+      if(opts?.plan) payload.plan=true;
+      if(opts?.delivery) payload.delivery=opts.delivery;
+      if(opts?.delivery === 'steer' && attachments.length) throw Error('本轮补充只支持文字。附件请用 /queue。');
       if(typeof model==='object'&&model?.model){payload.model=model.model;if(model.provider)payload.provider=model.provider;}else if(model)payload.model=model;
       /* provider 提示（2026-11-16）：生图模型往往只挂在某个中转 provider 上，
          只给模型名会拿默认 provider 去调，模型根本不存在。画板通过 _cvProviderHint 传。 */
@@ -1062,18 +1152,27 @@
       }catch(e){}
       remember(payload);try{localStorage.removeItem('panel-send-recovery');}catch{}
       if(opts?.fromComposer&&editVersion(source)===submittedEdit)clearSentDraft(source);
-      const view={id:payload.request_id,sid,message:buildMessageContent(text,attachments),ask:askText,quote:quoteForView,created_at:Date.now(),...context,text:'',reasoning:'',tools:[],status:'pending'};views.set(view.id,view);renderTurn(view);submit(payload,callbacks(view));
+      const view={id:payload.request_id,sid,message:buildMessageContent(text,attachments),ask:askText,quote:quoteForView,created_at:Date.now(),...context,text:'',reasoning:'',tools:[],status:'pending',awaitingDelivery:!!payload.delivery};views.set(view.id,view);if(!payload.delivery) renderTurn(view);return submit(payload,callbacks(view));
     }catch(e){
-      const d=getDraft(source);if(editVersion(source)===submittedEdit&&(opts?.fromComposer||!d.text)){markDraftEdit(source);saveLocal(source,{...d,text:askText,attachments,dirty:true,local_updated_at:Date.now()});if(currentDraft===source)applyDraft(source);syncDraft(source);}
+      try{localStorage.removeItem('panel-send-recovery');}catch{}
+      const d=getDraft(source);if(editVersion(source)===submittedEdit&&(opts?.fromComposer||!d.text)){markDraftEdit(source);saveLocal(source,{...d,text:recoverable,attachments,dirty:true,local_updated_at:Date.now()});if(currentDraft===source)applyDraft(source);syncDraft(source);}
       toast('消息未发送，输入已保留：'+e.message);
     }finally{
       if(opts?.fromComposer&&preparingDraftSends.get(source)===submittedEdit)preparingDraftSends.delete(source);
+      if(opts?.goal)updateSend();
     }
   };
   /* 2026-11-13（用户第 10 条）：队列跑下一条时报文/草稿会重建输入框，用户正在打的字被冲掉。
      这里记一笔「用户最近真敲过键盘」，applyDraft 遇到这种情况就不许回填（只存本地草稿）。 */
   const _composerEditAt={};
   window._pwComposerEditAt=_composerEditAt;
+  document.addEventListener('click', e => {
+    const retry = e.target.closest('.turn-steering-retry');
+    if (!retry || retry.disabled) return;
+    retry.disabled = true;
+    Promise.resolve(window.sendRaw(retry.dataset.text, {command:'/queue', textOnly:true}))
+      .finally(() => { retry.disabled = false; });
+  });
   document.addEventListener('input',e=>{
     if(e.target&&e.target.id==='chatInput'){_composerEditAt[currentSession||'new']=Date.now();captureDraft(currentSession||'new');}
   });

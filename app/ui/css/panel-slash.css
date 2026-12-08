@@ -219,18 +219,6 @@
 .stt-v { flex: 1 1 auto; font-size: 13px; line-height: 18px; word-break: break-all; color: var(--text, #1f2937); }
 .stt-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 
-/* ---- /queue 列表 ---- */
-.q-list { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow: auto; }
-.q-row { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: 8px; background: var(--bg3, #e8eaed); }
-.q-dot { flex: 0 0 7px; width: 7px; height: 7px; border-radius: 50%; margin-top: 1px; }
-.q-main { flex: 1 1 auto; min-width: 0; }
-.q-t { font-size: 13px; line-height: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text, #1f2937); }
-.q-m { font-size: 11px; color: var(--muted, #6b7280); margin-top: 2px; }
-.q-acts { flex: 0 0 auto; display: flex; gap: 4px; }
-.q-btn { font-size: 11px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border, #d0d4da); background: transparent; color: inherit; cursor: pointer; }
-.q-btn:hover { background: color-mix(in srgb, var(--accent, #5e64f3) 12%, transparent); }
-.q-foot { display: flex; justify-content: flex-end; margin-top: 10px; }
-
 /* ---- /goal 卡片 ---- */
 .goal-box { padding: 12px 14px; border-radius: 9px; background: var(--bg3, #e8eaed); border-left: 3px solid var(--accent, #5e64f3); }
 .goal-box.empty { border-left-color: var(--border, #d0d4da); color: var(--muted, #6b7280); line-height: 1.7; }

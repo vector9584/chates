@@ -6,6 +6,14 @@ import hashlib
 import json
 import os
 import sys
+from pathlib import Path
+
+# The editable install exposes packages, but the deployed application also
+# provides root-level modules such as panel_config_bridge. Resolve the same
+# kernel tree as the gateway when this worker is launched by its file path.
+kernel_root = Path(__file__).resolve().parents[1] / 'hermes-src'
+if kernel_root.is_dir():
+    sys.path.insert(0, str(kernel_root))
 
 from agent.auxiliary_client import _get_auxiliary_task_config, call_llm
 from agent.model_metadata import estimate_messages_tokens_rough

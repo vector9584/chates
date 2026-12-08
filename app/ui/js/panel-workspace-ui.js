@@ -152,25 +152,45 @@ window.pwArchivedSessions=async function(){
 window.pwToggleFolder=function(id){var btn=document.querySelector('.pw-tree-node[data-tree-key="folder:'+id+'"] > .pw-tree-head > .pw-tree-toggle');if(btn)PwTree.toggle(btn);}; 
 window.pwNewMenu=function(){var d=modal('新建','<div class="pw-row"><button class="btn primary" id="pwNewChat">＋ 新会话</button><button class="btn" id="pwNewFolder">＋ 文件夹</button></div>');d.querySelector('#pwNewChat').onclick=function(){close();setTimeout(function(){if(window.openNewSessionModal)openNewSessionModal();},60);};d.querySelector('#pwNewFolder').onclick=function(){pwFolder();};};
 window.pwPersonality=async function(value){try{await ready;if(!currentSession)throw Error('请先创建或打开会话');const list=(await request('/personalities')).personalities;if(value){const choice=list.find(p=>p.id===value||p.name===value);if(!choice)throw Error('可用表达风格：'+list.map(p=>p.id+'（'+p.name+'）').join('、'));await request('/session','PUT',{id:currentSession,personality:choice.id});await reload();toast('后续消息采用'+choice.name);return true;}const selected=state.sessions[currentSession]?.personality||'default',d=modal('表达风格','<p class="pw-hint">只调整当前会话的表达方式，保留 SOUL 与专家职责。已排队消息保留发送时的设定。</p><div class="field"><label for="pwPersonality">风格</label><select id="pwPersonality">'+list.map(p=>'<option value="'+p.id+'"'+(p.id===selected?' selected':'')+'>'+E(p.name)+'</option>').join('')+'</select></div><p id="pwPersonalityFeedback" class="maintenance-feedback" role="status" aria-live="polite"></p>','<button class="btn primary" id="pwSavePersonality">保存</button>');d.querySelector('#pwSavePersonality').onclick=async function(){const save=this,status=d.querySelector('#pwPersonalityFeedback');save.disabled=true;status.textContent='正在保存本会话表达风格…';try{await pwPersonality(d.querySelector('#pwPersonality').value);close();}catch(error){status.textContent=error.message||'表达风格保存失败';}finally{if(d.isConnected)save.disabled=false;}};return d;}catch(e){if(value)throw e;fail(e);}};
-function inputAction(title,label,initial,callback){const d=modal(title,field(label,'pwActionInput',initial||''),'<button class="btn primary" id="pwActionConfirm">确定</button>');d.querySelector('#pwActionConfirm').onclick=async function(){const text=d.querySelector('#pwActionInput').value.trim();if(!text){fail(Error('请输入内容'));return;}this.disabled=true;try{await callback(text);close();}catch(e){fail(e);}finally{this.disabled=false;}};}
-window.handleSlashCommand=async function(raw){const match=String(raw||'').trim().match(/^\/(\S+)(?:\s+([\s\S]*))?$/);if(!match){sendRaw(raw);return;}const name=match[1].toLowerCase(),arg=(match[2]||'').trim();try{
- if(name==='new'){openNewSessionModal(arg);return;}   /* 2026-11-24：并到同一个新建弹窗 */
- if(name==='stop'||name==='interrupt'){await chatStop();return;}
- if(name==='queue'){if(window.slashRun&&slashRun.queue){slashRun.queue(arg);return;}if(!arg)throw Error('用法：/queue [all]　不带参数看当前会话队列，带 all 看全部');return;}
- if(name==='steer'){if(window.slashRun&&slashRun.steer){slashRun.steer(arg);return;}throw Error('用法：/steer <补充要求>');}
- if(name==='goal'){if(window.slashRun&&slashRun.goal){slashRun.goal(arg);return;}throw Error('用法：/goal <目标>');} if(name==='compress'){if(!currentSession)throw Error('请先打开会话');if(!window.runCompress)throw Error('压缩模块未加载，请刷新页面');await window.runCompress(arg,currentSession);return;}
- if(name==='personality'){await pwPersonality(arg);return;}
- if(name==='title'){if(!currentSession)throw Error('请先打开会话');if(!arg){renameSession(currentSession);return;}const r=await api('/api/sessions/rename','POST',{id:currentSession,title:arg});if(!r.ok)throw Error(r.error);await loadSessions();updateHeader();return;}
- if(name==='plan'){const run=text=>sendRaw('请先为下面的请求编写可审阅的执行计划，说明步骤、依赖、风险与验证方式；本轮先给计划。\n\n'+text);if(arg)run(arg);else inputAction('编写计划','你希望规划什么','',run);return;}
- if(name==='model'||name==='provider'){var _mb=document.getElementById('btnModel');if(_mb&&window.openMini){window.openMini(_mb,'model');return;}switchPage('models');return;}
- if(name==='usage'||name==='insights'){switchPage('usage');return;}
- if(name==='status'){if(window.slashRun&&slashRun.status){slashRun.status(arg);return;}switchPage('overview');return;}
- if(name==='help'){modal('命令表','<p><b>会话</b>：/new、/title、/stop（/interrupt 同义）、/queue、/steer、/goal、/compress</p><p><b>计划</b>：/plan</p><p><b>设置</b>：/model（就地选）、/personality</p><p><b>查看</b>：/usage、/status、/help</p><p class="pw-hint">输入 / 会弹补全列表：↑↓ 选、Enter 或 Tab 确认、Esc 关。带参数的命令选中后变成标签，只需在输入框打参数。</p><p class="pw-hint">/steer 中止当前回合并按你的补充重发；/goal 目标存本地，之后每轮自动带上；/compress 真压缩上下文（早段消息换摘要、保留最近一批，原会话先备份；加「预览」只看不写）。</p>');return;}
- throw Error('不认识 /'+name+'。输入 / 看全部命令，或 /help。原文已保留在输入框。');
- }catch(e){const ta=document.getElementById('chatInput');ta.value=raw;autoResize(ta);saveDraft(currentSession);fail(e);}};
-window.handlePanelSlashCommand=window.handleSlashCommand;
-window.pickQuick=function(command){closeMini();handleSlashCommand(command);};
-PV.quickGroups=[{title:'会话',commands:[{ico:'＋',title:'新建会话',cmd:'/new',sub:'填写名称与归类'},{ico:'✎',title:'名称与归类',cmd:'/title',sub:'编辑当前会话'},{ico:'⇲',title:'压缩上下文',cmd:'/compress',sub:'早段换成摘要、保留最近一批'},{ico:'■',title:'停止执行',cmd:'/stop',sub:'停止当前会话正在执行的一轮'}]},{title:'回答方式',commands:[{ico:'◌',title:'表达风格',cmd:'/personality',sub:'简洁、技术、教学或创意'},{ico:'☷',title:'编写计划',cmd:'/plan',sub:'填写目标，先获得执行计划'}]},{title:'查看',commands:[{ico:'◈',title:'模型服务',cmd:'/model',sub:'服务、模型与辅助任务'},{ico:'↗',title:'实际用量',cmd:'/usage',sub:'查看记录中的使用情况'},{ico:'?',title:'操作帮助',cmd:'/help',sub:'面板支持的快捷操作'}]}];
+window.handleSlashCommand = async function(raw, options = {}) {
+ const match = String(raw || '').trim().match(/^\/(\S+)(?:\s+([\s\S]*))?$/);
+ if (!match) return sendRaw(raw);
+ const name = window.panelSlashName?.(match[1].toLowerCase()) || match[1].toLowerCase();
+ const arg = (match[2] || '').trim();
+ const session = currentSession;
+ try {
+  switch (name) {
+   case 'new': return openNewSessionModal(arg);
+   case 'stop': return await chatStop();
+   case 'queue': return await slashRun.queue(arg);
+   case 'steer': return await slashRun.steer(arg);
+   case 'goal': return await slashRun.goal(arg);
+   case 'compress':
+    if (!session) throw Error('请先打开会话');
+    return await runCompress(arg, session);
+   case 'personality': return await pwPersonality(arg);
+   case 'title':
+    if (!session) throw Error('请先打开会话');
+    if (!arg) return renameSession(session);
+    const result = await api('/api/sessions/rename', 'POST', {id:session, title:arg});
+    if (!result.ok) throw Error(result.error);
+    await loadSessions(); updateHeader(); return;
+   case 'plan':
+    if (!arg) { window.slashInsert('/plan'); return; }
+    return await sendRaw(arg, {fromComposer:true, plan:true, command:'/plan'});
+   case 'model': return slashRun.modelPick();
+   case 'usage': return await slashRun.usage(arg);
+   case 'status': return await slashRun.status();
+   case 'help': return slashRun.help();
+   default: throw Error('不认识 /' + name + '。输入 / 查看命令。');
+  }
+ } catch (error) {
+  const input = document.getElementById('chatInput');
+  if (!options.keepDraft && currentSession === session && !input.value) { input.value = raw; autoResize(input); saveDraft(session); }
+  fail(error);
+ }
+};
+window.handlePanelSlashCommand = window.handleSlashCommand;
 window.pwFolder=function(id,parent){var f=state.folders.find(f=>f.id===id),d=modal(f?'编辑文件夹':'新建文件夹',field('名称','pwFolderName',f?f.name:'')+'<div class="field"><label>上级文件夹</label><select id="pwFolderParent">'+folderOptions(f?f.parent_id:parent)+'</select></div>',(f?'<button class="btn" id="pwDeleteFolder">删除文件夹</button>':'')+'<button class="btn primary" id="pwSaveFolder">保存</button>');d.querySelector('#pwFolderParent option').textContent='顶层';enterSubmits(d,'pwFolderName','pwSaveFolder');d.querySelector('#pwSaveFolder').onclick=async function(){try{await request('/folders',f?'PUT':'POST',{id:id,name:d.querySelector('#pwFolderName').value,parent_id:d.querySelector('#pwFolderParent').value});await reload();close();}catch(e){fail(e);}};if(f)d.querySelector('#pwDeleteFolder').onclick=async function(){if(!(await ui.confirm('删除文件夹后，会话和子文件夹移到上一级，内容会保留。')))return;try{await request('/folders','DELETE',{id:id});await reload();close();}catch(e){fail(e);}};};
 window.__pwRenameSession=function(sid,e){if(e)e.stopPropagation();var s=_sessions.find(x=>x.id===sid);if(!s)return;var meta=state.sessions[sid]||{};var d=modal('会话名称与归类',field('会话名称','pwSessionTitle',s.title==='New Chat'?'':s.title)+'<div class="field"><label>文件夹</label><select id="pwSessionFolder">'+folderOptions(meta.folder_id)+'</select></div>','<button class="btn primary" id="pwSaveSession">保存</button>');d.querySelector('#pwSaveSession').onclick=async function(){try{var title=d.querySelector('#pwSessionTitle').value.trim();if(!title)throw Error('请输入会话名称');var r=await api('/api/sessions/rename','POST',{id:sid,title:title});if(!r.ok)throw Error(r.error);await request('/session','PUT',{id:sid,folder_id:d.querySelector('#pwSessionFolder').value});s.title=r.title;await reload();renderSessionTabs();updateHeader();close();}catch(e){fail(e);}};enterSubmits(d,'pwSessionTitle','pwSaveSession');};
 window.renameSession=window.__pwRenameSession;  /* 兼容旧调用；index.html 里的同名函数是转发器 */

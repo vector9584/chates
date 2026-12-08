@@ -13,7 +13,7 @@
 # 比较对象：全量仓工作区 vs 脱敏仓索引（SYNC_PUB_INDEX=1），临时分支不误拦。
 # 路径由仓库自身推出，不写死本机目录；找不到同步脚本就放行并提示。
 #
-# 逃逸：ALLOW_STALE_PUB=1 git push ...（只该在确认差异无害时用）
+# 发布主分支和版本标签必须通过运行树、候选包和远端内核检查。
 set -uo pipefail
 
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "[pre-push] 不在 git 仓库内，跳过"; exit 0; }
@@ -22,10 +22,33 @@ PRIMARY=$(dirname "$COMMON")
 DATA=$(cd "$PRIMARY/../.." && pwd)
 SYNC="$DATA/workspace/chates-gitea/release-tools/sync_full_to_pub.py"
 
-if [ "${ALLOW_STALE_PUB:-0}" = "1" ]; then
-  echo "[pre-push] ALLOW_STALE_PUB=1，跳过一致性检查"
-  exit 0
+if [ ! -d "$ROOT/config/prompts" ]; then
+  needs_release=0
+  while read -r local_ref local_sha remote_ref remote_sha; do
+    case "$remote_ref" in
+      refs/heads/main|refs/tags/[0-9]*|refs/tags/v[0-9]*)
+        head=$(git rev-parse HEAD) || exit 1
+        target=$(git rev-parse "$local_sha^{commit}") || exit 1
+        [ "$target" = "$head" ] || { printf '%s\n' '[pre-push] 请检出拟发布提交' >&2; exit 1; }
+        needs_release=1
+        ;;
+    esac
+  done
+  if [ "$needs_release" -eq 1 ]; then
+    : "${CHATES_RUNTIME_DIR:?必须指定运行目录}"
+    : "${CHATES_KERNEL_RECEIPT:?必须指定内核冻结记录}"
+    net=()
+    private_remote=$(git config --local --get chates.privateReleaseRemote || true)
+    if [ -n "$private_remote" ] && [ "${2:-}" = "$private_remote" ]; then
+      net=(--skip-net)
+    fi
+    local_git_env=$(git rev-parse --local-env-vars) || exit 1
+    while IFS= read -r name; do unset "$name"; done <<< "$local_git_env"
+    exec python3 "${SYNC%/*}/preflight_release.py" --runtime "$CHATES_RUNTIME_DIR" \
+      --checkout "$ROOT" --kernel-receipt "$CHATES_KERNEL_RECEIPT" "${net[@]}"
+  fi
 fi
+
 if [ ! -f "$SYNC" ]; then
   echo "[pre-push] 未找到 $SYNC —— 这台机器没有两仓，跳过一致性检查"
   exit 0

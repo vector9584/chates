@@ -577,7 +577,13 @@ export const api = {
       body: JSON.stringify({ config: fields, revision }),
     }); } catch (error) {
       try { await reviewConfig(error, {draft: config, latest: () => api.getConfig(profile)}); }
-      catch (conflict: any) { if (conflict.panelRevision) config._panel_revision = conflict.panelRevision; throw conflict; }
+      catch (conflict) {
+        /* catch 变量在 TS 里是 unknown，直接标 any 会被 no-explicit-any 拦下；
+           只需要一个可选字段，就地收窄成 { panelRevision?: string }。 */
+        const panelRevision = (conflict as { panelRevision?: string } | null)?.panelRevision;
+        if (panelRevision) config._panel_revision = panelRevision;
+        throw conflict;
+      }
       throw error;
     }
     config._panel_revision = result.revision;

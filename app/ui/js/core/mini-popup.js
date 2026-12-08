@@ -618,7 +618,7 @@ function buildMiniPopupBody(key,d){
       body+='<div class="cmd-group-title">'+esc(g.title)+'</div>';
       g.commands.forEach(function(c){
         body+='<button type="button" class="cmd-cell" aria-label="'+DOM.escAttr(c.title)+': '+esc(c.cmd)+'" onclick="pickQuick(\''+esc(c.cmd).replace(/\\/g,'\\\\').replace(/'/g,"\\'")+'\')">'+
-          '<div class="ico">'+c.ico+'</div><div><div class="title">'+esc(c.title)+'</div><div class="sub">'+esc(c.cmd)+'</div></div></button>';
+          '<div class="ico">'+c.ico+'</div><div><div class="title">'+esc(c.title)+'</div><div class="sub">'+esc(c.cmd)+' · '+esc(c.sub)+'</div></div></button>';
       });
     });
     body+='</div>';

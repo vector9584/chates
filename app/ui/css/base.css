@@ -1038,6 +1038,9 @@
     .pick-group-head{font-size:12px;font-weight:700;color:var(--text);padding:4px 2px;border-bottom:1px solid var(--border);margin-bottom:2px}
     .pick-group .pop-item{margin-bottom:0}
 
+    .msg.user .msg-bubble > ul.turn-steering{margin:0;padding:0 0 0 1.25em;list-style:disc outside;line-height:inherit}
+    .msg.user .msg-bubble > ul.turn-steering > li{margin:0;padding:0;display:list-item;list-style:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+    .turn-steering-item small{margin-inline:0.6em;opacity:.76}
     .cmd-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:8px}
     .cmd-group-title{grid-column:1/-1;font-size:11px;font-weight:600;color:var(--text3);padding:8px 4px 2px;margin-top:4px;border-top:1px solid var(--border)}
     .cmd-group-title:first-child{border-top:none;margin-top:0;padding-top:0}
