@@ -285,8 +285,8 @@ jobs:
         run: |
           set -euo pipefail
           bash release-tools/extract-pkg-app.sh "$(ls electron/dist/*.exe | head -1)" "$RUNNER_TEMP/render-exe"
-          APP="$RUNNER_TEMP/render-exe/app"
-          RUNTIME="$RUNNER_TEMP/render-exe/y/runtime"
+          APP=$(cygpath -u "$RUNNER_TEMP/render-exe/app")
+          RUNTIME=$(cygpath -u "$RUNNER_TEMP/render-exe/y/runtime")
           test -f "$APP/server/monitor.js"
           PYTHONPATH="$GITHUB_WORKSPACE" python release-tools/verify-desktop-render.py \
             --monitor "$APP/server/monitor.js" \
