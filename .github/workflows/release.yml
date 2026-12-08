@@ -284,9 +284,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash release-tools/extract-pkg-app.sh "$(ls electron/dist/*.exe | head -1)" "$RUNNER_TEMP/render-exe"
-          APP=$(python -c "import os,sys;print(os.path.abspath(sys.argv[1]).replace('\\','/'))" "$RUNNER_TEMP/render-exe/app")
-          RUNTIME=$(python -c "import os,sys;print(os.path.abspath(sys.argv[1]).replace('\\','/'))" "$RUNNER_TEMP/render-exe/y/runtime")
+          OUT=$(python -c "import os,sys;print(os.path.abspath(sys.argv[1]).replace('\\\\','/'))" "$RUNNER_TEMP/render-exe")
+          bash release-tools/extract-pkg-app.sh "$(ls electron/dist/*.exe | head -1)" "$OUT"
+          APP=$(python -c "import os,sys;print(os.path.abspath(sys.argv[1]).replace('\\\\','/'))" "$OUT/app")
+          RUNTIME=$(python -c "import os,sys;print(os.path.abspath(sys.argv[1]).replace('\\\\','/'))" "$OUT/y/runtime")
           test -f "$APP/server/monitor.js"
           PYTHONPATH="$GITHUB_WORKSPACE" python release-tools/verify-desktop-render.py \
             --monitor "$APP/server/monitor.js" \
