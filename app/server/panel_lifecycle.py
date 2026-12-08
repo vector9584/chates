@@ -214,11 +214,13 @@ class Lifecycle:
   if self.sock.exists() and not self.sock.is_symlink() and self.sock.lstat().st_ino==socket_inode and not self.connected_socket():self.sock.unlink()
   return {'ok':True,'stopped':True}
  def status(self):
-  record=self.stored()
-  if record and self.health(record[0]):return True
-  # app.pid 落后于真身（内部重启、旧 pid 残留）时，健康套接字说了算并顺手纠正 pid 文件，
-  # 否则 status 恒为 3 → fnOS 5 秒轮询判崩溃 → 卡片翻「启用」。
-  return bool(self.adopt())
+  # fnOS polls process liveness. HTTP readiness belongs to start and to the
+  # explicit health probe: a busy event loop must not disable a live app.
+  # Validate process identity even when app.pid exists. If bookkeeping is
+  # missing or stale, discover the same Monitor without writing from status.
+  if self.stored():
+   return True
+  return bool(self.discover())
 
 if __name__=='__main__':
  try:

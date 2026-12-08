@@ -113,6 +113,7 @@ const TOKEN_FILE     = `${VAR_DIR}/monitor.token`;
 const VERSION_FILE   = `${VAR_DIR}/hermes_version.txt`;
 const MANIFEST_FILE  = `${APP_DIR}/manifest`;
 const START_TIME     = Date.now();
+const RENDER_PROBE_ONLY = process.env.CHATES_RENDER_PROBE_ONLY === '1';
 
 // Refuse a second Monitor of this exact installation before touching sockets,
 // PID files, service state or queues. Never take over another application's
@@ -499,7 +500,7 @@ const UNIX_MODE      = SOCKET_PATH.length > 0;
 if (!UNIX_MODE) {
   console.warn("[WARN] MONITOR_SOCKET_PATH 未设置，进入纯 TCP 模式（UI_PORT 可直连，无 unix socket）");
 }
-const BASE_PATH      = (process.env.BASE_PATH || "").replace(/\/+$/, "");
+const BASE_PATH      = (process.env.BASE_PATH ?? "/app/chates").replace(/\/+$/, "");
 const DASHBOARD_PORT = Number(process.env.DASHBOARD_PORT || "9219");
 const STATIC_DIR     = `${APP_DIR}/ui`;
 // Python 运行时位置：三个平台形态各不相同，写死 POSIX 路径会让独立桌面版起不来。
@@ -1041,7 +1042,7 @@ try {
 
 // Existing application services are adopted by exact argv + PID incarnation.
 // Startup never kills a process merely because it matches a name or PID file.
-const serviceProcesses=createServiceProcesses({hermesBin:HERMES_BIN,venvBin:VENV_BIN,pidFiles:{gateway:PID_GATEWAY,dashboard:PID_DASHBOARD}});
+const serviceProcesses=createServiceProcesses({hermesBin:HERMES_BIN,venvBin:VENV_BIN,pidFiles:{gateway:PID_GATEWAY,dashboard:PID_DASHBOARD},enabled:!RENDER_PROBE_ONLY});
 function readPidSync(path){return readPid(path);}
 function pidAliveSync(pid){return pidAlive(pid);}
 
@@ -4742,6 +4743,7 @@ function gateExternalAccess(req, url) {
 }
 
 function spawnHermes(name, pidPath, args) {
+  if (RENDER_PROBE_ONLY) return {ok:false,error:'渲染验收不启动后台服务'};
   // Resolve an interrupted multi-file config save before a child can observe
   // only one side of the pending change. Never start from a disputed journal.
   try {
@@ -11108,17 +11110,9 @@ function _saveChannelChanges(id, body){
     //   经 fnOS gateway 访问 → BASE_PATH=/app/chates → base=/app/chates/
     //   直连 8660          → 同一 base 也能命中（handleFetch 会剥前缀）
     try {
-      const _baseHref = BASE_PATH ? BASE_PATH + "/" : "/app/chates/";
-      let _html = readFileSync(`${STATIC_DIR}/index.html`, "utf8")
+      const _baseHref = `${BASE_PATH}/`;
+      const _html = readFileSync(`${STATIC_DIR}/index.html`, "utf8")
         .replace(/<base\s+href="[^"]*"\s*\/?>/i, `<base href="${_baseHref}">`);
-      /* 2026-12-01：manifest 的 href 改成绝对路径。它原来是相对值，解析结果依赖
-         「文档 URL 是否以 / 结尾」——用 /app/chates（少一个尾斜杠）打开时，
-         它会落到 /app/manifest.webmanifest，被前置 nginx 的 404 页面接住；
-         浏览器拿到的是一页 <!DOCTYPE html>，于是报
-         「Manifest: Line: 1, column: 1, Syntax error」。
-         绝对路径没有这个歧义，两种入口拿到的是同一个文件。 */
-      _html = _html.replace(/href="(?:\.\/|\/)?manifest\.webmanifest"/i,
-        `href="${_baseHref}manifest.webmanifest"`);
       return new Response(_html, {
         status: 200,
         headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" },
@@ -11450,7 +11444,7 @@ function startServer() {
     if (err?.code === "EADDRINUSE") log(`[WARN] UI TCP port ${UI_PORT} already in use, standalone access disabled`);
     else log(`TCP server error: ${err?.message || err}`);
   });
-  tcpServer.listen(UI_PORT, "0.0.0.0", () => {
+  tcpServer.listen(UI_PORT, RENDER_PROBE_ONLY ? "127.0.0.1" : "0.0.0.0", () => {
     log(`Standalone UI available at http://0.0.0.0:${UI_PORT}/`);
   });
 

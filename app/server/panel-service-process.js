@@ -7,9 +7,9 @@ import {isApplicationService} from './panel-process-guard.js';
 // fpk/生产环境不设该变量，仍走完整的 /proc 归属与 starttime 校验。
 const PID_ONLY = process.platform === 'win32' && process.env.HERMES_PANEL_TRUST_LOOPBACK === '1';
 
-export function createServiceProcesses({hermesBin,venvBin,pidFiles,io=fs,proc='/proc',signal=(pid,name)=>process.kill(pid,name),delay=ms=>new Promise(r=>setTimeout(r,ms)),now=Date.now}){
+export function createServiceProcesses({hermesBin,venvBin,pidFiles,enabled=true,io=fs,proc='/proc',signal=(pid,name)=>process.kill(pid,name),delay=ms=>new Promise(r=>setTimeout(r,ms)),now=Date.now}){
  function identity(pid,kind){
-  if(!Number.isSafeInteger(pid)||pid<=0)return null;
+  if(!enabled||!Number.isSafeInteger(pid)||pid<=0)return null;
   if(PID_ONLY){
    // 没有 cmdline 可读，无法校验「这个 pid 确实是 gateway」；也没有 starttime。
    // 独立版只 bind 127.0.0.1、pid 文件在用户私有目录，故以存活为判据，
@@ -28,8 +28,8 @@ export function createServiceProcesses({hermesBin,venvBin,pidFiles,io=fs,proc='/
   }catch{return null;}
  }
  function matches(saved){const current=identity(saved.pid,saved.kind);return !!current&&current.start===saved.start;}
- function read(kind){try{return identity(Number(io.readFileSync(pidFiles[kind],'utf8').trim()),kind);}catch{return null;}}
- function find(kind){try{for(const name of io.readdirSync(proc)){if(!/^\d+$/.test(name))continue;const found=identity(Number(name),kind);if(found)return found;}}catch{}return null;}
+ function read(kind){if(!enabled)return null;try{return identity(Number(io.readFileSync(pidFiles[kind],'utf8').trim()),kind);}catch{return null;}}
+ function find(kind){if(!enabled)return null;try{for(const name of io.readdirSync(proc)){if(!/^\d+$/.test(name))continue;const found=identity(Number(name),kind);if(found)return found;}}catch{}return null;}
  function forget(kind,pid){try{const recorded=Number(io.readFileSync(pidFiles[kind],'utf8').trim());if(recorded===pid||!identity(recorded,kind))io.unlinkSync(pidFiles[kind]);}catch{}}
  async function stop(kind){
   const saved=read(kind)||find(kind);if(!saved)return {ok:true,stopped:false};

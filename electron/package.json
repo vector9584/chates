@@ -30,6 +30,11 @@
       "main.js",
       "preload.js",
       "splash.html",
+      {
+        "from": "../app/ui/images",
+        "to": "images",
+        "filter": ["logo-cat-full-dark.png"]
+      },
       "package.json",
       "!resources/**",
       "!dist/**"

@@ -16,7 +16,7 @@
   "server/github-sync.js": "afb1626b01884a2684b0a5b1a72d981b200e09608a8cf3d1e7510b481db71aa6",
   "server/hermes-web-patch/index-hermes-0.19.0-patched.js": "0fa48e554b6811fc28a6aed3c1495da2b6266765d5b5b080c7b2ef5b7180875d",
   "server/market-data.js": "fd1965f9f3f3821df1089240eb14d17ff807396cebf890a4e77e8c3e1c30b194",
-  "server/monitor.js": "f872d7e206ce52ff33617abfad2e06509f1ddecf9e4b601277bcab705effbdcf",
+  "server/monitor.js": "9c5f81953ba1699a5477fda7ed78ab6b7f7e1ea3e0afb0c20fd95d6dd12161d5",
   "server/panel-archive.js": "f919ee65cbcc383e5550ae24aa7177f70dadba4c6c7e7e6591e07e73d7ccc433",
   "server/panel-auth.js": "d75e7b07375967250d3da1b046dfae86fcd3936c78ebc3571a260c6bca108997",
   "server/panel-auxiliary.js": "9c11f15087afff93778e49aaca10430ee00ea33117a3e6f5cd7d868dbc305083",
@@ -79,7 +79,7 @@
   "server/panel-runtime.js": "dbd80d5624b7df1627ff700f3efaa57bbe26c4ccc0cfafd582575fd8afc201f3",
   "server/panel-search.py": "68a3e6c066dd8e0b62e64e16fe41ffb8b7f590834255e93e01d89ac3654ae777",
   "server/panel-service-health.js": "34bfc3f4783cf7e22f52f68c891a62e604539d8c5f745d884095a381628f64cb",
-  "server/panel-service-process.js": "313507fcd1d84b2f8a07e3ef83d474fc5a84c05653efb7ecd28f622a196a9f1f",
+  "server/panel-service-process.js": "3d84fe3c0c9fd359200e59e2561af48822309e5a9692bc6e75639b38fec7e557",
   "server/panel-session-media.js": "103d965779821843ac8fd44980bdbaa577db2579f2bcf5599b4fd34c0023acdc",
   "server/panel-session-reasoning.js": "543bfeaaede90df496f45b2f17c2791b66c6991edc1c433b6216d6ef762b6df5",
   "server/panel-skill-path.js": "2961320f9aa430c31e82147db03f8f218df8e6158fc88f21696844b7aa7056ac",
@@ -108,7 +108,7 @@
   "server/panel_ds_suite.py": "3d26a2d73c3e2d5c1cfeae610c0e3fe1f37c2dfcc0314b84a0547737b8e1b796",
   "server/panel_env_txn.py": "bce4f24df9656e89a80749ef59c2d125a1281030e46e1033a545578762d66404",
   "server/panel_image_targets.py": "6b4ec2d0f81b34326551d91fd9d770e9f8910adf6b9f3fdac3a7ec83129b98b0",
-  "server/panel_lifecycle.py": "a577e5a8d87a5e12e7e856b89d04438f87e64f2550d52db8c950ac6bafe2bf3a",
+  "server/panel_lifecycle.py": "c54f7d78cabf07329c9e21a7d89666941770b0aaeeea6228f8896ac0e2b89592",
   "server/panel_model_caps.py": "a87ceb62714a94b01a23741e49d9c38a3c084ac99dae889c88cb5c97b382ae2a",
   "server/panel_model_catalog.py": "5b6babccf33f6a850f922e7050510902acc09b2a8eb278f9b6938895f3d5d567",
   "server/panel_model_credentials.py": "a4d07016c612c7375471b5ca491638d29f2ac1d2df63c5b019e9af2f42319810",
@@ -336,6 +336,6 @@
   "ui/scripts/qrcode.min.js": "4a31bdf3e32772d5a3cfefd581a35f9bd8efe2ec6c50e194fc037e88f060d0e8",
   "ui/sw.js": "8a3d2166b04a6ba510dc4abd03ee2863466e12ba152a91f90811b724ea9e951a"
  },
- "fullHead": "d9423e6879228d3e0d99bdf8188f16b644d8066a",
- "generatedAt": "2026-12-08T04:12:05"
+ "fullHead": "c31e8ed563471efe2d17b1f33fa5eefd05675065",
+ "generatedAt": "2026-12-08T20:10:07"
 }

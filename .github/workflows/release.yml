@@ -284,20 +284,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          OUT=$(cygpath -u "$RUNNER_TEMP/render-exe")
-          bash release-tools/extract-pkg-app.sh "$(ls electron/dist/*.exe | head -1)" "$OUT"
-          APP="$OUT/app"
-          RUNTIME="$OUT/y/runtime"
-          test -f "$APP/server/monitor.js"
-          PYTHONPATH="$GITHUB_WORKSPACE" python release-tools/verify-desktop-render.py \
-            --monitor "$APP/server/monitor.js" \
-            --app-dir "$APP" \
-            --data-dir "$APP/data" \
-            --var-dir "$APP/var" \
-            --python-root "$RUNTIME/python" \
-            --python-script "$RUNTIME/python/Scripts" \
-            --node "$(command -v node)" \
-            --playwright-driver "$(command -v python)"
+          shopt -s nullglob
+          installers=(electron/dist/CHATES-Setup-*.exe)
+          test "${#installers[@]}" -eq 1
+          out=$(mktemp -d './build/CHATES render.XXXXXX')
+          bash release-tools/extract-pkg-app.sh "${installers[0]}" "$out/package"
+          resources="$out/package/y/resources"
+          node -e 'require("./electron/node_modules/@electron/asar").extractAll(process.argv[1], process.argv[2])' \
+            "$resources/app.asar" "$out/desktop"
+          for chunk in "$resources"/payload-runtime-*.tgz; do
+            tar xzf - -C "$out/package" < "$chunk"
+          done
+          python release-tools/verify-desktop-render.py \
+            --app-dir "$out/package/app" --splash "$out/desktop/splash.html" \
+            --logo app/ui/images/logo-cat-full-dark.png --node "$out/package/runtime/node.exe" \
+            --python-root "$out/package/runtime/python" --python-script "$out/package/runtime/python/Scripts"
 
       - uses: actions/upload-artifact@v4
         with:

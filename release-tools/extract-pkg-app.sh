@@ -17,7 +17,7 @@ rm -rf "$OUT"; mkdir -p "$OUT/x"
 
 if [ "$KIND" = fpk ]; then
   TGZ=""
-  if tar xzf "$PKG" -C "$OUT/x" 2>/dev/null && [ -f "$OUT/x/app.tgz" ]; then
+  if tar xzf - -C "$OUT/x" < "$PKG" 2>/dev/null && [ -f "$OUT/x/app.tgz" ]; then
     TGZ="$OUT/x/app.tgz"
   else
     # fnpack 打的真 fpk（ar/deb 结构）
@@ -27,7 +27,7 @@ if [ "$KIND" = fpk ]; then
   fi
   [ -n "$TGZ" ] || { echo "fpk 里找不到 app.tgz" >&2; find "$OUT/x" -maxdepth 2 | head -20 >&2; exit 3; }
   mkdir -p "$OUT/y"
-  tar xzf "$TGZ" -C "$OUT/y"
+  tar xzf - -C "$OUT/y" < "$TGZ"
   # 两种内层布局都认：手工 tar 有顶层 app/；fnpack 打的 app.tgz 是散开的
   if [ -d "$OUT/y/app" ]; then
     mv "$OUT/y/app" "$OUT/app"
@@ -48,7 +48,7 @@ if [ -n "$SEVEN" ]; then
   7z x -y -o"$OUT/y" "$SEVEN" >/dev/null
   TGZ=$(find "$OUT/y" -name 'chates.tgz' | head -1)
   if [ -n "$TGZ" ]; then
-    mkdir -p "$OUT/z"; tar xzf "$TGZ" -C "$OUT/z"
+    mkdir -p "$OUT/z"; tar xzf - -C "$OUT/z" < "$TGZ"
     [ -d "$OUT/z/app" ] || { echo "chates.tgz 内层不是 app/" >&2; exit 5; }
     mv "$OUT/z/app" "$OUT/app"
   elif ls "$OUT"/y/resources/payload-app-*.tgz >/dev/null 2>&1; then
@@ -59,7 +59,8 @@ if [ -n "$SEVEN" ]; then
     # 修法：所有 app 块解到同一目录合并，再取 app/。
     mkdir -p "$OUT/z"
     for f in "$OUT"/y/resources/payload-app-*.tgz; do
-      tar xzf "$f" -C "$OUT/z"
+      # stdin keeps drive-qualified archive names out of GNU tar’s remote syntax.
+      tar xzf - -C "$OUT/z" < "$f"
     done
     [ -d "$OUT/z/app" ] || { echo "payload-app 块内层不是 app/" >&2; ls "$OUT/z" | head >&2; exit 8; }
     mv "$OUT/z/app" "$OUT/app"
