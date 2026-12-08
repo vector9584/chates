@@ -229,6 +229,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: 安装浏览器渲染验收依赖
+        shell: pwsh
+        run: |
+          python -m pip install playwright==1.52.0
+          python -m playwright install chromium
       - name: 装 uv（build-exe 用它拉 Windows 版 Python 运行时）
         shell: pwsh
         run: |
@@ -274,6 +279,24 @@ jobs:
           set -euo pipefail
           bash release-tools/build-exe.sh --tag "${{ needs.gate.outputs.tag }}"
           ls -l electron/dist/*.exe 2>/dev/null || true
+
+      - name: 解开最终载荷并真实浏览器验收
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash release-tools/extract-pkg-app.sh "$(ls electron/dist/*.exe | head -1)" "$RUNNER_TEMP/render-exe"
+          APP="$RUNNER_TEMP/render-exe/app"
+          RUNTIME="$RUNNER_TEMP/render-exe/y/runtime"
+          test -f "$APP/server/monitor.js"
+          PYTHONPATH="$GITHUB_WORKSPACE" python release-tools/verify-desktop-render.py \
+            --monitor "$APP/server/monitor.js" \
+            --app-dir "$APP" \
+            --data-dir "$APP/data" \
+            --var-dir "$APP/var" \
+            --python-root "$RUNTIME/python" \
+            --python-script "$RUNTIME/python/Scripts" \
+            --node "$(command -v node)" \
+            --playwright-driver "$(command -v python)"
 
       - uses: actions/upload-artifact@v4
         with:

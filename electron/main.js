@@ -392,6 +392,10 @@ function startBackend(roots) {
     HERMES_VAR_DIR: roots.varDir,
     UI_HOST: HOST,
     UI_PORT: String(PORT),
+    // Electron 窗口从 http://127.0.0.1:<port>/ 根路径打开；只有 fnOS 安装版
+    // 才以 /app/chates 为资源基址。复用宿主的 BASE_PATH 会令 Electron 按
+    // /app/chates/css/... 请求资源，服务器返回 404，表现为整页无样式。
+    BASE_PATH: '/',
     // 独立版只 bind 127.0.0.1，对端就是本机用户本人，没有隧道风险。
     // 不开这个开关 panel-auth 会把 loopback 判成不可信 → bootstrap 恒 401，
     // 而生成设备授权码又必须先登录 —— 死锁，全新安装直接进不去面板。

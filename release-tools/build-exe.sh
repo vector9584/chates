@@ -69,6 +69,16 @@ c '1;36' "== exe 预检 =="
 [ -f electron/package.json ] || die "缺 electron/package.json"
 [ -f electron/main.js ]      || die "缺 electron/main.js"
 [ -d data-skeleton ]         || die "缺 data-skeleton（先跑 release-tools/make-data-skeleton.py）"
+$PYEXE - <<'PY' || die "Electron 桌面后端必须显式使用根路径，禁止继承 fnOS BASE_PATH"
+from pathlib import Path
+source = Path('electron/main.js').read_text(encoding='utf-8')
+start = source.index('function startBackend(')
+end = source.find('\nfunction ', start + 1)
+block = source[start:end if end >= 0 else len(source)]
+needle = "BASE_PATH: '/',"
+assert needle in block, "startBackend env must set BASE_PATH to '/'"
+print("OK desktop BASE_PATH=/")
+PY
 
 APP_VER=$($PYEXE -c "import json;print(json.load(open('electron/package.json',encoding='utf-8'))['version'])")
 ok "electron 版本 $APP_VER"
