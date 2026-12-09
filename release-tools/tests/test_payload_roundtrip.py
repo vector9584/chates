@@ -28,6 +28,7 @@ class PayloadContract(unittest.TestCase):
             generated_cache = {
                 'app/hermes-src/agent/__pycache__/loop.cpython-311.pyc': b'generated on builder',
                 'app/hermes-src/legacy.pyc': b'legacy bytecode',
+                'app/hermes-src/hermes_agent.egg-info/PKG-INFO': b'generated package metadata',
             }
             for rel, data in (files | generated_cache).items():
                 p = source / rel

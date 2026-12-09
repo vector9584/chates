@@ -43,7 +43,8 @@ def walk_files(root, subdirs):
             continue
         for dirpath, dirnames, filenames in os.walk(base):
             if sub == APP_GROUP:
-                dirnames[:] = [name for name in dirnames if name != "__pycache__"]
+                dirnames[:] = [name for name in dirnames
+                                if name != "__pycache__" and not name.endswith(".egg-info")]
             for fn in filenames:
                 if sub == APP_GROUP and fn.lower().endswith((".pyc", ".pyo")):
                     continue
