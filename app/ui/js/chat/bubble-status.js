@@ -219,8 +219,8 @@
         if(c.fallback && c.method !== 'static') nums.push('走过备用路径');
         if(c.why) nums.push(({auto:'自动触发',manual:'手动触发'})[c.why] || c.why);
         if(c.failureClass) nums.push(({no_progress:'上下文未缩短',lock_contended:'另一次压缩正在进行',summary_generation_aborted:'未生成可用摘要',session_split_failed:'会话写入失败',explicit_interrupt:'已停止',pool_saturated:'压缩队列已满',aux_model_fallback:'首选摘要模型失败'})[c.failureClass] || c.failureClass);
-        var txt = '第' + (i+1) + '次 · ' + who + (nums.length ? ' · ' + nums.join(' · ') : '');
-        return '<span class="sb-hop sb-hop-compaction"><b>📦</b><span class="sb-hop-n">上下文压缩</span><i>'+esc(txt)+'</i></span>';
+        var txt = who + (nums.length ? ' · ' + nums.join(' · ') : '');
+        return '<span class="sb-hop sb-hop-compaction"><b>📦</b><span class="sb-hop-n">第'+(i+1)+'次上下文压缩</span><i>'+esc(txt)+'</i></span>';
       }).join('');
     }
     // The live disclosure belongs to the turn, not to the first arriving attempt.

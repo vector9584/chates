@@ -8,6 +8,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>CHATES</title>
+  <script>
+  if (window.CHATES_SHELL?.isDesktop) document.documentElement.classList.add('chates-desktop');
+  </script>
   <!-- GitHub 授权弹窗的回跳落点（2026-12-01）：
        登录改成独立小窗（panel-gh-user.js 的 doLogin → window.open），授权回来落在小窗里。
        这段必须放在所有模块之前跑 —— ?gh_ok 会被 panel-issues-ui.js 抢先 replaceState 抹掉，
@@ -813,7 +816,7 @@
 <script type="module" src="js/shared/turn-compat.js?v=3550387f"></script>
 <script src="js/shared/tool-names.js?v=22f70573" defer></script>
 <script src="js/chat/toolcard.js?v=b95e22a0" defer></script>
-<script src="js/chat/bubble-status.js?v=c361c5e5" defer></script>
+<script src="js/chat/bubble-status.js?v=e3af8fab" defer></script>
 <script src="js/chat/tabs.js?v=c25af383" defer></script>
 <script src="js/panels/workspace.js?v=77cbf591" defer></script>
 <script src="js/panels/terminal.js?v=60c1bea2" defer></script>
@@ -827,7 +830,7 @@
 <script src="js/core/router.js?v=532836f1" defer></script>
 <script src="js/panels/tunnel.js?v=fc7cf5cf" defer></script>
 <script src="js/core/theme.js?v=b72699c4" defer></script>
-<script src="js/panels/overview.js?v=23161034" defer></script>
+<script src="js/panels/overview.js?v=ab840c66" defer></script>
 <script src="js/panel-external-access.js?v=66b4d338" defer></script>
 <script src="js/panels/models.js?v=abb9328b" defer></script>
 <script src="js/panels/extensions.js?v=e806f555" defer></script>
@@ -858,7 +861,7 @@
 <script src="js/panel-echo-ui.js?v=386584a9" defer></script>
 <link rel="stylesheet" href="css/panel-navigation.css?v=e053a5db">
 <link rel="stylesheet" href="css/panel-wordmark.css?v=d585d361">
-<link rel="stylesheet" href="css/panel-chat-avatar.css?v=7634606b">
+<link rel="stylesheet" href="css/panel-chat-avatar.css?v=1b5182af">
 <link rel="stylesheet" href="css/avatar-crop.css?v=9dfa5f16">
 <link rel="stylesheet" href="css/panel-gh-user.css?v=4f30aaf8">
 <script src="js/panel-rooms-ui.js?v=63ec8e5a" defer></script>
@@ -886,7 +889,7 @@
 <script src="js/panel-channels-ui.js?v=79ed9a69" defer></script>
 <script src="js/panel-typing-ui.js?v=f308c763" defer></script>
 <script src="js/panel-settings.js?v=236714bd" defer></script>
-<script src="js/panel-maintenance-ui.js?v=526fd108" defer></script>
+<script src="js/panel-maintenance-ui.js?v=feee4c77" defer></script>
 <script src="js/panel-config-recovery-ui.js?v=c8f17268" defer></script>
 <script src="js/panel-plans-ui.js?v=d1ddc290" defer></script>
 <script src="js/panel-library-drafts.js?v=f1279a85" defer></script>
@@ -909,8 +912,8 @@
 <script src="js/panel-chat-tail.js?v=1b179bd7" defer></script>
   <script src="js/panel-discussion-tail.js?v=5a2458b2" defer></script>
 <script src="js/panel-clarify.js?v=c13045e7" defer></script>
-<script src="js/panel-issues-ui.js?v=77e23aec" defer></script>
-<script src="js/panel-gh-user.js?v=9a8473b8" defer></script>
+<script src="js/panel-issues-ui.js?v=15e1d848" defer></script>
+<script src="js/panel-gh-user.js?v=84838602" defer></script>
 <script src="js/panel-push.js?v=8f7d9e91" defer></script>
 <script src="js/panel-unread-rail.js?v=82b1f980" defer></script>
 <script src="js/panel-scroll-diag.js?v=c6cb9793" defer></script>

@@ -99,7 +99,7 @@ function applyPanelVerGh(d){
   if(out) el.classList.add('is-outdated'); else el.classList.remove('is-outdated');
   var t = cur ? ('当前安装 v'+cur) : '点击检查更新';
   if(d&&d.latest) t += '\n最新发布 v'+String(d.latest).replace(/^v/i,'');
-  t += out ? '\n有新版本，点击去下载' : (cur ? '\n已是最新，点击重新检查' : '');
+  t += out ? '\n有新版本，点击去下载' : (d&&d.latest ? '\n已是最新，点击重新检查' : (cur ? '\n点击检查更新' : ''));
   el.title=t;
   el.onclick=function(ev){
     if(ev&&ev.shiftKey&&cur){ try{navigator.clipboard.writeText(cur); updTip('已复制 '+cur);}catch(e){} return; }
@@ -142,31 +142,26 @@ function checkUpdatesNow(el){
 }
 function loadGitHubVersion(){
   var el=document.getElementById('brandVerGh'); if(!el) return;
-  /* 每次打开都查：一个接口同时给出「本地安装版本 / 最新版 / 是否过期」。 */
-  fetch('api/update/check',{cache:'no-store'}).then(function(r){
-    if(!r.ok) throw new Error('HTTP '+r.status);
-    return r.json();
-  }).then(function(j){
-    if(j&&j.ok&&j.current){ applyPanelVerGh(j); return; }
-    throw new Error('no current');
-  }).catch(function(){
-    /* 查更新失败不能把标弄没了：退到只显示本地版本，不做过期判断 */
-    fetch('api/update/current',{cache:'no-store'}).then(function(r){ return r.ok?r.json():null; })
-      .then(function(j){ applyPanelVerGh(j&&j.tag?{current:j.tag}:null); })
-      .catch(function(){ applyPanelVerGh(null); });
-  });
+  fetch('api/update/current',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;})
+    .then(function(j){applyPanelVerGh(j&&j.tag?{current:j.tag}:null);})
+    .catch(function(){applyPanelVerGh(null);})
+    .then(function(){
+      return fetch('api/update/check',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;});
+    }).then(function(j){
+      if(j&&j.ok&&j.current&&!el.dataset.checking) applyPanelVerGh(j);
+    }).catch(function(){});
 }
-if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',function(){ setTimeout(loadGitHubVersion,600); });
-else setTimeout(loadGitHubVersion,600);
+if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',loadGitHubVersion);
+else loadGitHubVersion();
 
 function applyPanelVer(d){
   var el=document.getElementById('brandVer'); if(!el) return;
   /* 顶栏两个标各管一件事，别让它们显示同一个数：
      本地标 = 代码提交（sha），GitHub 标 = 发布版本号。
      两边都显示版本号时会出现"两个 1.20.8"，看着就像坏了。 */
-  var label='Gitea '+(d.sha||'--')+(d.changes?'*':'');
+  var label=(d.packaged?'构建 ':'Gitea ')+(d.sha||'--')+(d.changes?'*':'');
   el.textContent=label;
-  var full='本地代码提交 '+(d.full||d.sha||'');
+  var full=(d.packaged?'安装包构建提交 ':'本地代码提交 ')+(d.full||d.sha||'');
   if(d.version) full+='\n仓库声明版本 v'+d.version;
   if(d.full) full+='\n提交 '+(d.sha||'')+' '+(d.full||'');
   if(d.changes) full+='\n（'+d.changes+' 处未提交改动，未算进这版）';
@@ -181,47 +176,55 @@ function applyPanelVer(d){
     catch(e){ if(window.ui&&ui.toast) ui.toast('提交号 '+txt); }
   };
 }
-/* 2026-12-02：这三个请求（repositories → releases → history）串行跑，实测 2.5~2.7 秒，
-   全是为了给「概览页」底栏填版本号。原来页面一加载 900ms 后无条件就发，
-   用户压根没打开概览，白占首屏 6 个连接名额 —— 实测首屏 24 个 API 请求里
-   就这几个把队列堵死，导致点「本会话」要排在 2~3 秒的请求后面。
-   改成：进概览页（switchPage('overview') → renderOverview）时才拉，且只拉一次。 */
-var _panelVerLoaded = false;
+/* 顶栏跨页面显示，启动时只读本地提交号。发布元数据和历史仍在打开概览后读取。 */
+var _panelVersionRequest = null;
+var _panelVersionDetailsRequested = false;
 function loadPanelVersion(){
-  if(_panelVerLoaded) return;
-  var el=document.getElementById('brandVer'); if(!el) return;
-  _panelVerLoaded = true;
-  fetch('api/maintenance/repositories',{cache:'no-store'}).then(function(r){
+  if(_panelVersionRequest) return _panelVersionRequest;
+  _panelVersionRequest = fetch('api/maintenance/repositories',{cache:'no-store'}).then(function(r){
     if(!r.ok) throw new Error('HTTP '+r.status);
     return r.json();
   }).then(function(j){
     var repo=((j&&j.repositories)||[]).filter(function(x){return x.id==='panel';})[0];
-    if(!repo||!repo.available||!repo.head) throw new Error('no head');
-    var d={sha:repo.head.slice(0,7),full:repo.head,changes:repo.changes||0,date:'',subject:'',version:''};
+    var repoHead=repo&&repo.available&&repo.head;
+    var full=repoHead||(j&&j.buildCommit);
+    var installed=j&&j.installed&&j.installed.tag;
+    if(!full&&installed) return {installed:installed,packaged:true};
+    if(!full) throw new Error('no head');
+    var d={sha:full.slice(0,7),full:full,changes:repoHead?repo.changes||0:0,
+      installed:installed,packaged:!repoHead,date:'',subject:'',version:''};
     applyPanelVer(d);
-    /* 版本号从仓库里的 win/version.json 读（releases 接口给），
-       拿不到就只显示 sha，不编造。 */
+    return d;
+  }).catch(function(){
+    // 公共安装可能没有全量仓。保持隐藏，之后打开概览时可重试。
+    _panelVersionRequest = null;
+    return null;
+  });
+  return _panelVersionRequest;
+}
+function loadPanelVersionDetails(){
+  loadPanelVersion().then(function(d){
+    if(!d || d.packaged || _panelVersionDetailsRequested) return;
+    _panelVersionDetailsRequested = true;
     fetch('api/maintenance/releases',{cache:'no-store'}).then(function(r){
       return r.ok?r.json():null;
     }).then(function(rel){
       var local=rel&&rel.localVersion;
       if(local){ d.version=local; applyPanelVer(d); }
     }).catch(function(){});
-    return fetch('api/maintenance/history?repo=panel',{cache:'no-store'}).then(function(r){
+    fetch('api/maintenance/history?repo=panel',{cache:'no-store'}).then(function(r){
       return r.ok?r.json():null;
     }).then(function(h){
       var c=((h&&h.commits)||[])[0];
-      if(c&&c.hash===repo.head){ d.date=c.date; d.subject=c.subject||''; applyPanelVer(d); }
+      if(c&&c.hash===d.full){ d.date=c.date; d.subject=c.subject||''; applyPanelVer(d); }
     }).catch(function(){});
-  }).catch(function(){ /* 未登录或接口不可用：留「--」，不拿 fnOS 包 build 号冒充版本 */ });
+  });
 }
-/* 进概览页才拉版本号（见上面说明）；面板启动时不发，省首屏连接。
-   失败不锁死：_pvTried 只在下一次进概览且上一次已完成时跳过。 */
-var _pvTried = false;
+if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',loadPanelVersion);
+else loadPanelVersion();
 document.addEventListener('hermes:page', function(e){
   if(!(e && e.detail && e.detail.page === 'overview')) return;
-  if(_pvTried) return;
-  setTimeout(function(){ _pvTried = true; loadPanelVersion(); }, 120);
+  setTimeout(loadPanelVersionDetails,120);
 });
 
 function applyServiceState(s){

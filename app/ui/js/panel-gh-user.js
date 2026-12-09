@@ -34,7 +34,11 @@
       if (!r.ok) return;
       state = await r.json();
     } catch { return; }
+    const previousLogin = window.__GH_LOGIN__ || '';
     paint();
+    if (window.__GH_LOGIN__ && window.__GH_LOGIN__ !== previousLogin) {
+      window.dispatchEvent(new Event('chates:gh-account-ready'));
+    }
     /* 云端索引坏了必须主动挂红圈：等主人自己悬停才发现，等于没提示。
        静默挂圈（quiet），不然每次刷新都弹一次气泡。 */
     const g = state.gist;
@@ -250,21 +254,28 @@
        拿到的是非 null 的 WindowProxy，只是对它的 location 赋值被拦下 —— 窗口停在
        about:blank，手机上看到的就是一片白。只有微信/QQ 内置浏览器才真返回 null，
        所以按句柄判空永远兜不到移动端。pointer:fine 判据顺带覆盖了平板和触屏笔电。 */
-    const isMobile = /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
-      || (window.matchMedia && !window.matchMedia('(pointer:fine)').matches);
+    const isDesktopApp = window.CHATES_SHELL?.isDesktop === true;
+    const isMobile = !isDesktopApp && (/Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+      || (window.matchMedia && !window.matchMedia('(pointer:fine)').matches));
     if (isMobile) {
       try { sessionStorage.setItem('chates:gh-from-avatar', '1'); } catch { /* 隐私模式禁用存储，照跳 */ }
       location.href = url;   // 整页跳转，回来靠 return_to 落回原页面
       return;
     }
-    /* 2026-12-01：窗口先开空的，再设地址。直接 window.open(跨站地址) 时，
-       桌面壳（Electron）拿到的是 about:blank、被窗口策略拒掉；网页端则会被浏览器
-       的弹窗/跳转拦截按情况掐掉。先开空窗拿到句柄，再赋值 location，两边都是
-       从 about:blank 出发的同一次跳转，不再依赖一次性 open(url)。 */
-    const w = window.open('', 'chatesGhLogin',
+    // 桌面壳允许本机 OAuth 入口直接开窗，授权重定向发生在小窗内。
+    const w = window.open(isDesktopApp ? url : '', 'chatesGhLogin',
       'width=520,height=680,menubar=no,toolbar=no,location=yes,status=no');
-    if (!w) { location.href = url; return; }   // 弹窗被拦才退回整页跳转
-    try { w.location.href = url; } catch { w.location = url; }
+    if (!w) {
+      if (isDesktopApp) {
+        window.ui?.toast?.('无法打开 GitHub 登录窗口，请重试');
+      } else {
+        location.href = url;
+      }
+      return;
+    }
+    if (!isDesktopApp) {
+      try { w.location.href = url; } catch { w.location = url; }
+    }
     closeMenu();
     /* 2026-12-01：中转模式下授权页停在 <chates-relay-host>，成功后那一跳落回
        本机 /auth/github/callback?gh_pending=<state>。这个轮询以前只在问题反馈面板里
@@ -698,6 +709,7 @@
   }
 
   window.pwGhUserRefresh = refresh;
+  window.pwGhUserLogin = doLogin;
   /* 给验收脚本用：直接驱动 OAuth 入口，不必真的走一遍 GitHub */
   window.__ghDoLogin = doLogin;
   /* 给验收脚本用：单独驱动状态环，不必真的去点上传 */

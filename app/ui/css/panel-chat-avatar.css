@@ -203,45 +203,25 @@ body.theme-dark .chat-body .msg.assistant .msg-bubble{color:var(--hp-ink)}
 }
 
 @media(max-width:820px){
-  /* 2026-11-13 第 40 条：手机端同样贴到对侧头像边线。旧值 86% 是「留白美」时代的，
-     实测 390 宽下两侧各空 13px。这里 -28px 是按手机网格(40px 头像 + 8px gap + 12px 内边距)
-     量出来的：助手右沿 328 = 用户头像左沿，用户左沿 52 = 助手头像右沿。 */
+  /* 让窄视口的气泡留出对侧头像的宽度。 */
   .chat-body .msg .msg-bubble{max-width:calc(100% - 28px)}
-  /* 流式期跑马灯降级(2026-11-21 手机发热根因):hp-ring-hue 用 filter:hue-rotate 每帧
-     强制重建合成层整块重着色,是 Safari 上最烧 GPU 的操作之一;hp-ring-spin 用 CSS 变量
-     动画 conic-gradient 角度,也无法 GPU 加速、每帧重绘。移动端去掉 hue-rotate、spin 降频。
-     ═══ 2026-12-03 第二次降载（主人反馈 iOS 开页面发烫）═══════════════════
-     11-21 只降了频率，没解决本质：conic-gradient 的 --ring-angle 是自定义属性，
-     每改一次整块渐变都要重新光栅化，Safari 不能走合成层。3s 一圈也是每帧算。
-     手机上干脆换成静态描边 + 呼吸透明度（opacity 走合成层，零重绘）。  */
-  .chat-body .msg.running .hp-ring{
-    background:none;
-    border:2px solid var(--hp-c1);
-    border-radius:inherit;
-    animation:hp-ring-breathe-mobile 1.6s ease-in-out infinite;
-  }
 }
-@keyframes hp-ring-breathe-mobile{0%,100%{opacity:.35}50%{opacity:1}}
 
-/* ═══ 2026-12-03 第三次降载：手机整屏静止 ═══════════════════════════════
-   第二次降载（上面那段）把 conic-gradient 换成了纯 opacity 呼吸，但真机实测
-   主线程仍然 23.1%、RecalcStyleCount 97/10s。原因不在跑马灯本身，而在它带来的
-   **每帧合成层提交**：气泡里 218 条消息、每条一枚绝对定位的环带层，只要还有
-   一条在动，整块 layer tree 每次都要重新提交。
-   手机上这个视觉收益（一条正在跑的会话的呼吸）远不值这个电量，这里彻底关掉：
-   运行态改为静态实心描边，排队态保留一次性静态光晕（非动画），零动画 = 零合成提交。 */
+/* 手机网页保留静态描边和光晕以减少合成开销。
+   Electron 页面缩放也会缩窄 CSS 视口，桌面动画由系统的动态效果偏好控制。 */
 @media(max-width:820px){
-  .chat-body .msg.running .hp-ring{
+  :where(html:not(.chates-desktop)) .chat-body .msg.running .hp-ring{
     animation:none !important;
+    background:none;
+    border:2px solid var(--hp-c2);
+    border-radius:inherit;
     opacity:1;
-    border-color:var(--hp-c2);
   }
-  .chat-body .msg.running .hp-line{stroke:transparent}
-  .chat-body .msg.queued .hp-halo,
-  .chat-body .msg.queued .hp-line,
-  .chat-body .msg.queued .hp-shape{animation:none !important}
-  .chat-body .msg.queued .hp-halo{opacity:var(--hp-glow-peak);stroke-width:var(--hp-glow-width)}
-  .chat-body .msg.queued .hp-line{stroke:var(--hp-breath)}
+  :where(html:not(.chates-desktop)) .chat-body .msg.queued .hp-halo,
+  :where(html:not(.chates-desktop)) .chat-body .msg.queued .hp-line,
+  :where(html:not(.chates-desktop)) .chat-body .msg.queued .hp-shape{animation:none !important}
+  :where(html:not(.chates-desktop)) .chat-body .msg.queued .hp-halo{opacity:var(--hp-glow-peak);stroke-width:var(--hp-glow-width)}
+  :where(html:not(.chates-desktop)) .chat-body .msg.queued .hp-line{stroke:var(--hp-breath)}
 }
 
 /* ── 真头像：把 .chat-sender 里的 .pw-avatar（可能是 gif 的 <img>）搬进 40px 方图。

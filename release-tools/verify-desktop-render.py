@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import socket
 import subprocess
 import sys
@@ -37,6 +39,10 @@ def verify_splash(chromium, splash: Path, original_logo: Path) -> None:
         page.goto(splash.resolve().as_uri())
         logo = page.get_by_role("img", name="CHATES")
         logo.evaluate("img => img.decode()")
+        for element in (page.locator("html"), page.locator("body"), logo):
+            background = element.evaluate("el => {const s = getComputedStyle(el); return [s.backgroundColor, s.backgroundImage];}")
+            if background != ["rgba(0, 0, 0, 0)", "none"]:
+                raise RuntimeError("splash logo must render without an opaque background")
         if logo.get_attribute("src") != "./images/logo-cat-full-dark.png":
             raise RuntimeError("splash must use a package-relative logo")
         if (splash.parent / "images" / original_logo.name).read_bytes() != original_logo.read_bytes():
@@ -58,7 +64,7 @@ def main() -> int:
     parser.add_argument("--python-script", type=Path, default=Path(sys.executable).parent)
     parser.add_argument("--node", default="node")
     args = parser.parse_args()
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import expect, sync_playwright
 
     with sync_playwright() as pw:
         chromium = pw.chromium.launch(headless=True)
@@ -74,6 +80,11 @@ def main() -> int:
                 listener.bind(("127.0.0.1", 0))
             port, gateway_port, dashboard_port = (s.getsockname()[1] for s in (ui, gateway, dashboard))
         app_dir = args.app_dir.resolve()
+        with (app_dir / "BUILD-MANIFEST.txt").open(encoding="utf-8") as manifest:
+            build = re.fullmatch(r"# commit ([a-f0-9]{40})", manifest.readline().strip())
+        if not build:
+            raise RuntimeError("desktop package has no valid build commit")
+        version = json.loads((app_dir / "version.json").read_text(encoding="utf-8"))["version"]
         data_dir = root / "data"
         var_dir = root / "var"
         data_dir.mkdir()
@@ -119,7 +130,26 @@ def main() -> int:
                 page.on("response", lambda res: failures.append(f"HTTP {res.status} {res.url}")
                         if res.status >= 400 and res.request.resource_type in static_types else None)
                 origin = f"http://127.0.0.1:{port}/"
+                pending_remote = []
+                page.route("**/api/update/check", lambda route: pending_remote.append(route))
+                page.route("**/api/maintenance/releases", lambda route: pending_remote.append(route))
                 page.goto(origin, wait_until="load", timeout=45000)
+                local_badge = page.locator("#brandVer")
+                expect(local_badge).to_have_text(f"构建 {build[1][:7]}", timeout=15000)
+                expect(local_badge).to_be_visible()
+                expect(page.locator("#brandVerGh")).to_have_text(version, timeout=30000)
+                page.locator('.nav-btn[data-group="maintenance"]').click()
+                expect(page.locator("#extAccessStateText")).to_have_text("未开启", timeout=10000)
+                expect(page.locator("#extAccessOpen")).to_be_visible()
+                expect(page.locator("#extAccessOpen")).to_have_attribute(
+                    "href", re.compile(r"^https://[^/:]+/remote/$"))
+                page.locator('.section-navigation').get_by_role("button", name="本地版本", exact=True).click()
+                expect(page.locator("#maintenanceReleases [data-installed-version]")).to_be_visible(timeout=5000)
+                expect(page.locator("[data-installed-version] .maintenance-release-version")).to_have_text(version)
+                expect(page.locator("[data-installed-version] code")).to_have_text(build[1][:12])
+                for route in pending_remote:
+                    route.abort()
+                print(f"DESKTOP: offline installed {version}; build {build[1][:7]}; external link rendered")
                 result = page.evaluate("""() => {
                   const root = document.querySelector('.app');
                   const css = [...document.querySelectorAll('link[rel=stylesheet]')].map(x => ({href:x.href, loaded:!!x.sheet}));

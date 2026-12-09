@@ -8,6 +8,7 @@ import {createChannelRuntime} from './panel-channel-runtime.js';
 import {inspectServicePortConflicts} from './panel-process-guard.js';
 import {createUpdateHandler,readInstalledVersion} from './panel-update.js';
 import {createExternalAccess,isExternalPath} from './panel-external-access.js';
+import {bundledExternalAccessUrl} from './github-oauth.js';
 // Hermes Agent 监控服务 — 基于 Node.js 的 HTTP 服务（Unix Socket），WebSocket 由 ws 库提供
 import { spawn, spawnSync, execSync, execFile } from "child_process";
 import { createRequire } from "module";
@@ -1932,6 +1933,10 @@ function isRejectedByProvider(e) {
 async function chatRequest(provider, message, history, reqSignal, sessionId, execution = {}) {
   const providerBase = resolveProviderBase(provider);
   const isGateway = providerBase === GATEWAY_API.replace(/\/$/, "");
+  // Snapshot the options once so the request and its log describe the same turn.
+  const modelOptions = !isGateway ? null : Object.hasOwn(execution, "modelOptions")
+    ? execution.modelOptions
+    : sessionReasoningOpts.get(String(sessionId));
   const apiKey = MONITOR_TOKEN;
   const headers = { "Content-Type": "application/json" };
   if (apiKey && apiKey !== "none") {
@@ -1969,8 +1974,7 @@ async function chatRequest(provider, message, history, reqSignal, sessionId, exe
         }
         /* 思考强度（2026-11-20）：前端展开栏选的档位，原样交给网关。
            只有走网关才有意义 —— 直连上游供应商时 model_options 是网关私有字段。 */
-        const _rmo = sessionId ? sessionReasoningOpts.get(String(sessionId)) : null;
-        if (isGateway && _rmo) payload.model_options = _rmo;
+        if (modelOptions) payload.model_options = modelOptions;
         if (isGateway && execution.goal) payload.chates_goal = execution.goal;
         if (isGateway && execution.requestId) payload.chates_turn = execution.requestId;
         if (isGateway && execution.plan) payload.chates_plan = true;
@@ -1986,8 +1990,7 @@ async function chatRequest(provider, message, history, reqSignal, sessionId, exe
        所以把实际发出去的档位写进这条日志行。reason=- 表示没带 model_options
        （跟随服务商默认），旧日志行没有这个字段，前端按「未记」处理。 */
     const _rsn = (() => {
-      const _opt = sessionId ? sessionReasoningOpts.get(String(sessionId)) : null;
-      const _r = _opt && _opt.reasoning;
+      const _r = modelOptions?.reasoning;
       if (!_r) return "-";
       if (_r.enabled === false) return "off";
       return String(_r.effort || "on");
@@ -4170,7 +4173,7 @@ const panelChatQueue = new ChatQueue({
     noteSessionReasoning(sid, p.model_options);
     _streamResultCache.delete(sid); _bumpGen(sid);
     const sink={data:{},send:raw=>emit(JSON.parse(raw)),ping(){},close(){}};
-    await runChatWS(sink,sid,p.message,p.system,{model:p.model||'',provider:p.provider||''},{signal,requestId:job.id,snapshot:job.snapshot,goal:p.goal,plan:p.plan});
+    await runChatWS(sink,sid,p.message,p.system,{model:p.model||'',provider:p.provider||''},{signal,requestId:job.id,snapshot:job.snapshot,goal:p.goal,plan:p.plan,modelOptions:p.model_options || null});
     const saved=getSession(sid)?.messages?.find(m=>m.role==='assistant'&&m.request_id===job.id&&!m._streaming&&m.queue_status);
     if(!saved){
       // Queue already has the stream checkpoint; preserve that result and flag the failed transcript save.
@@ -4622,19 +4625,20 @@ const gwSettings = {};
 try { mergeEnvFile(gwSettings, join(DATA_DIR, '.env')); }
 catch (e) { log("[外部访问] 无法读取本机配置: " + e.message); }
 const gwSetting = (key) => process.env[key] || gwSettings[key] || "";
-const GW_PUBLIC_URL = gwSetting('CHATES_GW_URL') || "";
+const BUILTIN_GW_URL = "";
+const GW_PUBLIC_URL = gwSetting('CHATES_GW_URL') || BUILTIN_GW_URL || bundledExternalAccessUrl();
 const GW_HOST = gwSetting('CHATES_GW_HOST') || (() => {
   try { return new URL(GW_PUBLIC_URL).hostname; } catch { return ""; }
 })();
 const GW_DEFAULT_IP = "";
-const GW_IP = gwSetting('CHATES_GW_IP') || GW_DEFAULT_IP || GW_HOST;
+const GW_IP = gwSetting('CHATES_GW_IP') || (GW_PUBLIC_URL === BUILTIN_GW_URL ? GW_DEFAULT_IP : '') || GW_HOST;
 const GW_HOST2 = gwSetting('CHATES_TUNNEL_HOST') || GW_HOST;
 const TUNNEL_CTL_PORT = Number(gwSetting('CHATES_TUNNEL_PORT') || 7008);
 let _tunnel = null;
 let _tunnelState = { state: "down", port: 0, since: "" };
 
 async function startTunnel() {
-  if (!GW_HOST2 || !GW_PUBLIC_URL) return;
+  if (RENDER_PROBE_ONLY || !GW_HOST2 || !GW_PUBLIC_URL) return;
   const cred = externalAccess.readTunnelCred();
   if (!cred || !cred.user || !cred.password) {
     log("[隧道] 没有凭据，不启动");
@@ -5892,13 +5896,15 @@ const handleSpeechConfig = createSpeechConfigHandler({python: join(VENV_BIN, PY_
   lockRoot: join(VAR_DIR, 'panel-state'), checkToken});
 const handleConnectorTools = createConnectorToolsHandler({getConnector, readState: () => panelConnectorStore.all(), checkToken, call: callConnectorTool});
 const handleConnectorConfig = createConnectorHandler({catalog: CONNECTOR_CATALOG, store: panelConnectorStore, checkToken, probe: probeConnector});
-const handleMaintenance = createMaintenanceHandler({checkToken, envFile: join(DATA_DIR, '.env'), repositories: [
+const handleMaintenance = createMaintenanceHandler({checkToken, envFile: join(DATA_DIR, '.env'),
+  buildManifest: process.env.CHATES_DESKTOP === '1' ? join(APP_DIR, 'BUILD-MANIFEST.txt') : undefined,
+  repositories: process.env.CHATES_DESKTOP === '1' ? [] : [
   {id: 'panel', name: 'CHATES 全量源码仓', path: GITEA_REPO_DIR},
 ], releases: {
   /* 直接读 Gitea 自己的仓库目录（本机 8418 那套 Gitea 的实体，gitea:AppUsers 755 只读可进）。
      不绕工作副本：工作副本在 /vol3 上，要穿软链，权限链一断维护页就哑。
      这里是真源，历史完整，路径稳定。 */
-  gitea: {path: GITEA_REPO_DIR,
+  gitea: process.env.CHATES_DESKTOP === '1' ? undefined : {path: GITEA_REPO_DIR,
     versionFile: '', versionRef: 'main:win/version.json',
     /* 只读查分支 head 用；token 从环境变量拿，不写进代码。
        没有 token 时 ls-remote 那条本来就会失败，此时退化成"未确认"而不是报错。 */

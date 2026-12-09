@@ -14,9 +14,10 @@
  *   HTTP Basic（浏览器原生弹窗，零前端改造，任何浏览器都支持）
  *   配合 session token 减少重复计算 bcrypt 的开销。
  */
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from "crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync , chmodSync } from "fs";
+import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
+import { readFileSync } from "fs";
 import { join } from "path";
+import { atomicWriteJSON } from "./panel-state.js";
 
 const EA_DIR = "external-access";
 
@@ -25,21 +26,8 @@ export function createExternalAccess({ dataDir }) {
   const enabledPath = join(dir, "enabled.json");
   const usersPath = join(dir, "users.json");
 
-  function ensureDir() {
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o755 });
-  }
-
   function readJson(p, fallback) {
     try { return JSON.parse(readFileSync(p, "utf8")); } catch (_) { return fallback; }
-  }
-
-  function writeJson(p, obj) {
-    ensureDir();
-    // 先写临时文件再 rename，避免读到半截 JSON
-    const tmp = p + ".tmp";
-    writeFileSync(tmp, JSON.stringify(obj, null, 2), { mode: 0o600 });
-    try { writeFileSync(p, readFileSync(tmp), { mode: 0o600 }); } catch (_) {}
-    try { require("fs").unlinkSync(tmp); } catch (_) {}
   }
 
   function isEnabled() {
@@ -47,7 +35,7 @@ export function createExternalAccess({ dataDir }) {
   }
 
   function setEnabled(on) {
-    writeJson(enabledPath, { enabled: !!on, changedAt: new Date().toISOString() });
+    atomicWriteJSON(enabledPath, { enabled: !!on, changedAt: new Date().toISOString() });
     return isEnabled();
   }
 
@@ -83,14 +71,14 @@ export function createExternalAccess({ dataDir }) {
     const idx = list.findIndex(u => u.user === user);
     const rec = { user, hash: hashPassword(password), created: new Date().toISOString() };
     if (idx >= 0) list[idx] = rec; else list.push(rec);
-    writeJson(usersPath, list);
+    atomicWriteJSON(usersPath, list);
     return { ok: true };
   }
 
   function delUser(user) {
     const arr = readJson(usersPath, []);
     const list = (Array.isArray(arr) ? arr : []).filter(u => u.user !== user);
-    writeJson(usersPath, list);
+    atomicWriteJSON(usersPath, list);
     return { ok: true };
   }
 
@@ -132,7 +120,7 @@ export function createExternalAccess({ dataDir }) {
   }
   function writeState(patch) {
     const cur = readState();
-    writeJson(statePath, { ...cur, ...patch });
+    atomicWriteJSON(statePath, { ...cur, ...patch });
     return readState();
   }
 
@@ -143,8 +131,7 @@ export function createExternalAccess({ dataDir }) {
     return c && c.user ? c : null;
   }
   function saveTunnelCred(cred) {
-    writeJson(credPath, cred);
-    try { chmodSync(credPath, 0o600); } catch (_) {}
+    atomicWriteJSON(credPath, cred);
     return true;
   }
 

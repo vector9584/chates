@@ -235,10 +235,18 @@
     }).then(function (res) {
       var body = res.body || {};
 
-      /* 没登录：先存草稿再整页跳授权，回来接着填 */
+      /* 没登录：先存草稿，桌面版复用账号菜单的登录小窗。 */
       if (res.status === 401 && body.need_login) {
         saveDraft(card);
         if (body.login_url) {
+          if (window.CHATES_SHELL?.isDesktop && typeof window.pwGhUserLogin === 'function') {
+            btn.disabled = false;
+            btn.textContent = '提交';
+            card.dataset.waitingForGhLogin = '1';
+            showMsg(card, '在 GitHub 登录窗口授权后，可回来提交', 'ok');
+            window.pwGhUserLogin();
+            return;
+          }
           showMsg(card, '正在跳转到 GitHub 授权…', 'ok');
           window.location.href = body.login_url;
           return;
@@ -607,6 +615,15 @@
 
   window.pwIssueOpen = open;
   window.pwIssueClose = close;
+  window.addEventListener('chates:gh-account-ready', function () {
+    var card = document.querySelector('.pw-issue-card');
+    if (!card) return;
+    renderWho(card);
+    if (card.dataset.waitingForGhLogin === '1') {
+      delete card.dataset.waitingForGhLogin;
+      showMsg(card, 'GitHub 授权已通过，可以提交了', 'ok');
+    }
+  });
 
   /* ─── 从 GitHub 授权落地：消化 ?gh_ok / ?gh_error ───────────────
    * 回调是后端 302 回面板根地址并带参数，这里读一次：

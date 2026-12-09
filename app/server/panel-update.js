@@ -55,10 +55,11 @@ function readInstallManifest() {
 }
 
 export function readInstalledVersion() {
-  const env = String(process.env.CHATES_APPVER || process.env.TRIM_APPVER || '').trim();
+  const desktop = process.env.CHATES_DESKTOP === '1';
+  const env = String(process.env.CHATES_APPVER || (!desktop && process.env.TRIM_APPVER) || '').trim();
   if (env) return { tag: env.replace(/^v/i, ''), date: '', name: '', source: 'env' };
 
-  const mf = readInstallManifest();
+  const mf = desktop ? null : readInstallManifest();
   if (mf) return { tag: mf.tag, date: '', name: '', source: 'manifest' };
 
   const roots = [

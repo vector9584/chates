@@ -83,11 +83,14 @@ const turn = {
   version: 1, id: 's:1:x', startedAt: Date.now() - 9000, phase: 'done', ms: 9000,
   attempts: [{name: '8YES · gpt特惠分组', route: '0', status: 'received', reasons: []}],
   compactions: [{at: Date.now(), provider: 'deepseek', model: 'deepseek-v4.1-flash',
-    beforeTokens: 45200, contextLimit: 200000, durationMs: 8200, why: '会话消息数超限自动触发'}],
+    beforeTokens: 45200, contextLimit: 200000, durationMs: 8200, why: '会话消息数超限自动触发'},
+    {at: Date.now(), durationMs: 1500}],
 };
 const html = BubbleStatus.barHTML(turn, null);
 assert.ok(/<details/.test(html), '完成态必须可展开');
-assert.ok(/上下文压缩/.test(html), '展开区要有上下文压缩这一行');
+assert.deepStrictEqual([...html.matchAll(/class="sb-hop-n">(第\d+次上下文压缩)<\/span>/g)].map(m => m[1]),
+  ['第1次上下文压缩', '第2次上下文压缩'], '同轮压缩逐条编号，编号放入标题');
+assert.ok(/未记录模型/.test(html), '旧记录缺模型时不要猜');
 assert.ok(/deepseek-v4\.1-flash/.test(html), '展开区必须写明用什么模型压缩的');
 assert.ok(/45\.2k/.test(html), '展开区要显示压前 token（k 缩写）');
 assert.ok(/8\.2s/.test(html), '展开区要有压缩耗时');

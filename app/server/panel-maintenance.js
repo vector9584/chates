@@ -1,9 +1,10 @@
 import {execFile} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {githubApiBase} from './github-oauth.js';
+import {readInstalledVersion} from './panel-update.js';
 
 const frozen = /^\/api\/(?:hermes\/update(?:\/|$)|app\/(?:update(?:\/|$)|auto-update$|hot-patch$))/;
-export function createMaintenanceHandler({repositories, checkToken, run = execFile, releases = {}, envFile}) {
+export function createMaintenanceHandler({repositories, checkToken, run = execFile, releases = {}, envFile, buildManifest}) {
   const reply = (body, status = 200) => new Response(JSON.stringify(body), {status,
     headers: {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
   /* 版本来源：Gitea 全量仓（内网，可能不可达）+ GitHub 发布仓（外网，人人可见）。
@@ -189,7 +190,14 @@ export function createMaintenanceHandler({repositories, checkToken, run = execFi
           return {id:repo.id,name:repo.name,head:head.trim(),changes,available:true};
         } catch(error) {return {id:repo.id,name:repo.name,available:false,error:error.message};}
       }));
-      return reply({ok:true,repositories:items});
+      let buildCommit;
+      if (buildManifest && !items.some(item => item.id === 'panel' && item.available)) {
+        try {
+          buildCommit = /^# commit ([a-f0-9]{40})\r?\n/i.exec(readFileSync(buildManifest, 'utf8'))?.[1];
+        } catch (_) {}
+      }
+      const installed = buildManifest ? readInstalledVersion() : undefined;
+      return reply({ok:true,repositories:items,buildCommit,installed:installed ? {tag:installed.tag} : undefined});
     }
     if (path === '/api/maintenance/releases') {
       const [gitea, github] = await Promise.all([giteaRelease(), githubRelease()]);

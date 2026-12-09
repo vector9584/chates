@@ -67,6 +67,13 @@ export function githubApiBase(envPath) {
   return origin ? `${origin}/api/gh` : '';
 }
 
+// Only the bundled service is known to also host the external access gateway.
+export function bundledExternalAccessUrl() {
+  if (!RELAY_DEFAULT.startsWith('https://')) return '';
+  const origin = relayOrigin('', RELAY_DEFAULT);
+  return origin ? `${origin}/remote/` : '';
+}
+
 export function oauthConfig(envPath) {
   const c = readEnvFile(envPath, [
     'GITHUB_OAUTH_CLIENT_ID',

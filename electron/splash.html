@@ -7,18 +7,19 @@
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { height: 100%; }
   body {
-    background: radial-gradient(120% 100% at 50% 0%, #12203a 0%, #0b1220 55%, #070c15 100%);
-    color: #dbe7f5;
+    background: transparent;
+    color: #1f2937;
     font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: 16px;
     -webkit-user-select: none; user-select: none;
     overflow: hidden;
   }
-  .brand { display: block; width: 168px; height: auto; animation: bob 2.4s ease-in-out infinite; }
+  .brand { display: block; width: 168px; height: auto; filter: drop-shadow(0 0 2px #fff); animation: bob 2.4s ease-in-out infinite; }
   @keyframes bob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
-  .msg { font-size: 13px; color: #6f8399; letter-spacing: .06em; min-height: 18px; }
-  .sub { font-size: 11px; color: #46586d; letter-spacing: .02em; height: 14px;
+  .msg, .sub { text-shadow: 0 0 2px #fff, 0 0 5px #fff; }
+  .msg { font-size: 13px; letter-spacing: .06em; min-height: 18px; }
+  .sub { font-size: 11px; letter-spacing: .02em; height: 14px;
     max-width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: center; }
   .bar { width: 260px; height: 4px; border-radius: 2px; background: #1b2a3f; overflow: hidden; }
   .bar > i { display: block; height: 100%; width: 0%; border-radius: 2px;

@@ -533,7 +533,9 @@ function createSplash() {
     frame: false,
     resizable: false,
     show: false,
-    backgroundColor: '#0b1220',
+    backgroundColor: '#00000000',
+    transparent: true,
+    hasShadow: false,
     webPreferences: { contextIsolation: true },
   });
   const f = path.join(__dirname, 'splash.html');
