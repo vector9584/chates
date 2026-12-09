@@ -1,8 +1,8 @@
 {
   "name": "HermesWin",
   "version": "1.20.13",
-  "kernel_commit": "580ec5c55b224c521df0fffafd675c1b9c29c058",
-  "kernel_sha256": "c781f5f860071e441959f773744cb627283bee92fe5823809bbcc0c11beb1269",
+  "kernel_commit": "6fb80dcb9e4073730fdd7106ecaed48ec2019451",
+  "kernel_sha256": "c7e3854bb33979673406101d3b8b351b35d6ea829a7d94b988994ccd568622f1",
   "built": "2026-12-08",
   "repo": "https://github.com/vector9584/chates"
 }
