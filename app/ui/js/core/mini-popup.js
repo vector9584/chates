@@ -50,6 +50,7 @@ var REASONING_DEFAULT = 'off';
              后端一回来立刻覆盖。两层同值就什么都不做，不同值以后端为准。
    所以这里不再把本地当唯一真源，也不在没会话 id 时假装写成功。 */
 var _reasoningMap = (function(){ try{ var s=localStorage.getItem('hermes_session_reasoning_map'); return s?(JSON.parse(s)||{}):{}; }catch(e){ return {}; } })();
+var _reasoningWrites = new Map();
 /* 2026-12-07：老会话存的是 'high'（当时是第四档）。现在第四档换成 xhigh，
    读的时候把它归一过去，否则 reasoningIndexOf 认不出、滑块掉回「关」。 */
 function _lvAlias(id){
@@ -74,34 +75,31 @@ function _setSessionReasoning(sid, level){
 /* 把档位写进后端会话状态。失败不打断用户操作：本地已经生效，
    下一轮请求照样带 model_options.reasoning，只是刷新后要靠本地缓存兜底。 */
 function pushReasoningToServer(sid, level){
-  if(!sid) return;
-  try{
-    var payload = (level==='off') ? {reasoning:{enabled:false}} : {reasoning:{enabled:true, effort:level}};
-    var body = JSON.stringify(payload);
-    fetch('/app/hermes-agent/api/workspace-ui/session-reasoning/'+encodeURIComponent(sid), {
-      method:'PUT', headers:{'Content-Type':'application/json'}, body:body, credentials:'same-origin'
-    }).catch(function(){});
-  }catch(e){}
+  var path='/api/workspace-ui/session-reasoning/'+encodeURIComponent(sid);
+  var previous=_reasoningWrites.get(sid)||Promise.resolve();
+  var pending=previous.then(function(){ return api(path,'PUT',{level:level}); }).catch(function(){});
+  _reasoningWrites.set(sid,pending);
+  pending.then(function(){
+    if(_reasoningWrites.get(sid)===pending) _reasoningWrites.delete(sid);
+  });
 }
-/* 从后端取回某会话的档位，并覆盖本地缓存。返回 null 表示后端没有记录（跟默认一致）。 */
+/* 回读期间若本地档位已变化，保留刚选的值。 */
 function pullReasoningFromServer(sid){
-  if(!sid) return;
-  try{
-    fetch('/app/hermes-agent/api/workspace-ui/session-reasoning/'+encodeURIComponent(sid), {credentials:'same-origin'})
-      .then(function(r){ return r.ok ? r.json() : null; })
-      .then(function(d){
-        if(!d || !d.ok) return;
-        var lv = _lvAlias(d.effort ? d.effort : 'off');
-        if(lv===_getSessionReasoning(sid)) return;       // 同值不重绘，免得弹层里滑块跳一下
-        if(lv && lv!=='off') _reasoningMap[sid]=lv; else delete _reasoningMap[sid];
-        try{ localStorage.setItem('hermes_session_reasoning_map', JSON.stringify(_reasoningMap)); }catch(e){}
-        _syncReasoningBtn();
-        var ti=document.querySelector('#popupBody think-intensity');
-        if(ti && sid===currentSession){ ti.setLevelQuiet(reasoningIndexOf(lv)+1); refreshReasoningTitle(); }
-      })
-      .catch(function(){});
-  }catch(e){}
+  if(!sid || sid.startsWith('chan:') || _reasoningWrites.has(sid)) return;
+  var local=_getSessionReasoning(sid);
+  return api('/api/workspace-ui/session-reasoning/'+encodeURIComponent(sid)).then(function(d){
+    if(!d?.ok || typeof d.level!=='string' || _reasoningWrites.has(sid) || _getSessionReasoning(sid)!==local) return;
+    var lv=_lvAlias(d.level);
+    if(lv===local) return;
+    if(lv!=='off') _reasoningMap[sid]=lv; else delete _reasoningMap[sid];
+    try{ localStorage.setItem('hermes_session_reasoning_map', JSON.stringify(_reasoningMap)); }catch(e){}
+    if(sid!==currentSession) return;
+    _syncReasoningBtn();
+    var ti=document.querySelector('#popupBody think-intensity');
+    if(ti){ ti.setLevelQuiet(reasoningIndexOf(lv)+1); refreshReasoningTitle(); }
+  }).catch(function(){});
 }
+window.addEventListener('panel-session-changed',function(){ pullReasoningFromServer(currentSession); });
 function _reasoningLabel(id){
   id=_lvAlias(id);
   for(var i=0;i<REASONING_LEVELS.length;i++){ if(REASONING_LEVELS[i].id===id) return REASONING_LEVELS[i].t; }
@@ -483,7 +481,19 @@ function connSignature(list){
     .map(function(c){ return (c.kind||'')+'|'+(c.name||''); })
     .sort().join(',');
 }
+// A running turn keeps its original options. The /queue composer selects options for a separate turn.
+function syncComposerOptionLocks(){
+  var input=document.getElementById('chatInput');
+  var explicitQueue=window.__slashPending?.n==='queue' || /^\s*\/queue(?:\s|$)/i.test(input?.value||'');
+  var locked=!!window._msgState?.streaming && !explicitQueue;
+  for(var id of ['btnModel','btnReasoning']){
+    var button=document.getElementById(id);
+    if(button) button.disabled=locked;
+  }
+  if(locked && (activePanel==='model'||activePanel==='reasoning')) closeMini();
+}
 function openMini(btn, key){
+  if((key==='model'||key==='reasoning') && btn.disabled) return;
   if(activeBtn===btn){ closeMini(); return; }
   closeMini();
   activeBtn=btn; activePanel=key;

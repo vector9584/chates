@@ -95,6 +95,7 @@ function setSendState(streaming){
      会把类漏掉，生成中该出现的停止键就还是不出现。 */
   var _cc=document.getElementById('chatComposer');
   if(_cc) _cc.classList.toggle('streaming', !!streaming);
+  window.syncComposerOptionLocks?.();
   var btn=document.getElementById('sendBtn'); if(!btn) return;
   var ta=document.getElementById('chatInput');
   if(streaming){
@@ -287,6 +288,7 @@ function _genBarHideStale(sid){
   try{ setSendState(false); }catch(e){}
 }
 function autoResize(t){
+  window.syncComposerOptionLocks?.();
   t.style.height='auto'; t.style.height=t.scrollHeight+'px';
   /* 2026-11-17 四态：右侧「麦 ⟷ 飞机」互斥靠 #chatInput.has-text 切。
      程序化写 value（转写回填、恢复草稿、插模板）不触发 input 事件，类会僵在原地，
@@ -413,7 +415,8 @@ function sendChat(){
   }
   if(!text && _pendingAttachments.length===0) return;
   if (!_msgState.streaming) genBarReset(currentSession);
-  ta.value=''; ta.style.height='auto'; if(typeof _syncInputHasText==='function') _syncInputHasText();   // 清空后麦必须立刻回来（这条路径不走 autoResize）
+  ta.value=''; ta.style.height='auto'; if(typeof _syncInputHasText==='function') _syncInputHasText();
+  window.syncComposerOptionLocks?.();   // 清空后麦必须立刻回来（这条路径不走 autoResize）
   var btn=document.getElementById('sendBtn'); if(btn && !_msgState.streaming) btn.disabled=true;
   if(text.charAt(0)==='/'){ handleSlashCommand(text); return; }
   // 圆桌讨论模式

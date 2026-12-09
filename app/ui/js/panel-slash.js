@@ -136,6 +136,7 @@
 
   function setChip(name) {
     window.__slashPending = byName(name) || { n: name, k: 'chip', a: '' };
+    window.syncComposerOptionLocks?.();
     ensureChipBar();
     chipBar.innerHTML = '';
     chipEl = el('span', 'slash-chip');
@@ -151,6 +152,7 @@
   window.slashClearChip = function () { clearChip(); };
   function clearChip() {
     window.__slashPending = null;
+    window.syncComposerOptionLocks?.();
     if (chipBar) { chipBar.innerHTML = ''; chipBar.hidden = true; }
     var t = ta(); if (t) { t.placeholder = '输入消息…'; }
   }

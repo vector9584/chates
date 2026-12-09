@@ -781,6 +781,7 @@ function loadSessions(initial){
       } catch(e){ currentAgent = 'default'; }
       renderRail(); updateHeader();
       _syncModelBtn();
+      if(currentSession && typeof pullReasoningFromServer==='function') pullReasoningFromServer(currentSession);
       if(currentSession) return loadSessionMessages(currentSession,!initial&&currentSession===previous);
       if(initial) window.bootMaskMark?.('read',true);
     })

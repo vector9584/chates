@@ -1092,6 +1092,7 @@
   window.panelGoalState = (sid, clear) => request('/api/chat/goal/' + encodeURIComponent(sid), clear ? 'DELETE' : 'GET');
   window.sendRaw=async function(text,opts){
     if(_channelViewActive){toast('当前是渠道记录预览，请先返回面板会话');return;}
+    const reasoning=typeof _getSessionReasoning==='function' ? _getSessionReasoning(currentSession) : 'off';
     const attachments=JSON.parse(JSON.stringify(opts?.textOnly ? [] : _pendingAttachments||[])),selectedSkills=_activeSkills.slice(),selectedConnector=_selectedConnector,selectedModel=_getSessionModel(currentSession);
     // 引用：带【引用上下文】的那份只发给模型；气泡显示用户自己打的话 + 一条 quote-block
     const askText=text;let quoteForView=null;
@@ -1146,10 +1147,7 @@
       /* 思考强度（2026-11-21）：本函数是面板的真发送入口 —— 它直接 submit 进队列，
          既不走 compose 的 streamChat，也不往上冒泡，所以档位只能在这里挂。
          默认关（off）也发 {enabled:false}，好让日志/用量页说清这一轮思没思考。 */
-      try{
-        const _rlv=(typeof _getSessionReasoning==='function')?_getSessionReasoning(sid):'off';
-        if(_rlv)payload.model_options={reasoning:(_rlv==='off'?{enabled:false}:{enabled:true,effort:_rlv})};
-      }catch(e){}
+      payload.model_options={reasoning:reasoning==='off'?{enabled:false}:{enabled:true,effort:reasoning}};
       remember(payload);try{localStorage.removeItem('panel-send-recovery');}catch{}
       if(opts?.fromComposer&&editVersion(source)===submittedEdit)clearSentDraft(source);
       const view={id:payload.request_id,sid,message:buildMessageContent(text,attachments),ask:askText,quote:quoteForView,created_at:Date.now(),...context,text:'',reasoning:'',tools:[],status:'pending',awaitingDelivery:!!payload.delivery};views.set(view.id,view);if(!payload.delivery) renderTurn(view);return submit(payload,callbacks(view));
