@@ -1380,6 +1380,37 @@ var CanvasMode = (function () {
       .trim();
   }
 
+  /* 「接着这张改」的话（2026-12-10）。用户改图时不会点引用，直接说话：
+       「倒数第二个插图用折线，不要用曲线」
+       「我不要这个风格，我要论文的那种简洁清晰的」
+     这类话里没有【引用上下文】块，提示词也不跟父图逐字相同，refFromCtx 认不出父，
+     新图就散成一根独立节点，用户看到的是「线又没了」。
+
+     判据只认「改动语」：指着别人图里的东西改。含糊的「画个猫」不算，
+     否则普通生图会被吸到上次的画板节点下面，那是更糟的错。
+     宁可漏连——用户还能看见节点，能自己点引用重画；
+     不可错连——连到无关图上，分支整个是假的。 */
+  function looksLikeEdit(ctx) {
+    var t = String(ctx || '');
+    /* 引用块是用户点了「引用」，那属于确定行为，不算猜，交给 refFromCtx。 */
+    if (/【引用上下文】/.test(t)) return false;
+    var W = /不要用|改成|换成|改为|换成折线|倒数第|这个风格|那个风格|这张|那张|上一张|前面那张|继续改|还是用|别用|去掉|加上|保留|第[一二三四五六七八九十\d]+个插图/;
+    return W.test(promptOf(t) || t);
+  }
+  /* 取「最近那张」图（2026-12-10）。用户说「倒数第二个插图」「这个风格」时，
+     指的就是他刚看到的那张 —— 即画板上最后出现的节点，不是最早那张。
+     同一提示词迭代七八张时尤其要紧：取第一个匹配会全挂到最早那张上，
+     画板上变成一根棍子扇出七八条线（实测 maxFanout=3）。 */
+  function latestNodeId(nodes) {
+    var best = '', idx = -1;
+    (nodes || []).forEach(function (n) {
+      if (!n || !n.url || !n.id) return;
+      var i = S.order.indexOf(n.id);
+      if (i > idx) { idx = i; best = n.id; }
+    });
+    return best;
+  }
+
   function refFromCtx(ctx, nodes) {
     var m = /【引用上下文】([\s\S]*?)(?:【用户追问】|$)/.exec(ctx || '');
     if (!m) return '';
@@ -1519,6 +1550,9 @@ var CanvasMode = (function () {
                不再拿 samePromptParent 兜底 —— 同一张图被复用两次时两次 ctx 的提示词相同，
                samePromptParent 会把先出现的老图反向连到后出现的新图上，方向整个反了。 */
             var rid = refFromCtx(ctx, sib);
+            /* 用户直接说「改成折线」这类改动语，没点引用 → refFromCtx 判不中。
+               「改」这句话本身就是它属于这张图的证据。 */
+            if (!rid && looksLikeEdit(ctx)) rid = latestNodeId(sib);
             if (rid && rid !== av.id) {
               /* 防环：顺着 rid 往上追，碰到自己就是接成闭环，放弃 */
               var g = rid, guard = 0, cyc = false;
@@ -1558,6 +1592,9 @@ var CanvasMode = (function () {
           var existing = S.order.map(function (id) { return S.nodes[id]; })
                                  .filter(function (x) { return x && x.url; });
           refId = refFromCtx(ctx, existing);
+          /* 用户改图不点引用、提示词也不重复 → 上面两条判据全落空，新图散成独立根。
+             这一类挂到最新那张下面，边界由 looksLikeEdit 把关。 */
+          if (!refId && looksLikeEdit(ctx)) refId = latestNodeId(existing);
           /* 没有引用证据时，看提示词是不是同一个（2026-11-17）：
              用户在同一张图上反复迭代同一个 prompt，消息里压根没有引用块，
              按旧逻辑全散成根、一条线没有。同 prompt 挂最近那张下面，

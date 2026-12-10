@@ -35,7 +35,12 @@ export async function dispatchPanel(req,res,{auth,basePath='',trustedUnix=false,
  const request=auth.remember(await toPanelRequest(req,{limit,response:res}),{trustedUnix,remoteTunnel,remoteAddress:req.socket.remoteAddress||'unix',response:res});
  const denied=await auth.gate(request);if(denied)return denied;
  auth.track(request,res);
- return await maintenance(request,path)||(restart?await restart(request,path):null)||(channels?await channels(request,path):null)||await custom(request,path)||await main(request);
+ const routed=await maintenance(request,path)||(restart?await restart(request,path):null)||(channels?await channels(request,path):null)||await custom(request,path);
+ if(routed)return routed;
+ // Tunnel gateways deliver each request over a fresh local socket. Keep the
+ // trusted transport context when the main fetch handler is called; passing the
+ // stripped Request alone would fall back to desktop auth and root-relative assets.
+ return await main(request,{remoteTunnel});
 }
 
 export function authorizePanelUpgrade(req,socket,{auth,trustedUnix=false,remoteTunnel=false}){

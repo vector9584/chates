@@ -16,7 +16,7 @@
   "server/github-sync.js": "afb1626b01884a2684b0a5b1a72d981b200e09608a8cf3d1e7510b481db71aa6",
   "server/hermes-web-patch/index-hermes-0.19.0-patched.js": "0fa48e554b6811fc28a6aed3c1495da2b6266765d5b5b080c7b2ef5b7180875d",
   "server/market-data.js": "fd1965f9f3f3821df1089240eb14d17ff807396cebf890a4e77e8c3e1c30b194",
-  "server/monitor.js": "6586cd3400ea7dbdf6c5c819148c04019ba3af4975f2aaa9806cdd34c1b3c2ee",
+  "server/monitor.js": "63d01e9c3c4126d1b533470f2d2e3b80bc6fde19854c9384a86125d9b5a85615",
   "server/panel-archive.js": "f919ee65cbcc383e5550ae24aa7177f70dadba4c6c7e7e6591e07e73d7ccc433",
   "server/panel-auth.js": "f4ac4208de7fac72cc14aa623f8a0c558d2f3b1fd2d122cc78deef9edad1f224",
   "server/panel-auxiliary.js": "9c11f15087afff93778e49aaca10430ee00ea33117a3e6f5cd7d868dbc305083",
@@ -53,7 +53,7 @@
   "server/panel-files.js": "bd4ea574ae5b060ad4472726e87ae83202a1c2263b97c70b2b71d7f1c6b84d5b",
   "server/panel-files.py": "cede71c86875da9d98a5df59b8773afadeec7cbe69da71338a0b1dcea4855cbb",
   "server/panel-fs-utf8.js": "048f18d00bfd2fa28e8bef48bb0a723aa88ecbf92c88c1d95d5cb9d4e861a3be",
-  "server/panel-http.js": "117c22fa6674a6d5ff925f46d26521e5c02d5bf90f63b5fdf094ff29f22fb92d",
+  "server/panel-http.js": "f0e8fe5d10f9ef9fc3c6ef936329c0bd046aaf681b69e2c4da7643d620e90a6a",
   "server/panel-issues.js": "cf88890eb9e5f1f32874fd3acc2220581b72b647a647654938d9dc42ec846f1a",
   "server/panel-library-reviews.js": "be2368bc88c8adf92f1cccfd2ed18b234fbb47a3395c08cc152f3ee778bf1417",
   "server/panel-library-sources.js": "16c4edf66f2967ac6d14f11c4721017356bdb498874f4635d680b42a2f2b3209",
@@ -242,7 +242,7 @@
   "ui/js/avatar-crop.js": "f241aacecda94205e2700c940c9f8f36b909aad73c359c54e6caa93f8bbd8195",
   "ui/js/avatar-crop.test.js": "2b1718e9e701173db63c8a54eaf1bbd533f709461b1a2367921b3489d2224b45",
   "ui/js/chat/bubble-status.js": "c270576d2ba79668f6b1245857f82d7183f45db3e8fc25242337fae4d726a206",
-  "ui/js/chat/canvas.js": "c307bcfc9a6c7df74e1dbf621a3d6cd82ffa204434cc89a3442495bedcc94f07",
+  "ui/js/chat/canvas.js": "e3b59d3b5af925730b2eea271bc89713ee9b2c4eea1632e275ec99104778ba4f",
   "ui/js/chat/compose.js": "1b538a098ffb20038257a2efd483f5bb5a3f332c02e3f0da33e190d6d56cd363",
   "ui/js/chat/highlight.js": "0f1e3eaab42b76c8eca7d74d7d434394007f9f2c5bd626c62903c32012f13f9a",
   "ui/js/chat/message-ops.js": "1a399f321c1e42abf731e6b7773e6762973ab3d4781f844cc4306e632c9259fa",
@@ -336,6 +336,6 @@
   "ui/scripts/qrcode.min.js": "4a31bdf3e32772d5a3cfefd581a35f9bd8efe2ec6c50e194fc037e88f060d0e8",
   "ui/sw.js": "8a3d2166b04a6ba510dc4abd03ee2863466e12ba152a91f90811b724ea9e951a"
  },
- "fullHead": "09445ab07e99ad5dab8b4f2fd9ab65a3288a8e6b",
- "generatedAt": "2026-12-10T22:34:28"
+ "fullHead": "4946111182176b21f230562b84140878f48d9534",
+ "generatedAt": "2026-12-11T00:42:29"
 }

@@ -1597,6 +1597,26 @@ function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReaso
   // 工具中文名：唯一一份在 app/ui/js/shared/tool-names.js（2026-12-01）
   // 这里以前内联 7 条，前端 50 条，落盘的 toolZh 只有 7 个工具能翻。
 
+  /* todo_snapshot 兜底（2026-12-11）：上游 SSE 不一定带 todo_snapshot，
+     历史数据里 42% 的 todo 记录三条路都空，前端只能显示「历史数据未保存」。
+     这里从 args/result 里把 todos 数组解析出来补上 —— 上游给什么就存什么。 */
+  function deriveTodoSnapshot(toolName, args, result) {
+    if (toolName !== 'todo') return null;
+    const pick = (v) => {
+      if (v == null) return null;
+      let o = v;
+      if (typeof v === 'string') {
+        const s = v.replace(/\u001b\[[0-9;]*m/g, '').trim();
+        if (!s || (s[0] !== '{' && s[0] !== '[')) return null;
+        try { o = JSON.parse(s); } catch { return null; }
+      }
+      if (o && typeof o === 'object' && Array.isArray(o.todos)) return o.todos;
+      if (Array.isArray(o)) return o;
+      return null;
+    };
+    return pick(result) || pick(args) || null;
+  }
+
   function tryToolEvent() {
     if (currentEvent === "hermes.tool.progress" && toolData.toolCallId && !toolDispatched) {
       toolDispatched = true;
@@ -1613,7 +1633,12 @@ function createSSEParser(onDelta, onDone, onError, onToolEvent, onUsage, onReaso
           summary: toolData.summary || "",
           args: toolData.args || "",
           result: toolData.result || "",
-          ...(Array.isArray(toolData.todo_snapshot) ? {todo_snapshot: toolData.todo_snapshot} : {}),
+          ...(() => {
+            const snap = Array.isArray(toolData.todo_snapshot)
+              ? toolData.todo_snapshot
+              : deriveTodoSnapshot(toolData.tool, toolData.args, toolData.result);
+            return Array.isArray(snap) ? {todo_snapshot: snap} : {};
+          })(),
         });
       }
     }
@@ -5928,23 +5953,25 @@ const handleCronUpdate = createCronUpdateHandler({
    提交只走 GitHub OAuth（/api/issue/github，用户在浏览器里以本人身份建 issue）。
    发布版的普通用户没有 GitHub 登录时，前端引导去仓库 Issues 页，不再落本地。 */
 
-async function handleFetch(req) {
+async function handleFetch(req, { remoteTunnel = false } = {}) {
   const configRW=configReaderWriter({python:join(VENV_BIN,PY_BIN),serverRoot:join(APP_DIR,'server'),state:join(VAR_DIR,'panel-state'),getFile:()=>_runtimeConfigPath(),reason:'面板服务配置'});
   const envRW=envReaderWriter({python:join(VENV_BIN,PY_BIN),serverRoot:join(APP_DIR,'server'),state:join(VAR_DIR,'panel-state'),getFile:()=>HERMES_ENV});
   const channelRW=channelConfigWriter({python:join(VENV_BIN,PY_BIN),serverRoot:join(APP_DIR,'server'),state:join(VAR_DIR,'panel-state'),getConfig:()=>_runtimeConfigPath(),getEnv:()=>HERMES_ENV});
   const url  = new URL(req.url);
-  let path = panelPath(req.url, BASE_PATH);
+  let path = (remoteTunnel || panelAuth.contextOf(req).remoteTunnel)
+    ? (new URL(req.url).pathname.replace(/^\/remote(?=\/|$)/, '') || '/')
+    : panelPath(req.url, BASE_PATH);
 
   // 外部访问认证 —— 必须用**原始** pathname 判断，不能用剥离后的 path。
   // 原因：反向代理可能在控制面板路径前加上外部访问前缀，
   // 台3 反代过来时原始 path 是 /chates/xxx，而 BASE_PATH 剥离只认 /app/chates。
   // 用剥离后的 path 会判成不匹配 → 认证被跳过 → 请求继续往下走 → 404/500。
-  {
+  if (!remoteTunnel && !panelAuth.contextOf(req).remoteTunnel) {
     const gateReply = gateExternalAccess(req, new URL(req.url));
     if (gateReply) return gateReply;
   }
   // 外部入口进来的请求，把 /chates 前缀剥掉，让后面的业务路由按根路径处理
-  if (url.pathname === "/chates" || url.pathname.startsWith("/chates/")) {
+  if (!remoteTunnel && !panelAuth.contextOf(req).remoteTunnel && (url.pathname === "/chates" || url.pathname.startsWith("/chates/"))) {
     path = url.pathname.slice("/chates".length) || "/";
   }
 
@@ -11319,7 +11346,9 @@ function startServer() {
     const authRequest=authorizePanelUpgrade(req,socket,{auth:panelAuth,trustedUnix,remoteTunnel});
     if(!authRequest)return;
     const url = new URL(req.url, "http://localhost");
-    const wsPath = panelPath(url, BASE_PATH);
+    const wsPath = remoteTunnel || panelAuth.contextOf(req).remoteTunnel
+      ? (url.pathname.replace(/^\/remote(?=\/|$)/, '') || '/')
+      : panelPath(url, BASE_PATH);
     // 聊天 WS：/api/chat/ws?session_id=xxx&token=xxx
     if (wsPath === "/api/chat/ws") {
       const token = url.searchParams.get("token") || "";
