@@ -49,7 +49,7 @@
         ]
       },
       {
-        "from": "resources/stop-chates-children.ps1",
+        "from": "build/stop-chates-children.ps1",
         "to": "stop-chates-children.ps1"
       }
     ],

@@ -1463,11 +1463,11 @@ function getGitHubPAT() {
 // ────────────────────────────────────────────────────────────────────────
 // 路由分发：返回 Response 或 null（null = 交由上游 handleFetch 处理）
 // ────────────────────────────────────────────────────────────────────────
-export function handleCustomRoute(req){return configRequestContext.run(new Map(),()=>handleCustomRouteScoped(req));}
-async function handleCustomRouteScoped(req) {
+export function handleCustomRoute(req, path){return configRequestContext.run(new Map(),()=>handleCustomRouteScoped(req,path));}
+async function handleCustomRouteScoped(req, normalizedPath) {
   const url = new URL(req.url);
   // fnOS gateway 反向代理不剥 /app/{appname}/ 前缀，这里手动剥离（与上游 handleFetch 一致）
-  const path = url.pathname.replace(/^\/app\/[^/]+/, "") || "/";
+  const path = normalizedPath ?? (url.pathname.replace(/^\/app\/[^/]+/, "") || "/");
   const method = req.method;
   // Legacy room execution writes DATA and drops history. All interactive room
   // operations now belong to the authenticated durable room handler.

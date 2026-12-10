@@ -8,6 +8,7 @@ import {createChannelRuntime} from './panel-channel-runtime.js';
 import {inspectServicePortConflicts} from './panel-process-guard.js';
 import {createUpdateHandler,readInstalledVersion} from './panel-update.js';
 import {createExternalAccess,isExternalPath} from './panel-external-access.js';
+import {createTunnel} from './panel-tunnel.js';
 import {bundledExternalAccessUrl} from './github-oauth.js';
 // Hermes Agent 监控服务 — 基于 Node.js 的 HTTP 服务（Unix Socket），WebSocket 由 ws 库提供
 import { spawn, spawnSync, execSync, execFile } from "child_process";
@@ -4635,24 +4636,23 @@ const GW_IP = gwSetting('CHATES_GW_IP') || (GW_PUBLIC_URL === BUILTIN_GW_URL ? G
 const GW_HOST2 = gwSetting('CHATES_TUNNEL_HOST') || GW_HOST;
 const TUNNEL_CTL_PORT = Number(gwSetting('CHATES_TUNNEL_PORT') || 7008);
 let _tunnel = null;
+let tunnelIngressPort = 0;
 let _tunnelState = { state: "down", port: 0, since: "" };
 
-async function startTunnel() {
-  if (RENDER_PROBE_ONLY || !GW_HOST2 || !GW_PUBLIC_URL) return;
+function startTunnel() {
+  if (RENDER_PROBE_ONLY || !GW_HOST2 || !GW_PUBLIC_URL || !tunnelIngressPort) return;
   const cred = externalAccess.readTunnelCred();
   if (!cred || !cred.user || !cred.password) {
     log("[隧道] 没有凭据，不启动");
     return;
   }
   if (_tunnel) return;                       // 已在跑
-  // panel-tunnel.js 是 ESM（app/package.json type=module），必须动态 import
-  const { createTunnel } = await import("./panel-tunnel.js");
   _tunnel = createTunnel({
     user: cred.user,
     password: cred.password,
     host: GW_HOST2,
     port: TUNNEL_CTL_PORT,
-    localPort: UI_PORT,
+    localPort: tunnelIngressPort,
     log: (m) => log("[隧道] " + m),
     onChange: (st) => {
       _tunnelState = { ...st, since: new Date().toISOString() };
@@ -4681,16 +4681,6 @@ function stopTunnel() {
   log("[隧道] 已停止");
 }
 
-// 开机/重启后若之前是开着的，自动恢复
-setTimeout(() => {
-  try {
-    const st = externalAccess.readState();
-    if (st.enabled && externalAccess.readTunnelCred()) {
-      log("[隧道] 检测到上次开着，自动恢复");
-      startTunnel();
-    }
-  } catch (e) { log("[隧道] 自动恢复失败: " + e.message); }
-}, 4000);
 
 function gwRequest(path, { method = "GET", form = null, cookie = null } = {}) {
   if (!GW_PUBLIC_URL || !GW_HOST || !GW_HOST2) {
@@ -5148,16 +5138,14 @@ let lastDashboardHealTs = 0;
 async function proxyDashboard(req) {
   const url     = new URL(req.url);
   // req.url 仍含 BASE_PATH 前缀（handleFetch 只剥了 path 变量），需先去掉
-  const subPath = url.pathname
-    .replace(new RegExp(`^${BASE_PATH.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&")}`), "")
-    .replace(/^\/proxy\/dashboard/, "") || "/";
+  const subPath = panelPath(url, BASE_PATH).slice('/proxy/dashboard'.length) || '/';
   const target  = `http://${DASHBOARD_BIND}:${DASHBOARD_PORT}${subPath}${url.search}`;
 
   // 前缀动态适配实际访问 URL：门户访问（/app/hermes-agent/proxy/dashboard/...）与
   // 直接访问（/proxy/dashboard/...）注入不同前缀，否则 __HERMES_BASE_PATH__/资源路径
   // 与实际 URL 不匹配导致前端 API/WS 404、页面黑屏。
   const _dashPrefixBase = (url.pathname.split("/proxy/dashboard")[0] || "").replace(/\/+$/, "");
-  const prefix = (_dashPrefixBase || (BASE_PATH || "").replace(/\/+$/, "")) + "/proxy/dashboard";
+  const prefix = (panelAuth.contextOf(req).remoteTunnel ? '/remote' : _dashPrefixBase || BASE_PATH) + '/proxy/dashboard';
 
   const frozenResponse = await handleMaintenance(req, subPath);
   if (frozenResponse) return frozenResponse;
@@ -5945,17 +5933,7 @@ async function handleFetch(req) {
   const envRW=envReaderWriter({python:join(VENV_BIN,PY_BIN),serverRoot:join(APP_DIR,'server'),state:join(VAR_DIR,'panel-state'),getFile:()=>HERMES_ENV});
   const channelRW=channelConfigWriter({python:join(VENV_BIN,PY_BIN),serverRoot:join(APP_DIR,'server'),state:join(VAR_DIR,'panel-state'),getConfig:()=>_runtimeConfigPath(),getEnv:()=>HERMES_ENV});
   const url  = new URL(req.url);
-  // fnOS gateway 反向代理不剥路径前缀（BASE_PATH），这里按实际 BASE_PATH 剥离
-  let path = url.pathname;
-  if (BASE_PATH && BASE_PATH !== "/") {
-    if (path.startsWith(BASE_PATH + "/")) path = path.slice(BASE_PATH.length);
-    else if (path === BASE_PATH) path = "/";
-  }
-  // 经外部网关 /remote/ 进来时，网关整段透传，这里剥掉前缀，
-  // 否则 /remote/api/external-access/apply 匹配不上 /api/external-access/apply。
-  // 只动 path 变量，url.pathname 保持原样（认证逻辑要靠原值判断）。
-  if (path === "/remote") path = "/";
-  else if (path.startsWith("/remote/")) path = path.slice("/remote".length);
+  let path = panelPath(req.url, BASE_PATH);
 
   // 外部访问认证 —— 必须用**原始** pathname 判断，不能用剥离后的 path。
   // 原因：反向代理可能在控制面板路径前加上外部访问前缀，
@@ -11146,7 +11124,7 @@ function _saveChannelChanges(id, body){
   // 门户与直接访问统一：无 BASE_PATH 前缀的 /proxy/dashboard/* 请求 302 补前缀。
   // 官方 dashboard（web 构建）用 <BrowserRouter basename={__HERMES_BASE_PATH__}>，
   // basename 必须与浏览器 URL 前缀一致，否则 React Router 拒绝渲染（黑屏）。
-  if (BASE_PATH && BASE_PATH !== "/" && path.startsWith("/proxy/dashboard") && !url.pathname.startsWith(BASE_PATH + "/")) {
+  if (!panelAuth.contextOf(req).remoteTunnel && BASE_PATH && BASE_PATH !== "/" && path.startsWith("/proxy/dashboard") && !url.pathname.startsWith(BASE_PATH + "/")) {
     return new Response(null, { status: 302, headers: { Location: BASE_PATH + url.pathname + url.search } });
   }
   if (path.startsWith("/proxy/dashboard")) {
@@ -11167,7 +11145,7 @@ function _saveChannelChanges(id, body){
   }
 
   // 静态 UI — 根路径返回 index.html
-  if (path === "/") {
+  if (path === "/" || path === "/index.html") {
     // 2026-11-26：index.html 里的 <base href> 是打包时写死的。装成 chates 之后它仍指向
     // /app/hermes-agent/，前端所有相对请求（js/、api/）全部落到别人的前缀上 → 404 →
     // 页面永远停在「连接中」「服务状态已停止」。1.20.2 实测：/app/hermes-agent/api/status
@@ -11176,13 +11154,13 @@ function _saveChannelChanges(id, body){
     //   经 fnOS gateway 访问 → BASE_PATH=/app/chates → base=/app/chates/
     //   直连 8660          → 同一 base 也能命中（handleFetch 会剥前缀）
     try {
-      const _baseHref = `${BASE_PATH}/`;
+      const _baseHref = panelAuth.contextOf(req).remoteTunnel ? '/remote/' : `${BASE_PATH}/`;
       const _html = readFileSync(`${STATIC_DIR}/index.html`, "utf8")
         .replace(/<base\s+href="[^"]*"\s*\/?>/i, `<base href="${_baseHref}">`)
         .replace(/href="(?:\.\/|\/)?manifest\.webmanifest"/i, `href="${_baseHref}manifest.webmanifest"`);
       return new Response(_html, {
         status: 200,
-        headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" },
+        headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
       });
     } catch {
       // 读不到或不含 base 标签就退回原样，不要因为这一行把面板整个打挂
@@ -11239,7 +11217,7 @@ function _saveChannelChanges(id, body){
   {
     const _acc = String(req.headers.get("accept") || "");
     if (req.method === "GET" && _acc.includes("text/html") && !path.startsWith("/api/")) {
-      const _root = (BASE_PATH ? BASE_PATH + "/" : "/");
+      const _root = panelAuth.contextOf(req).remoteTunnel ? '/remote/' : `${BASE_PATH}/`;
       return new Response(null, { status: 302, headers: { Location: _root + "#" + path } });
     }
   }
@@ -11337,15 +11315,11 @@ function startServer() {
 
   wss = new WebSocketServer({ noServer: true });
 
-  const _handleUpgrade = (req, socket, head, trustedUnix=false) => {
-    const authRequest=authorizePanelUpgrade(req,socket,{auth:panelAuth,trustedUnix});
+  const _handleUpgrade = (req, socket, head, trustedUnix=false, remoteTunnel=false) => {
+    const authRequest=authorizePanelUpgrade(req,socket,{auth:panelAuth,trustedUnix,remoteTunnel});
     if(!authRequest)return;
     const url = new URL(req.url, "http://localhost");
-    let wsPath = url.pathname;
-    if (BASE_PATH && BASE_PATH !== "/") {
-      if (wsPath.startsWith(BASE_PATH + "/")) wsPath = wsPath.slice(BASE_PATH.length);
-      else if (wsPath === BASE_PATH) wsPath = "/";
-    }
+    const wsPath = panelPath(url, BASE_PATH);
     // 聊天 WS：/api/chat/ws?session_id=xxx&token=xxx
     if (wsPath === "/api/chat/ws") {
       const token = url.searchParams.get("token") || "";
@@ -11495,9 +11469,9 @@ function startServer() {
   }
 
   // ─── 独立 TCP 端口：浏览器直接访问（脱离飞牛框架，自定义 favicon/标签） ───
-  const tcpServer = http.createServer(async (req, res) => {
+  const serveTCP = remoteTunnel => http.createServer(async (req, res) => {
     try {
-      const response = await dispatchPanel(req,res,{auth:panelAuth,basePath:BASE_PATH,trustedUnix:false,
+      const response = await dispatchPanel(req,res,{auth:panelAuth,basePath:BASE_PATH,trustedUnix:false,remoteTunnel,
         maintenance:handleMaintenance,restart:handleRestartIngress,channels:handlePanelChannelIngress,custom:handleCustomRoute,main:handleFetch});
       await writeWebResponse(res, response);
     } catch (err) {
@@ -11506,7 +11480,23 @@ function startServer() {
       else { try { res.end(); } catch {} }
     }
   });
+  const tcpServer = serveTCP(false);
   tcpServer.on("upgrade", (req,socket,head)=>_handleUpgrade(req,socket,head,false));
+  // Only the outgoing tunnel targets this loopback listener. Its transport identity
+  // survives prefix stripping, and a client header cannot turn it into desktop ingress.
+  if (!RENDER_PROBE_ONLY && !tunnelIngressPort) {
+    const ingress = serveTCP(true);
+    ingress.on('upgrade', (req,socket,head)=>_handleUpgrade(req,socket,head,false,true));
+    ingress.on('error', error=>log(`[隧道] 本地设备鉴权入口不可用: ${error.message}`));
+    ingress.listen(0, '127.0.0.1', () => {
+      tunnelIngressPort = ingress.address().port;
+      try {
+        if (externalAccess.readState().enabled) startTunnel();
+      } catch (error) {
+        log(`[隧道] 自动恢复失败: ${error.message}`);
+      }
+    });
+  }
   tcpServer.on("error", (err) => {
     if (err?.code === "EADDRINUSE") log(`[WARN] UI TCP port ${UI_PORT} already in use, standalone access disabled`);
     else log(`TCP server error: ${err?.message || err}`);

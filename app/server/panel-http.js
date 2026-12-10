@@ -29,21 +29,21 @@ export function toPanelRequest(req,{limit=2*1024*1024,response}={}){
  });
 }
 
-export async function dispatchPanel(req,res,{auth,basePath='',trustedUnix=false,maintenance,restart,channels,custom,main}){
+export async function dispatchPanel(req,res,{auth,basePath='',trustedUnix=false,remoteTunnel=false,maintenance,restart,channels,custom,main}){
  const path=panelPath('http://localhost'+req.url,basePath);
  const limit=panelBodyLimit(path);
- const request=auth.remember(await toPanelRequest(req,{limit,response:res}),{trustedUnix,remoteAddress:req.socket.remoteAddress||'unix',response:res});
+ const request=auth.remember(await toPanelRequest(req,{limit,response:res}),{trustedUnix,remoteTunnel,remoteAddress:req.socket.remoteAddress||'unix',response:res});
  const denied=await auth.gate(request);if(denied)return denied;
  auth.track(request,res);
- return await maintenance(request,path)||(restart?await restart(request,path):null)||(channels?await channels(request,path):null)||await custom(request)||await main(request);
+ return await maintenance(request,path)||(restart?await restart(request,path):null)||(channels?await channels(request,path):null)||await custom(request,path)||await main(request);
 }
 
-export function authorizePanelUpgrade(req,socket,{auth,trustedUnix=false}){
+export function authorizePanelUpgrade(req,socket,{auth,trustedUnix=false,remoteTunnel=false}){
  try{
   const query=new URL(req.url,'http://localhost'),headers=new Headers();
   for(const [key,value] of Object.entries(req.headers))if(value!=null)headers.set(key,Array.isArray(value)?value.join(','):value);
   if(query.searchParams.get('token')&&!headers.get('cookie')?.includes('hermes_panel_device'))headers.set('x-monitor-token',query.searchParams.get('token'));
-  const request=auth.remember(new Request('http://localhost'+req.url,{headers}),{trustedUnix,remoteAddress:req.socket.remoteAddress});
+  const request=auth.remember(new Request('http://localhost'+req.url,{headers}),{trustedUnix,remoteTunnel,remoteAddress:req.socket.remoteAddress});
   if(!auth.valid(request)){socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');socket.destroy();return null;}
   auth.track(request,socket);return request;
  }catch{socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');socket.destroy();return null;}

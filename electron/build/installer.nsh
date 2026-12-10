@@ -33,6 +33,22 @@
 ; here, chunk by chunk, with an explicit stage line and percentage; the runtime
 ; group is skipped when %LOCALAPPDATA%\CHATES\payload\.rt-<hash8> exists.
 
+!macro customHeader
+  ShowInstDetails show
+!macroend
+
+!macro customPageAfterChangeDir
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW chatesInstallPageShown
+  Function chatesInstallPageShown
+    !insertmacro MUI_HEADER_TEXT "1 / 4   Installer files" "Copying CHATES to the selected folder"
+  FunctionEnd
+!macroend
+
+!macro chatesStage title subtitle
+  !insertmacro MUI_HEADER_TEXT "${title}" "${subtitle}"
+  DetailPrint "${title} - ${subtitle}"
+!macroend
+
 !macro customInit
   ; Ignore taskkill exit codes: it returns non-zero when the process is absent,
   ; and that must not abort the install.

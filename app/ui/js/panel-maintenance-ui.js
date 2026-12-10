@@ -367,7 +367,7 @@
     var isGitea=data.kind==='gitea';
     var card=el('article',undefined,'maintenance-release'+(isGitea?' is-gitea':' is-github'));
     var head=el('div',undefined,'maintenance-release-head');
-    head.append(el('span',data.kind==='installed'?'本地安装':isGitea?'Gitea 全量仓':'GitHub 发布版','maintenance-release-kind'));
+    head.append(el('span',isGitea?'Gitea 全量仓':'GitHub 发布版','maintenance-release-kind'));
     if(data.url){
       var link=el('a','打开','maintenance-release-link');
       link.href=data.url;link.target='_blank';link.rel='noopener';
@@ -489,13 +489,12 @@
       if(data.github&&!data.github.available){
         cards.push(releaseCard({kind:'github',available:false,error:data.github.error}));
       }
-      var installed=box.querySelector('[data-installed-version]');
-      if(installed)cards.unshift(installed);
+      if(!cards.some(function(card){return card.dataset.source==='panel';}))source='github';
       box.replaceChildren(...cards);
       box.hidden=!cards.length;
     }catch(_){
-      var installed=box.querySelector('[data-installed-version]');
-      box.replaceChildren(...(installed?[installed]:[]),releaseCard({kind:'github',available:false,error:'版本信息读取失败，请刷新重试'}));
+      source='github';
+      box.replaceChildren(releaseCard({kind:'github',available:false,error:'版本信息读取失败，请刷新重试'}));
       box.hidden=false;
     }
   }
@@ -503,25 +502,10 @@
   window.renderMaintenancePage=async function(){
     /* 不再渲染"仓库选择条"：那一块和上面的 Gitea 版本卡是同一个仓库，
        上下各一张纯重复，而且真正能点的藏在下面。切换入口统一放在上面两张卡。 */
-    var box=document.getElementById('maintenanceReleases');
-    var local=await loadPanelVersion();
-    if(local&&local.installed){
-      var card=releaseCard({kind:'installed',available:true,tag:local.installed,buildCommit:local.full});
-      card.dataset.installedVersion='';
-      var previous=box.querySelector('[data-installed-version]');
-      if(previous)previous.replaceWith(card);else box.prepend(card);
-      box.hidden=false;
-      source='github';
-    }
     var tabs=document.getElementById('maintenanceRepositories');
     if(tabs)tabs.replaceChildren();
-    if(!selected&&source!=='github')selected='panel';
-    if(local&&local.installed){
-      await Promise.all([renderReleases(),history(false),loadActivity()]);
-    }else{
-      await renderReleases();
-      await Promise.all([history(false),loadActivity()]);
-    }
+    await renderReleases();
+    await Promise.all([history(false),loadActivity()]);
   };
   try{
     source=localStorage.getItem('panel-maintenance-source')||'panel';

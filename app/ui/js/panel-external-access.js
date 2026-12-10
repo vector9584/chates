@@ -128,9 +128,7 @@
 
   window.openExtAccessSettings = async function () {
     var old = document.getElementById('extAccessModal');
-    if (old) old.remove();
-    var st = {};
-    try { st = await call('/api/external-access/status'); } catch (_) {}
+    if (old) { old.querySelector('#eaUser').focus(); return; }
 
     var mask = document.createElement('div');
     mask.id = 'extAccessModal';
@@ -144,7 +142,7 @@
       '  <div class="ea-body">',
       '    <form class="ea-form" id="eaForm">',
       '      <div class="ea-fields">',
-      '        <input class="ea-input" id="eaUser" placeholder="用户名" autocomplete="off" maxlength="32" value="' + (st.user || '') + '">',
+      '        <input class="ea-input" id="eaUser" placeholder="用户名" autocomplete="off" maxlength="32">',
       '        <input class="ea-input" id="eaPass" type="password" placeholder="密码（至少 6 位）" autocomplete="new-password">',
       '        <button class="ea-btn" type="submit">提交申请</button>',
       '      </div>',
@@ -155,6 +153,13 @@
     ].join('');
 
     document.body.appendChild(mask);
+    var username = mask.querySelector('#eaUser');
+    var password = mask.querySelector('#eaPass');
+    username.focus();
+    call('/api/external-access/status').then(function (status) {
+      if (mask.isConnected && !username.value && !username.dataset.edited) username.value = status.user || '';
+    }).catch(function () {});
+    username.addEventListener('input', function () { username.dataset.edited = '1'; });
     mask.querySelector('.ea-x').onclick = function () { mask.remove(); };
     mask.addEventListener('click', function (e) { if (e.target === mask) mask.remove(); });
 
@@ -175,8 +180,8 @@
         var r = await call('/api/external-access/apply', { user: u, password: p });
         if (r.phase === 'active') msg('提交成功，已通过审核。点标题旁的「访问」进去。');
         else msg('提交成功，等待管理员审核。通过后再点「访问」即可。', 'warn');
-        await refresh();
-        mask.querySelector('#eaPass').value = '';
+        if (password.value === p) password.value = '';
+        void refresh();
       } catch (err) { msg(err.message, 'err'); }
     };
   };

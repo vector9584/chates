@@ -124,7 +124,7 @@ def bar_inline(pct):
     """
     return (
         "FindWindow $1 \"#32770\" \"\" $HWNDPARENT\n"
-        "  GetDlgItem $2 $1 1006\n"
+        "  GetDlgItem $2 $1 1004\n"
         "  StrCmp $2 0 +2\n"
         "    SendMessage $2 0x0402 %d 0" % pct
     )
@@ -164,33 +164,37 @@ def nsis_block(manifest):
     a('  Delete "${CHATES_PAYLOAD}\\.app-*.tmp"')
     a('  Rename "${CHATES_PAYLOAD}\\.app-${CHATES_APP_HASH}" "${CHATES_PAYLOAD}\\.app-stale.tmp"')
     a('  Delete "${CHATES_PAYLOAD}\\.app-stale.tmp"')
+    a('  !insertmacro chatesStage "2 / 4   Program files" "Unpacking the application"')
     a("  StrCpy $5 0")
+    a("  " + bar_inline(0))
     app_total = len(app["chunks"])
     for i, ch in enumerate(app["chunks"]):
-        pct = 5 + int(round(20.0 * (i + 1) / app_total))
+        pct = int(round(100.0 * (i + 1) / app_total))
         a('  DetailPrint "Stage 2/4  program files %d/%d (%d%%)  %s"' % (i + 1, app_total, pct, ch["name"]))
-        a("  " + bar_inline(pct))
         a("  nsExec::ExecToLog 'tar -xzf \"$INSTDIR\\resources\\%s\" -C \"${CHATES_PAYLOAD}\"'" % ch["name"])
         a("  Pop $3")
         a("  StrCmp $3 0 +3")
         a("    IntOp $5 $5 + 1")
         a('    DetailPrint "WARN: %s exit $3"' % ch["name"])
+        a("  " + bar_inline(pct))
     a("")
     a("  ; ---- stage 3/4: runtime, skipped when the content hash already matches ----")
     a('  IfFileExists "${CHATES_PAYLOAD}\\.rt-${CHATES_RT_HASH}" chates_rt_done chates_rt_unpack')
     a("  chates_rt_unpack:")
+    a('  !insertmacro chatesStage "3 / 4   Runtime" "Unpacking runtime dependencies"')
+    a("  " + bar_inline(0))
     a('  DetailPrint "Stage 3/4  runtime: new payload ${CHATES_RT_HASH}"')
     a('  RMDir /r "${CHATES_PAYLOAD}\\runtime"')
     rt_total = len(rt["chunks"])
     for i, ch in enumerate(rt["chunks"]):
-        pct = 25 + int(round(70.0 * (i + 1) / rt_total))
+        pct = int(round(100.0 * (i + 1) / rt_total))
         a('  DetailPrint "Stage 3/4  runtime %d/%d (%d%%)  %s"' % (i + 1, rt_total, pct, ch["name"]))
-        a("  " + bar_inline(pct))
         a("  nsExec::ExecToLog 'tar -xzf \"$INSTDIR\\resources\\%s\" -C \"${CHATES_PAYLOAD}\"'" % ch["name"])
         a("  Pop $3")
         a("  StrCmp $3 0 +3")
         a("    IntOp $5 $5 + 1")
         a('    DetailPrint "WARN: %s exit $3"' % ch["name"])
+        a("  " + bar_inline(pct))
     a("  ; A failed chunk must not leave a valid marker, or every later install")
     a("  ; would skip a broken runtime. Retry instead.")
     a("  StrCmp $5 0 0 chates_rt_nomark")
@@ -199,11 +203,12 @@ def nsis_block(manifest):
     a("  chates_rt_nomark:")
     a("  Goto chates_rt_ready")
     a("  chates_rt_done:")
+    a('  !insertmacro chatesStage "3 / 4   Runtime" "Reusing installed runtime"')
     a('  DetailPrint "Stage 3/4  runtime already present (${CHATES_RT_HASH}) - skipped"')
     a("  chates_rt_ready:")
     a("")
     a("  ; ---- stage 4/4: verify, or abort ----")
-    a("  " + bar_inline(100))
+    a('  !insertmacro chatesStage "4 / 4   Finalize" "Checking extracted files"')
     a("")
     a("  ; 2026-12-02: this used to print one WARNING and finish anyway, so the")
     a("  ; install reported success while app/server/monitor.js was missing and")
@@ -224,6 +229,7 @@ def nsis_block(manifest):
     a('  FileOpen $4 "${CHATES_PAYLOAD}\\.app-${CHATES_APP_HASH}" w')
     a("  FileClose $4")
     a("")
+    a("  " + bar_inline(100))
     a('  DetailPrint "Stage 4/4  done - payload ready (app ${CHATES_APP_HASH}, runtime ${CHATES_RT_HASH})"')
     a("!macroend")
     return "\n".join(lines) + "\n"

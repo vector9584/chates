@@ -159,9 +159,9 @@ function applyPanelVer(d){
   /* 顶栏两个标各管一件事，别让它们显示同一个数：
      本地标 = 代码提交（sha），GitHub 标 = 发布版本号。
      两边都显示版本号时会出现"两个 1.20.8"，看着就像坏了。 */
-  var label=(d.packaged?'构建 ':'Gitea ')+(d.sha||'--')+(d.changes?'*':'');
+  var label='Gitea '+(d.sha||'--')+(d.changes?'*':'');
   el.textContent=label;
-  var full=(d.packaged?'安装包构建提交 ':'本地代码提交 ')+(d.full||d.sha||'');
+  var full='本地代码提交 '+(d.full||d.sha||'');
   if(d.version) full+='\n仓库声明版本 v'+d.version;
   if(d.full) full+='\n提交 '+(d.sha||'')+' '+(d.full||'');
   if(d.changes) full+='\n（'+d.changes+' 处未提交改动，未算进这版）';
@@ -186,13 +186,14 @@ function loadPanelVersion(){
     return r.json();
   }).then(function(j){
     var repo=((j&&j.repositories)||[]).filter(function(x){return x.id==='panel';})[0];
-    var repoHead=repo&&repo.available&&repo.head;
-    var full=repoHead||(j&&j.buildCommit);
-    var installed=j&&j.installed&&j.installed.tag;
-    if(!full&&installed) return {installed:installed,packaged:true};
-    if(!full) throw new Error('no head');
-    var d={sha:full.slice(0,7),full:full,changes:repoHead?repo.changes||0:0,
-      installed:installed,packaged:!repoHead,date:'',subject:'',version:''};
+    var full=repo&&repo.available&&repo.head;
+    if(!full){
+      var badge=document.getElementById('brandVer');
+      if(badge)badge.style.display='none';
+      _panelVersionRequest=null;
+      return null;
+    }
+    var d={sha:full.slice(0,7),full:full,changes:repo.changes||0,date:'',subject:'',version:''};
     applyPanelVer(d);
     return d;
   }).catch(function(){
@@ -204,7 +205,7 @@ function loadPanelVersion(){
 }
 function loadPanelVersionDetails(){
   loadPanelVersion().then(function(d){
-    if(!d || d.packaged || _panelVersionDetailsRequested) return;
+    if(!d || _panelVersionDetailsRequested) return;
     _panelVersionDetailsRequested = true;
     fetch('api/maintenance/releases',{cache:'no-store'}).then(function(r){
       return r.ok?r.json():null;
