@@ -335,7 +335,7 @@ else
   node_zip=$(mktemp "$PWD/node-runtime.XXXXXXXX.zip") || die "无法创建 Node 下载临时文件"
   trap 'rm -f "$node_zip"' EXIT
   curl -fsSL -o "$node_zip" "https://nodejs.org/dist/$NODE_VER/node-$NODE_VER-win-x64.zip" || die "node 下载失败"
-  "$PYEXE" - "$node_zip" "node-$NODE_VER-win-x64/node.exe" "$RES/runtime/node.exe" <<'PYZIP' || die "解压 node 失败"
+  py_run - "$node_zip" "node-$NODE_VER-win-x64/node.exe" "$RES/runtime/node.exe" <<'PYZIP' || die "解压 node 失败"
 import shutil
 import sys
 import zipfile
