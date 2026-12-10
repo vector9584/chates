@@ -332,9 +332,21 @@ if [ -f electron/resources/chates/runtime/node.exe ]; then
 else
   NODE_VER="${NODE_VER:-v20.18.1}"
   c '33' "  下载 node $NODE_VER"
-  curl -fsSL -o /tmp/node.zip "https://nodejs.org/dist/$NODE_VER/node-$NODE_VER-win-x64.zip" \
-    || die "node 下载失败"
-  unzip -q -o -j /tmp/node.zip "node-$NODE_VER-win-x64/node.exe" -d "$RES/runtime/" || die "解压 node 失败"
+  node_zip=$(mktemp "$PWD/node-runtime.XXXXXXXX.zip") || die "无法创建 Node 下载临时文件"
+  trap 'rm -f "$node_zip"' EXIT
+  curl -fsSL -o "$node_zip" "https://nodejs.org/dist/$NODE_VER/node-$NODE_VER-win-x64.zip" || die "node 下载失败"
+  "$PYEXE" - "$node_zip" "node-$NODE_VER-win-x64/node.exe" "$RES/runtime/node.exe" <<'PYZIP' || die "解压 node 失败"
+import shutil
+import sys
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as archive, archive.open(sys.argv[2]) as source:
+    with open(sys.argv[3], "wb") as target:
+        shutil.copyfileobj(source, target)
+PYZIP
+  test -s "$RES/runtime/node.exe" || die "安装载荷缺少 node.exe"
+  rm -f "$node_zip"
+  trap - EXIT
   ok "node.exe   下载完成"
 fi
 
