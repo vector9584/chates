@@ -130,26 +130,82 @@ def main() -> int:
                 page.on("response", lambda res: failures.append(f"HTTP {res.status} {res.url}")
                         if res.status >= 400 and res.request.resource_type in static_types else None)
                 origin = f"http://127.0.0.1:{port}/"
-                pending_remote = []
-                page.route("**/api/update/check", lambda route: pending_remote.append(route))
-                page.route("**/api/maintenance/releases", lambda route: pending_remote.append(route))
-                page.goto(origin, wait_until="load", timeout=45000)
+                # Exercise the package with no local source checkout and no
+                # dependency on the availability of external release services.
+                page.route("**/api/update/check", lambda route: route.fulfill(json={"ok": False}))
+                release_info = {"ok": True, "gitea": {"available": False},
+                                "github": {"available": False, "error": "GitHub unavailable"}}
+                page.route("**/api/maintenance/releases", lambda route: route.fulfill(json=release_info))
+                with page.expect_response("**/api/maintenance/repositories") as repo_response:
+                    page.goto(origin, wait_until="load", timeout=45000)
+                repos = repo_response.value.json()
+                if repos.get("buildCommit") != build[1]:
+                    raise RuntimeError("maintenance API did not read the packaged build commit")
+                if any(r["id"] == "panel" and r.get("available") for r in repos["repositories"]):
+                    raise RuntimeError("the offline test unexpectedly found a source checkout")
+                # Wait for the actual asynchronous badge code, not its initial CSS.
+                page.evaluate("loadPanelVersion()")
                 local_badge = page.locator("#brandVer")
-                expect(local_badge).to_have_text(f"构建 {build[1][:7]}", timeout=15000)
-                expect(local_badge).to_be_visible()
+                expect(local_badge).to_be_hidden()
+                expect(local_badge).to_be_empty()
+                # The update control independently identifies the installed release.
                 expect(page.locator("#brandVerGh")).to_have_text(version, timeout=30000)
                 page.locator('.nav-btn[data-group="maintenance"]').click()
                 expect(page.locator("#extAccessStateText")).to_have_text("未开启", timeout=10000)
                 expect(page.locator("#extAccessOpen")).to_be_visible()
                 expect(page.locator("#extAccessOpen")).to_have_attribute(
                     "href", re.compile(r"^https://[^/:]+/remote/$"))
+                pending_status = []
+                status_pattern = "**/api/external-access/status"
+
+                def hold_status(route):
+                    pending_status.append(route)
+
+                page.route(status_pattern, hold_status)
+                with page.expect_request(status_pattern):
+                    page.locator("#extAccessGear").click()
+                dialog = page.get_by_role("dialog").filter(has=page.locator("#eaUser"))
+                expect(dialog).to_be_visible()
+                username = dialog.locator("#eaUser")
+                expect(username).to_be_focused()
+                username.fill("typed-user")
+                username.fill("")  # A user edit that ends empty must still win.
+                if not pending_status:
+                    raise RuntimeError("settings did not request existing account status")
+                for route in pending_status:
+                    route.fulfill(json={"ok": True, "enabled": False, "user": "saved-user"})
+                page.unroute(status_pattern, hold_status)
+                # Wait for the fetch handler and its paint callback before asserting.
+                page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+                expect(username).to_have_value("")
+                dialog.get_by_role("button", name="关闭").click()
+                expect(dialog).to_have_count(0)
+                print("DESKTOP: gear opens before status arrives; an edited username is preserved")
                 page.locator('.section-navigation').get_by_role("button", name="本地版本", exact=True).click()
-                expect(page.locator("#maintenanceReleases [data-installed-version]")).to_be_visible(timeout=5000)
-                expect(page.locator("[data-installed-version] .maintenance-release-version")).to_have_text(version)
-                expect(page.locator("[data-installed-version] code")).to_have_text(build[1][:12])
-                for route in pending_remote:
-                    route.abort()
-                print(f"DESKTOP: offline installed {version}; build {build[1][:7]}; external link rendered")
+                cards = page.locator("#maintenanceReleases")
+                expect(cards).to_contain_text("GitHub unavailable")
+                expect(cards.locator("[data-installed-version], [data-source], code, .maintenance-release-version")).to_have_count(0)
+                print(f"DESKTOP: {version} update control; no source badge or synthetic version card offline")
+
+                # A source HEAD and a published tag distinct from the installed
+                # package prove that these elements use the repository responses.
+                repo_head = "eca1955ee329e183c484637629f876210cc6cf4d"
+                published_tag = "v99.0.0"
+                release_info.update(gitea={"available": True, "kind": "gitea", "head": repo_head, "synced": None},
+                                    github={"available": True, "kind": "github", "tag": published_tag})
+                page.route("**/api/maintenance/repositories", lambda route: route.fulfill(json={
+                    **repos, "repositories": [{"id": "panel", "available": True, "head": repo_head, "changes": 0}],
+                }))
+                page.reload(wait_until="load", timeout=45000)
+                expect(local_badge).to_be_visible()
+                expect(local_badge).to_have_text(f"Gitea {repo_head[:7]}")
+                expect(local_badge).to_have_attribute("title", re.compile(repo_head))
+                page.locator('.nav-btn[data-group="maintenance"]').click()
+                page.locator('.section-navigation').get_by_role("button", name="本地版本", exact=True).click()
+                expect(cards.locator('[data-source="panel"] code')).to_have_text(repo_head[:12])
+                expect(cards.locator('[data-source="github"] .maintenance-release-version')).to_have_text(published_tag)
+                expect(cards.locator("[data-installed-version]")).to_have_count(0)
+                print("DESKTOP: Gitea badge and both version cards reflect repository responses")
                 result = page.evaluate("""() => {
                   const root = document.querySelector('.app');
                   const css = [...document.querySelectorAll('link[rel=stylesheet]')].map(x => ({href:x.href, loaded:!!x.sheet}));
