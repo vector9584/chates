@@ -181,6 +181,45 @@ def main() -> int:
                 dialog.get_by_role("button", name="关闭").click()
                 expect(dialog).to_have_count(0)
                 print("DESKTOP: gear opens before status arrives; an edited username is preserved")
+                access = {"ok": True, "enabled": True, "phase": "active", "user": "saved-user"}
+                page.route(status_pattern, lambda route: route.fulfill(json=access))
+
+                def disable_access(route):
+                    if route.request.post_data_json != {"enabled": False}:
+                        raise AssertionError("unexpected external access toggle payload")
+                    access.update(enabled=False, phase="")
+                    route.fulfill(json=access)
+
+                toggle_pattern = "**/api/external-access/toggle"
+                page.route(toggle_pattern, disable_access)
+                with page.expect_response(status_pattern):
+                    page.evaluate("window.dispatchEvent(new Event('hashchange'))")
+                toggle = page.locator("#extAccessToggle")
+                expect(toggle).to_have_attribute("aria-checked", "true")
+                toggle.click()
+                confirmation = page.locator(".uikit-confirm")
+                expect(confirmation).to_be_visible()
+                confirmation.get_by_role("button", name="取消").click()
+                expect(toggle).to_have_attribute("aria-checked", "true")
+                toggle.click()
+                with page.expect_response(toggle_pattern):
+                    confirmation.get_by_role("button", name="关闭外部访问", exact=True).click()
+                expect(toggle).to_have_attribute("aria-checked", "false")
+                toggle.click()
+                expect(username).to_be_focused()
+                expect(username).to_have_value("saved-user")
+                page.keyboard.press("ControlOrMeta+a")
+                page.keyboard.type("new-user")
+                page.keyboard.press("Tab")
+                password = dialog.locator("#eaPass")
+                expect(password).to_be_focused()
+                page.keyboard.type("sample-pass")
+                expect(username).to_have_value("new-user")
+                expect(password).to_have_value("sample-pass")
+                dialog.get_by_role("button", name="关闭").click()
+                page.unroute(status_pattern)
+                page.unroute(toggle_pattern)
+                print("DESKTOP: disable, reopen and type both fields with the keyboard")
                 page.locator('.section-navigation').get_by_role("button", name="本地版本", exact=True).click()
                 cards = page.locator("#maintenanceReleases")
                 expect(cards).to_contain_text("GitHub unavailable")

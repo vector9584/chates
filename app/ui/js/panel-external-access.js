@@ -121,7 +121,9 @@
     var t = $('extAccessToggle');
     var on = t && t.getAttribute('aria-checked') === 'true';
     if (!on) { window.openExtAccessSettings(); return; }
-    if (!confirm('关闭后本面板不再使用这个入口。确定关闭？')) return;
+    if (!await window.ui.confirm('关闭后本面板将停止外部访问。', {
+      title: '关闭外部访问', okText: '关闭外部访问', danger: true,
+    })) return;
     try { await call('/api/external-access/toggle', { enabled: false }); await refresh(); }
     catch (e) { alert('操作失败：' + e.message); }
   };

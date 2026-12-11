@@ -1,11 +1,35 @@
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto';
-import {appendFileSync,statSync,renameSync} from 'node:fs';
+import {appendFileSync,statSync,renameSync,readFileSync} from 'node:fs';
 import {StateFile,stateError} from './panel-state.js';
 
 const COOKIE='hermes_panel_device';
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const same=(a,b)=>{if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;const left=Buffer.from(a),right=Buffer.from(b);return left.length===right.length&&timingSafeEqual(left,right);};
 const safeMethods=new Set(['GET','HEAD','OPTIONS']);
+const deviceTokenPattern = /^[A-Za-z0-9_-]{43}$/;
+
+function readFnosGatewayPorts() {
+ try {
+  const {schema} = JSON.parse(readFileSync('/usr/trim/etc/network_gateway_setting.conf', 'utf8'));
+  return {http: schema?.http?.port, https: schema?.https?.port};
+ } catch {
+  return {};
+ }
+}
+
+function findDeviceByToken(devices, token) {
+ if (!deviceTokenPattern.test(token)) return null;
+ const tokenHash = hash(token);
+ return devices.find(device => same(device.token_hash, tokenHash)) || null;
+}
+
+function isPublicAsset(req, path) {
+ if (!['GET', 'HEAD'].includes(req.method)) return false;
+ const pwaRoot = /^\/(?:manifest\.webmanifest|site\.webmanifest|favicon\.ico|sw\.js|apple-touch-icon[\w.\-]*\.png)$/.test(path);
+ if (!pwaRoot && !/^\/(?:css|js|images|scripts)\//.test(path)) return false;
+ try { return !decodeURIComponent(path).includes('..'); } catch { return false; }
+}
+
 // ── 鉴权取证日志 ──
 // 401/403 全记（异常要留痕）；200 只在「首次见到这个设备/来源」时留一行——
 // 前端每秒轮询 status/chat-queue/gateway-health/panel-runtime-status 四个接口，
@@ -127,7 +151,7 @@ function loopbackSelf(req,origin,trustedUnix){
   return hosts.filter(Boolean).map(normLoopback).includes(oh);
  }catch{return false;}
 }
-export function sameOrigin(req,{trustedUnix=false}={}){
+export function sameOrigin(req,{trustedUnix=false,remoteTunnel=false}={},allowFnosGatewayOrigin){
  const origin=req.headers.get('origin'),fetchSite=req.headers.get('sec-fetch-site');
  // OAuth（GitHub 等）回跳的整条重定向链 sec-fetch-site 都是 cross-site：
  // 从 github.com 302 回来 → callback → 302 到面板首页/bootstrap，浏览器对整链
@@ -157,10 +181,15 @@ export function sameOrigin(req,{trustedUnix=false}={}){
  const hosts=[authority(req.headers.get('host')||new URL(req.url).host)];
  if(trustedUnix){const forwarded=req.headers.get('x-forwarded-host');if(forwarded&&!forwarded.includes(','))hosts.push(authority(forwarded));}
  const target=normLoopback(parsed.host);
- return !!target&&hosts.filter(Boolean).map(normLoopback).includes(target);
+ if (target && hosts.filter(Boolean).map(normLoopback).includes(target)) return true;
+ // fnOS 使用 Host $host 转发 /app/，会丢去监听端口。普通 HTTP 浏览器请求也可能没有
+ // Fetch Metadata。唯有原 Host 确实无端口且主机名相同，才由面板核对监听端口和设备凭证。
+ return trustedUnix && !remoteTunnel && !fetchSite && !!parsed.port
+  && parsed.hostname === req.headers.get('host')?.toLowerCase()
+  && Boolean(allowFnosGatewayOrigin?.(parsed));
 }
 export class PanelAuth{
- constructor({file,legacyToken,basePath='',now=Date.now,random=()=>randomBytes(32).toString('base64url')}){Object.assign(this,{legacyToken,basePath,now,random});this.file=new StateFile(file,()=>({version:1,devices:[],pairs:[]}),{validate:d=>d&&d.version===1&&Array.isArray(d.devices)&&Array.isArray(d.pairs)});this.context=new WeakMap();this.failures=new Map();this.connections=new Map();this.autoIssued=new Map();this.decided=new WeakMap();}
+ constructor({file,legacyToken,basePath='',now=Date.now,random=()=>randomBytes(32).toString('base64url'),fnosGatewayPorts=readFnosGatewayPorts()}){Object.assign(this,{legacyToken,basePath,now,random,fnosGatewayPorts});this.file=new StateFile(file,()=>({version:1,devices:[],pairs:[]}),{validate:d=>d&&d.version===1&&Array.isArray(d.devices)&&Array.isArray(d.pairs)});this.context=new WeakMap();this.failures=new Map();this.connections=new Map();this.autoIssued=new Map();this.decided=new WeakMap();}
  remember(req,context){this.context.set(req,context);return req;}
  contextOf(req){return this.context.get(req)||{};}
  // cookie 名不能依赖请求路径：旧逻辑按「路径是否以 basePath/ 开头」决定要不要 _fnos 后缀，
@@ -180,18 +209,33 @@ export class PanelAuth{
   // gate() 已经放行的同一个请求：把结论记在 req 上，避免下游 handler 再跑一次
   // valid() 时因为 cookie 是失效/刚补发而第二次判 401（冷启动底部那条 Unauthorized (HTTP 401)）。
   const decided=this.decided.get(req);if(decided)return decided;
-  const header=req.headers.get('x-monitor-token')||'',cookie=cookieValue(req,this.cookieName(req));
-  const requestPath=panelPath(req.url,this.basePath);
-  if(requestPath==='/api/chat/ws'&&req.headers.get('origin')==='null')return null;
-  if(!sameOrigin(req,this.contextOf(req)))return null;
-  if(!this.contextOf(req).remoteTunnel&&this.legacyToken&&same(header,this.legacyToken))return {id:'local-service',name:'本机维护凭证',service:true};
-  const now=this.now(),devices=this.file.read().devices.filter(d=>d.expires_at>now && Boolean(d.remotePaired)===Boolean(this.contextOf(req).remoteTunnel));
-  const match=token=>/^[A-Za-z0-9_-]{43}$/.test(token)?(devices.find(d=>same(d.token_hash,hash(token)))||null):null;
-  // 显式头凭证不会被浏览器自动携带，跨站页面无法伪造，因此不受同源校验约束。
-  const byHeader=match(header);if(byHeader)return byHeader;
-  // cookie 由浏览器自动附带，必须过同源校验。头凭证失效时回落到 cookie ——
-  // 前端持久化的旧 token 不能把仍然有效的 cookie 顶掉。
-  return match(cookie);
+  const context = this.contextOf(req);
+  return this.#originAllowed(req,context) ? this.#validCredentials(req,context) : null;
+ }
+ #originAllowed(req, context) {
+  if (req.headers.get('origin')==='null' && panelPath(req.url,this.basePath)==='/api/chat/ws') return false;
+  return sameOrigin(req, context, origin => {
+   const configuredPort = this.fnosGatewayPorts[origin.protocol.slice(0,-1)];
+   if (Number(origin.port) !== configuredPort) return false;
+   if (!this.basePath || !new URL(req.url).pathname.startsWith(this.basePath+'/')) return false;
+   // ES module requests carry Origin without a panel token.
+   if (isPublicAsset(req, panelPath(req.url,this.basePath))) return true;
+   // HTTP 与 HTTPS 共用同一个 Unix socket。恢复端口时额外要求显式的有效设备凭证，
+   // 避免依赖浏览器自动附带的 Cookie 来区分入口。
+   const token = req.headers.get('x-monitor-token') || '';
+   return deviceTokenPattern.test(token) && Boolean(findDeviceByToken(this.#activeDevices(false), token));
+  });
+ }
+ #activeDevices(remoteTunnel) {
+  const now = this.now();
+  return this.file.read().devices.filter(device => device.expires_at > now && Boolean(device.remotePaired) === Boolean(remoteTunnel));
+ }
+ #validCredentials(req, {remoteTunnel}) {
+  const header = req.headers.get('x-monitor-token') || '';
+  if (!remoteTunnel && this.legacyToken && same(header,this.legacyToken)) return {id:'local-service',name:'本机维护凭证',service:true};
+  const devices = this.#activeDevices(remoteTunnel);
+  // 普通同源请求可以用有效 Cookie 补偿前端持久化的旧头凭证。
+  return findDeviceByToken(devices, header) || findDeviceByToken(devices, cookieValue(req,this.cookieName(req)));
  }
  cookie(token,req,remove=false){const secure=req.headers.get('origin')?.startsWith('https:')||req.headers.get('x-forwarded-proto')==='https';
  // Path 不能带尾斜杠：RFC 6265 里 Path=/app/hermes-agent/ 不匹配请求路径 /app/hermes-agent，
@@ -220,12 +264,18 @@ export class PanelAuth{
   //   那一刻 cookie 还没写进浏览器（授权是在另一个浏览器里点的，比如手机），
   //   用设备鉴权拦下来会让「授权成功但登录不上」变成死循环。
   //   poll 的安全性由 state 保证：state 只能由本机 startAuth 生成，一次性、10 分钟过期。
-  // 带显式头凭证的请求不是 CSRF 载体（跨站无法设置自定义头，且预检不通过），
-  // 因此不做同源拦截 —— 否则原生壳 WebView 里连发消息都会被 403 挡掉。
-  if((path==='/api/chat/ws'&&req.headers.get('origin')==='null')||!sameOrigin(req,context)){dbgAuth(req,context,403,'origin');return this.response({ok:false,error:'请从当前面板页面发起操作'},403);}
-  if(req.method==='OPTIONS')return new Response(null,{status:204,headers:{'Cache-Control':'no-store'}});
-  if(path==='/api/health'&&safeMethods.has(req.method))return this.response({ok:true,ts:this.now()});
-  let device;try{device=this.valid(req);}catch(error){return this.response({ok:false,error:'设备授权记录读取失败，请检查存储后重试'},503);}
+  let device;
+  try {
+   if (!this.#originAllowed(req,context)) {
+    dbgAuth(req,context,403,'origin');
+    return this.response({ok:false,error:'请从当前面板页面发起操作'},403);
+   }
+   if(req.method==='OPTIONS')return new Response(null,{status:204,headers:{'Cache-Control':'no-store'}});
+   if(path==='/api/health'&&safeMethods.has(req.method))return this.response({ok:true,ts:this.now()});
+   device=this.#validCredentials(req,context);
+  } catch {
+   return this.response({ok:false,error:'设备授权记录读取失败，请检查存储后重试'},503);
+  }
   try{
    if(path==='/api/panel-auth/bootstrap'&&req.method==='GET'){
     if(device){const token=req.headers.get('x-monitor-token')||cookieValue(req,this.cookieName(req));return this.response({ok:true,token,device:this.view(device)});}
@@ -256,9 +306,7 @@ export class PanelAuth{
 // 若被 401 拦掉，standalone 管线拿不到 manifest，会退回 legacy 模式（顶部系统玻璃、底部不到头）。
 // sw.js 必须免鉴权：浏览器注册 SW 时不带面板 token（2026-11-20 实测 /sw.js 回 401，
 // SW 从来没注册上过 —— 推送、角标、点通知直达会话整条链路其实一直是死的）。
-const pwaRoot=/^\/(?:manifest\.webmanifest|site\.webmanifest|favicon\.ico|sw\.js|apple-touch-icon[\w.\-]*\.png)$/.test(path);
-const publicAsset=safeMethods.has(req.method)&&(pwaRoot||/^\/(?:css|js|images|scripts)\//.test(path))&&!decodeURIComponent(path).includes('..');
-   if(publicAsset)return null;
+   if(isPublicAsset(req,path))return null;
    // 服务端自愈：cookie 指向的设备已被清理/过期时，旧前端不会再去 bootstrap，
    // 于是永远 401。可信来源（飞牛网关 unix 通道 / 局域网）在这里直接补发设备、
    // 把新 cookie 挂回本次响应，并照常放行 —— 不依赖前端版本。
