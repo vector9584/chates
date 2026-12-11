@@ -42,20 +42,20 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="小肥鱼">
-  <link rel="stylesheet" href="css/base.css?v=e966dd0d">
-  <link rel="stylesheet" href="css/ui-components.css?v=9ca04aa0">
+  <link rel="stylesheet" href="css/base.css?v=eba92d0326">
+  <link rel="stylesheet" href="css/ui-components.css?v=9ca04aa02d">
 <script src="scripts/marked.min.js?v=606c428a1a" defer></script>
 <script src="scripts/purify.min.js?v=fd4f07a2e5" defer></script>
 <script src="scripts/qrcode.min.js?v=b86b6879ba" defer></script>
-<link rel="stylesheet" href="css/panel-tree.css?v=94ca20e5">
-<script src="js/panel-tree.js?v=f2a6ae1c" defer></script>
-<link rel="stylesheet" href="css/panel-workspace.css?v=e297ddc0">
-    <link rel="stylesheet" href="css/panel-maintenance.css?v=ce919c59">
-    <link rel="stylesheet" href="css/panel-external-access.css?v=d11666b7">
-    <link rel="stylesheet" href="css/panel-issues.css?v=24d819fe">
-    <link rel="stylesheet" href="css/archive.css?v=7b5caa7e">
-<link rel="stylesheet" href="css/panel-model-ref.css?v=31a46fe5">
-<link rel="stylesheet" href="css/ui-kit.css?v=c43dfc89">
+<link rel="stylesheet" href="css/panel-tree.css?v=94ca20e5de">
+<script src="js/panel-tree.js?v=f2a6ae1c44" defer></script>
+<link rel="stylesheet" href="css/panel-workspace.css?v=e297ddc0ea">
+    <link rel="stylesheet" href="css/panel-maintenance.css?v=ce919c59c5">
+    <link rel="stylesheet" href="css/panel-external-access.css?v=cacf686d56">
+    <link rel="stylesheet" href="css/panel-issues.css?v=24d819fe2e">
+    <link rel="stylesheet" href="css/archive.css?v=7b5caa7e2a">
+<link rel="stylesheet" href="css/panel-model-ref.css?v=31a46fe59f">
+<link rel="stylesheet" href="css/ui-kit.css?v=c43dfc8922">
 </head>
 <body class="theme-dark">
 <div class="app" id="app">
@@ -172,6 +172,10 @@
 
           <div class="chat-body" id="chatBody" tabindex="0" role="log" aria-live="polite" aria-relevant="additions text" aria-label="会话消息">
             <div class="system-tip">系统已注入「默认主力助手」角色设定，不会写入对话历史</div>
+            <div id="panelInitFailure" class="system-tip" hidden>
+              <span role="alert">初始化脚本加载失败，会话尚未读取。</span>
+              <button class="btn" type="button">重新加载</button>
+            </div>
           </div>
 
           <button id="chatJumpBottom" class="chat-jump-bottom" type="button" title="回到最新消息" aria-label="回到最新消息" onclick="scrollChatToBottom()" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m6 13 6 6 6-6"/></svg></button>
@@ -805,120 +809,155 @@
 </div>
 
 
-<script src="js/core/dom.js?v=63c3f444" defer></script>
-<script src="js/core/data.js?v=9796cfca" defer></script>
-<script src="js/core/state.js?v=7138f777" defer></script>
-<script src="js/core/utils.js?v=42f9ea77" defer></script>
-<script src="js/core/ui-kit.js?v=2756c6cf" defer></script>
-<script src="js/core/api.js?v=8e7dd4b5" defer></script>
-<script src="js/core/markdown.js?v=699d7a1a" defer></script>
-<script src="js/chat/highlight.js?v=59e1cfd8" defer></script>
-<script type="module" src="js/shared/turn-compat.js?v=3550387f"></script>
-<script src="js/shared/tool-names.js?v=22f70573" defer></script>
-<script src="js/chat/toolcard.js?v=b95e22a0" defer></script>
-<script src="js/chat/bubble-status.js?v=e3af8fab" defer></script>
-<script src="js/chat/tabs.js?v=57562a31" defer></script>
-<script src="js/panels/workspace.js?v=77cbf591" defer></script>
-<script src="js/panels/terminal.js?v=60c1bea2" defer></script>
-<script src="js/chat/message-ops.js?v=ee973752" defer></script>
-<script src="js/chat/roundtable.js?v=7c608f51" defer></script>
-<script src="js/chat/new-dialog.js?v=b4991717" defer></script>
-<script src="js/chat/compose.js?v=1b538a09" defer></script>
-<script src="js/chat/canvas.js?v=8c78f3a0" defer></script>
-<script src="js/core/think-intensity.js?v=bd28b131" defer></script>
-<script src="js/core/mini-popup.js?v=6ecde5eb" defer></script>
-<script src="js/core/router.js?v=532836f1" defer></script>
-<script src="js/panels/tunnel.js?v=fc7cf5cf" defer></script>
-<script src="js/core/theme.js?v=b72699c4" defer></script>
-<script src="js/panels/overview.js?v=475a1eb2" defer></script>
-<script src="js/panel-external-access.js?v=a032afa0" defer></script>
-<script src="js/panels/models.js?v=abb9328b" defer></script>
-<script src="js/panels/extensions.js?v=e806f555" defer></script>
-<script src="js/panels/cron.js?v=3bc23484" defer></script>
+<script src="js/core/dom.js?v=63c3f4447b" defer></script>
+<script src="js/core/data.js?v=9796cfca50" defer></script>
+<script src="js/core/state.js?v=7138f777e9" defer></script>
+<script src="js/core/utils.js?v=42f9ea77c3" defer></script>
+<script src="js/core/ui-kit.js?v=2756c6cf72" defer></script>
+<script src="js/core/api.js?v=8e7dd4b558" defer></script>
+<script src="js/core/markdown.js?v=699d7a1a2b" defer></script>
+<script src="js/chat/highlight.js?v=59e1cfd878" defer></script>
+<script type="module" src="js/shared/turn-compat.js?v=3550387f26"></script>
+<script src="js/shared/tool-names.js?v=22f7057377" defer></script>
+<script src="js/chat/toolcard.js?v=a33b0ac5e0" defer></script>
+<script src="js/chat/bubble-status.js?v=e3af8fab5f" defer></script>
+<script src="js/chat/tabs.js?v=a90837712a" defer></script>
+<script src="js/panels/workspace.js?v=77cbf59137" defer></script>
+<script src="js/panels/terminal.js?v=60c1bea28f" defer></script>
+<script src="js/chat/message-ops.js?v=ee9737528c" defer></script>
+<script src="js/chat/roundtable.js?v=7c608f510e" defer></script>
+<script src="js/chat/new-dialog.js?v=449a8617f5" defer></script>
+<script src="js/chat/compose.js?v=42b8715a8d" defer></script>
+<script src="js/chat/canvas.js?v=d823fa44eb" defer></script>
+<script src="js/core/think-intensity.js?v=bd28b13161" defer></script>
+<script src="js/core/mini-popup.js?v=82aeaf4b7d" defer></script>
+<script src="js/core/router.js?v=532836f1ab" defer></script>
+<script src="js/panels/tunnel.js?v=fc7cf5cf49" defer></script>
+<script src="js/core/theme.js?v=b72699c451" defer></script>
+<script src="js/panels/overview.js?v=475a1eb269" defer></script>
+<script src="js/panel-external-access.js?v=a0da074b06" defer></script>
+<script src="js/panels/models.js?v=abb9328b6b" defer></script>
+<script src="js/panels/extensions.js?v=e806f555fa" defer></script>
+<script src="js/panels/cron.js?v=3bc2348440" defer></script>
 <!-- 2026-11-14：js/panels/memory.js 已移除。它只服务 page-memory 里那三个 textarea
      （memSoul/memMemory/memNotes）和 saveAllMemory()，这些 DOM 已随档案板块改版删掉，
      留着的脚本只会在每次 page 事件上白跑一遍。档案页现在由 js/archive/ 接管。 -->
 
-<script src="js/panels/usage.js?v=de073976" defer></script>
-<script src="js/panels/learning.js?v=c192f17c" defer></script>
-<script src="js/panels/channels.js?v=37454ed7" defer></script>
-<script src="js/core/init.js?v=fb87a7d2" defer></script>
+<script src="js/panels/usage.js?v=de073976c0" defer></script>
+<script src="js/panels/learning.js?v=c192f17cd4" defer></script>
+<script src="js/panels/channels.js?v=37454ed795" defer></script>
+<script>
+  (function () {
+    var key = 'chates:init-load-retries:' + document.baseURI;
+    var delays = [350, 700, 1400];
 
-<script src="js/fusion-v030.js?v=a023c737" defer></script>
+    function clearRetries() {
+      try { sessionStorage.removeItem(key); } catch (_) {}
+    }
+    window.__chatesInitLoadOK = clearRetries;
+
+    window.addEventListener('load', function (event) {
+      if (event.target.id === 'panelInitScript') clearRetries();
+    }, true);
+
+    window.addEventListener('error', function (event) {
+      if (!event.target || event.target.id !== 'panelInitScript') return;
+      try {
+        var retries = Number(sessionStorage.getItem(key)) || 0;
+        if (retries < delays.length) {
+          sessionStorage.setItem(key, String(retries + 1));
+          // Reload the document to keep init.js ahead of the scripts that override its globals.
+          setTimeout(function () { location.reload(); }, delays[retries]);
+          return;
+        }
+      } catch (_) {}
+
+      var failure = document.getElementById('panelInitFailure');
+      failure.querySelector('button').onclick = function () {
+        clearRetries();
+        location.reload();
+      };
+      failure.hidden = false;
+    }, true);
+  })();
+</script>
+<script id="panelInitScript" src="js/core/init.js?v=1561b58fed" defer></script>
+
+<script src="js/fusion-v030.js?v=a023c7379d" defer></script>
 
 <!-- BUILT v17 single-file UI | sources: preview_v17/{index.html,styles.css,data.js,app.js,js/ao_workflow_presets.js} | libs external: scripts/{marked,purify,qrcode}.min.js, js/personas_library.js -->
-<script src="js/core/boot-mask.js?v=62d3b55f" defer></script>
-<script src="js/avatar-crop.js?v=4a44791d" defer></script>
-<script src="js/panel-workspace-ui.js?v=a7aab45c" defer></script>
-<script src="js/panel-compress-ui.js?v=df47c569" defer></script>
-<script src="js/panel-slash.js?v=b121a841" defer></script>
-<link rel="stylesheet" href="css/panel-durable.css?v=72727dea">
-<script src="js/panel-durable.js?v=53ddc5ed" defer></script>
-<script src="js/panel-tooltip.js?v=5186ea2e" defer></script>
-<script src="js/panel-cron-editor.js?v=742c2739" defer></script>
-<script src="js/panel-cron-hooks-ui.js?v=bed7905c" defer></script>
-<script src="js/panel-cron-history-ui.js?v=dfd38576" defer></script>
-<script src="js/panel-echo-ui.js?v=386584a9" defer></script>
-<link rel="stylesheet" href="css/panel-navigation.css?v=e053a5db">
-<link rel="stylesheet" href="css/panel-wordmark.css?v=d585d361">
-<link rel="stylesheet" href="css/panel-chat-avatar.css?v=1b5182af">
-<link rel="stylesheet" href="css/avatar-crop.css?v=9dfa5f16">
-<link rel="stylesheet" href="css/panel-gh-user.css?v=4f30aaf8">
-<script src="js/panel-rooms-ui.js?v=63ec8e5a" defer></script>
-<script src="js/panel-experts-ui.js?v=5965210a" defer></script>
-<script src="js/panel-model-v2.js?v=578a8537" defer></script>
-<script src="js/panel-model-v2-pages.js?v=eb439df8" defer></script>
-<script src="js/panel-model-v2-sheets.js?v=a142ef05" defer></script>
-<script src="js/panel-connectors-ui.js?v=8d109f7c" defer></script>
-<script src="js/panel-capabilities-ui.js?v=06d75786" defer></script>
-<script src="js/panel-auth-ui.js?v=a792fab9" defer></script>
-<script src="js/panel-files-ui.js?v=6dee3311" defer></script>
-<script src="js/panel-runtime-ui.js?v=f7c7bf5f" defer></script>
-<script src="js/panel-mcp-ui.js?v=58aad124" defer></script>
-<link rel="stylesheet" href="css/panel-channels.css?v=874f95db">
-<link rel="stylesheet" href="css/panel-slash.css?v=1bb19a19">
-<link rel="stylesheet" href="css/panel-clarify.css?v=f9c502be">
-<link rel="stylesheet" href="css/panel-clarify-records.css?v=f66d3e2e">
-<link rel="stylesheet" href="css/panel-clarify-group.css?v=53567caa">
-<link rel="stylesheet" href="css/panel-compress.css?v=44055801">
-<link rel="stylesheet" href="css/components.css?v=a6e509b2">
-<link rel="stylesheet" href="css/canvas.css?v=d0815bba">
-<link rel="stylesheet" href="css/reasoning.css?v=103a9130">
-<link rel="stylesheet" href="css/panel-discussion.css?v=d2864fd6">
-<script src="js/panel-channel-pairing-ui.js?v=41bbe1cb" defer></script>
-<script src="js/panel-channels-ui.js?v=79ed9a69" defer></script>
-<script src="js/panel-typing-ui.js?v=f308c763" defer></script>
-<script src="js/panel-settings.js?v=236714bd" defer></script>
-<script src="js/panel-maintenance-ui.js?v=4cce589b" defer></script>
-<script src="js/panel-config-recovery-ui.js?v=c8f17268" defer></script>
-<script src="js/panel-plans-ui.js?v=d1ddc290" defer></script>
-<script src="js/panel-library-drafts.js?v=f1279a85" defer></script>
+<script src="js/core/boot-mask.js?v=62d3b55f20" defer></script>
+<script src="js/avatar-crop.js?v=4a44791d59" defer></script>
+<script src="js/panel-workspace-ui.js?v=df62de0b16" defer></script>
+<script src="js/panel-compress-ui.js?v=5c5afa0b9d" defer></script>
+<script src="js/panel-slash.js?v=be081dee89" defer></script>
+<link rel="stylesheet" href="css/panel-durable.css?v=72727dea09">
+<script src="js/panel-durable.js?v=3461be5c18" defer></script>
+<script src="js/panel-tooltip.js?v=5186ea2e28" defer></script>
+<script src="js/panel-cron-editor.js?v=742c2739cb" defer></script>
+<script src="js/panel-cron-hooks-ui.js?v=bed7905cb4" defer></script>
+<script src="js/panel-cron-history-ui.js?v=dfd385764b" defer></script>
+<script src="js/panel-echo-ui.js?v=386584a949" defer></script>
+<link rel="stylesheet" href="css/panel-navigation.css?v=e053a5dbec">
+<link rel="stylesheet" href="css/panel-wordmark.css?v=d585d36177">
+<link rel="stylesheet" href="css/panel-chat-avatar.css?v=5d12552132">
+<link rel="stylesheet" href="css/avatar-crop.css?v=9dfa5f1600">
+<link rel="stylesheet" href="css/panel-gh-user.css?v=4f30aaf82e">
+<script src="js/panel-rooms-ui.js?v=63ec8e5a9a" defer></script>
+<script src="js/panel-experts-ui.js?v=5965210abe" defer></script>
+<script src="js/panel-model-v2.js?v=578a85376f" defer></script>
+<script src="js/panel-model-v2-pages.js?v=eb439df87f" defer></script>
+<script src="js/panel-model-v2-sheets.js?v=a142ef0506" defer></script>
+<script src="js/panel-connectors-ui.js?v=8d109f7c12" defer></script>
+<script src="js/panel-capabilities-ui.js?v=06d7578667" defer></script>
+<script src="js/panel-auth-ui.js?v=a792fab99a" defer></script>
+<script src="js/panel-files-ui.js?v=6dee3311d2" defer></script>
+<script src="js/panel-runtime-ui.js?v=f7c7bf5f7e" defer></script>
+<script src="js/panel-mcp-ui.js?v=58aad1241a" defer></script>
+<link rel="stylesheet" href="css/panel-channels.css?v=874f95db19">
+<link rel="stylesheet" href="css/panel-slash.css?v=9a4d83275c">
+<link rel="stylesheet" href="css/panel-clarify.css?v=f9c502be3e">
+<link rel="stylesheet" href="css/panel-clarify-records.css?v=f66d3e2e3d">
+<link rel="stylesheet" href="css/panel-clarify-group.css?v=53567caa36">
+<link rel="stylesheet" href="css/panel-compress.css?v=8a1dd92810">
+<link rel="stylesheet" href="css/components.css?v=a6e509b29c">
+<link rel="stylesheet" href="css/canvas.css?v=d0815bba11">
+<link rel="stylesheet" href="css/reasoning.css?v=103a913019">
+<link rel="stylesheet" href="css/panel-discussion.css?v=d2864fd662">
+<script src="js/panel-channel-pairing-ui.js?v=41bbe1cb0e" defer></script>
+<script src="js/panel-channels-ui.js?v=79ed9a6973" defer></script>
+<script src="js/panel-typing-ui.js?v=f308c7637c" defer></script>
+<script src="js/panel-settings.js?v=236714bd39" defer></script>
+<script src="js/panel-maintenance-ui.js?v=4cce589bba" defer></script>
+<script src="js/panel-config-recovery-ui.js?v=c8f1726853" defer></script>
+<script src="js/panel-plans-ui.js?v=d1ddc290cb" defer></script>
+<script src="js/panel-library-drafts.js?v=f1279a857a" defer></script>
 <!-- 档案三页：提示词 / 知识库 / 留痕录（2026-11-14 替换 panel-library-ui 与 panels/assistant）
      顺序要紧：core 定义命名空间 → 各视图模块注册 → boot 同步挂载 → reviews-ui 往新页头塞「整理草稿」。 -->
-<script src="js/archive/archive-core.js?v=5edacce9" defer></script>
-<script src="js/archive/archive-tree.js?v=c1e4ecec" defer></script>
-<script src="js/archive/archive-search.js?v=545167f6" defer></script>
-<script src="js/archive/archive-md.js?v=26fec538" defer></script>
-<script src="js/archive/archive-doc.js?v=04a51336" defer></script>
-<script src="js/archive/archive-info.js?v=d30b94b8" defer></script>
-<script src="js/archive/archive-arch.js?v=7b40be49" defer></script>
-<script src="js/archive/archive-graph.js?v=ff48920f" defer></script>
-<script src="js/archive/archive-trajectory.js?v=a2e82d9a" defer></script>
-<script src="js/archive/archive-vault.js?v=dc0c5600" defer></script>
-<script src="js/archive/archive-boot.js?v=43ffdda0" defer></script>
-<script src="js/panel-library-reviews-ui.js?v=a28c19e6" defer></script>
-<script src="js/panel-navigation.js?v=548bcb02" defer></script>
-<script src="js/panel-chat-avatar.js?v=953facc2" defer></script>
-<script src="js/panel-chat-tail.js?v=1b179bd7" defer></script>
-  <script src="js/panel-discussion-tail.js?v=5a2458b2" defer></script>
-<script src="js/panel-clarify.js?v=c13045e7" defer></script>
-<script src="js/panel-issues-ui.js?v=15e1d848" defer></script>
-<script src="js/panel-gh-user.js?v=84838602" defer></script>
-<script src="js/panel-push.js?v=8f7d9e91" defer></script>
-<script src="js/panel-unread-rail.js?v=82b1f980" defer></script>
-<script src="js/panel-scroll-diag.js?v=c6cb9793" defer></script>
-  <script src="js/core/kbprobe.js?v=da53adbe" defer></script>
-  <script src="js/panel-self-update.js?v=f9326cc4" defer></script>
+<script src="js/archive/archive-core.js?v=5edacce917" defer></script>
+<script src="js/archive/archive-tree.js?v=c1e4ececec" defer></script>
+<script src="js/archive/archive-search.js?v=545167f61d" defer></script>
+<script src="js/archive/archive-md.js?v=26fec538a1" defer></script>
+<script src="js/archive/archive-doc.js?v=04a5133615" defer></script>
+<script src="js/archive/archive-info.js?v=d30b94b8ef" defer></script>
+<script src="js/archive/archive-arch.js?v=7b40be4922" defer></script>
+<script src="js/archive/archive-graph.js?v=ff48920f0d" defer></script>
+<script src="js/archive/archive-trajectory.js?v=a2e82d9a4e" defer></script>
+<script src="js/archive/archive-vault.js?v=dc0c560036" defer></script>
+<script src="js/archive/archive-boot.js?v=43ffdda0dc" defer></script>
+<script src="js/panel-library-reviews-ui.js?v=a28c19e673" defer></script>
+<script src="js/panel-navigation.js?v=548bcb0279" defer></script>
+<script src="js/panel-chat-avatar.js?v=953facc236" defer></script>
+<script src="js/panel-chat-tail.js?v=1b179bd7f4" defer></script>
+  <script src="js/panel-discussion-tail.js?v=5a2458b27d" defer></script>
+<script src="js/panel-clarify.js?v=9553c02332" defer></script>
+<script src="js/panel-issues-ui.js?v=46fef31395" defer></script>
+<script src="js/panel-gh-user.js?v=fd8ea086ed" defer></script>
+<script src="js/panel-push.js?v=8f7d9e91b9" defer></script>
+<script src="js/panel-unread-rail.js?v=82b1f98015" defer></script>
+<script src="js/panel-scroll-diag.js?v=c6cb979333" defer></script>
+  <script src="js/core/kbprobe.js?v=da53adbe99" defer></script>
+  <script src="js/panel-self-update.js?v=f9326cc447" defer></script>
 <div id="personaModal" class="modal-backdrop" style="display:none" onclick="if(event.target===this)closePersonaModal()">
   <div class="modal-panel">
     <div class="modal-head"><h3 id="personaModalTitle">添加环境 Profile</h3><button class="modal-close" aria-label="关闭" title="关闭" onclick="closePersonaModal()">×</button></div>

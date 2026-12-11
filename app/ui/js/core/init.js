@@ -1,6 +1,7 @@
 /* 设置页、初始化、飞牛桌面会话保活
  * 来源：index.html 内联 app.js 第 8699-9069 行（共 371 行）
  * 2026-11-13 按原分区纯搬运外移，逻辑零改动。全局作用域与执行顺序与原内联块一致。 */
+if (window.__chatesInitLoadOK) window.__chatesInitLoadOK();
 /* ============================ 设置页 ============================ */
 function renderSettings(){ if(window.renderPanelSettings)renderPanelSettings(); }
 

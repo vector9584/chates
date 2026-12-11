@@ -18,7 +18,7 @@
   "server/market-data.js": "fd1965f9f3f3821df1089240eb14d17ff807396cebf890a4e77e8c3e1c30b194",
   "server/monitor.js": "63d01e9c3c4126d1b533470f2d2e3b80bc6fde19854c9384a86125d9b5a85615",
   "server/panel-archive.js": "f919ee65cbcc383e5550ae24aa7177f70dadba4c6c7e7e6591e07e73d7ccc433",
-  "server/panel-auth.js": "f4ac4208de7fac72cc14aa623f8a0c558d2f3b1fd2d122cc78deef9edad1f224",
+  "server/panel-auth.js": "b3a6f993b20a9aecb01de9166faf60ed5a0eeeecd81b61eb7c10920dccd4e184",
   "server/panel-auxiliary.js": "9c11f15087afff93778e49aaca10430ee00ea33117a3e6f5cd7d868dbc305083",
   "server/panel-auxiliary.py": "075b5cb84ca285f50897b9aa04a15771592ec64018bd4e70a8ad11ec5b41053b",
   "server/panel-avatar-shrink.py": "e4401142c6e1f73064f2d8740125f3735f6e991c791552565a21774ca9c04f2e",
@@ -225,7 +225,7 @@
   "ui/images/logo-hermes-word-light.png": "2191c6703db4a20b81fb521a19dd4a47f765305b162bdb0855012e5b519d1d1c",
   "ui/images/wordmark-chates-dark.png": "1918100264e42c5b125b424df8321e541cfdbf6c8cd9afeffc129b85af9fc9df",
   "ui/images/wordmark-chates-light.png": "503a6917a757e54f2e4f55c320c5cd520556a0b6e538bfe18dab295a763281fb",
-  "ui/index.html": "945223e97dca49326a961e5cfd6d8e8f5d756572daca35d55eee1378d08a6125",
+  "ui/index.html": "1d7ed81a7e617b1453dc894aafedc57ec037462c3e813821f0bb79ccd63f9813",
   "ui/js/ao_workflow_presets.js": "ee9cf5189b8ecd1474455e69d1c02534777b4bd59c35fcd4e456a344869fecf2",
   "ui/js/archive/archive-arch.js": "a25bca8a1da3cf1a8b01509d87915e5532dc61005401c6359ea082da05d4ad85",
   "ui/js/archive/archive-boot.js": "96873bbc75f0cd55c4bcff2ac30677006a620580a4e7b54c775402a8c9a9f4ac",
@@ -254,7 +254,7 @@
   "ui/js/core/boot-mask.js": "27c96e96e1d5c308b8e6810f3028cfb8598feede2335ed9048fea6926e406d20",
   "ui/js/core/data.js": "5ff7a68e31293888e5cde92f3b7882bca59b1910c6d6fc18006bd5bba709f359",
   "ui/js/core/dom.js": "e50b896e11c49580d3939d53b5793b861e3ba5b8b37b6883559c554df9c4d1ec",
-  "ui/js/core/init.js": "842011839e247ac67baa08124813660062cc791f699949721d3e965805e5ab52",
+  "ui/js/core/init.js": "96b744fb7cded89f1351762a6d1e17e5e6031b9d71cd3c999181a7dc436c8bda",
   "ui/js/core/kbprobe.js": "2075253e6f84beb1516f09e63b0fdc3dcff2a3bd9afa6662000537bd3431f9dc",
   "ui/js/core/markdown.js": "204debd832fc9902ff92d65004844532d67712efd04cd004b74afb74f8f89e83",
   "ui/js/core/mini-popup.js": "6ecde5ebb99b6e4e9d107d0991376c11081b88854e3e6bfd9c01cd283e3fa2d0",
@@ -283,7 +283,7 @@
   "ui/js/panel-durable.js": "53ddc5ed1fa168415c2f7c542bf016efb4512ac4902ed7e1bdaa91735feab38e",
   "ui/js/panel-echo-ui.js": "56799ef36c90f91535b7737eab2dd411f4115095755ba4044f6e12ba4930f866",
   "ui/js/panel-experts-ui.js": "9a99d7583051cd922d44ddb4cfa3762804babebc94c85ca0ec2374b2cf314555",
-  "ui/js/panel-external-access.js": "0e7fbf944cc2bae8b1d4c564ef2477a1dcfbea8437be18f4ca81fdfe45e9a031",
+  "ui/js/panel-external-access.js": "6fcaceac36209ebdba1839ec542eb9ba1f2c9a492697d18da070d9850454e30b",
   "ui/js/panel-files-ui.js": "30050ee22dbd980dac5f8fe5c36ebb6e4eb360646cf118c9ef516e6d1e65c7c2",
   "ui/js/panel-gh-user.js": "0001ad9ac6469e0f9aa540fed13b7614a92846e891e5e5d994aaf2615b7ca87c",
   "ui/js/panel-library-drafts.js": "7b2095e7b2b6ec0aa28d9f906f3041bb834ef116de80acc8ad637461fef033fe",
@@ -336,6 +336,6 @@
   "ui/scripts/qrcode.min.js": "4a31bdf3e32772d5a3cfefd581a35f9bd8efe2ec6c50e194fc037e88f060d0e8",
   "ui/sw.js": "8a3d2166b04a6ba510dc4abd03ee2863466e12ba152a91f90811b724ea9e951a"
  },
- "fullHead": "58bf4d6195cfaea8fc0e4e1775a5a1849fb1df9e",
- "generatedAt": "2026-12-11T01:10:26"
+ "fullHead": "629a4322260363aa74d291eeb2b5f45381d839b2",
+ "generatedAt": "2026-12-11T19:31:15"
 }
